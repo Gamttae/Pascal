@@ -1,0 +1,60 @@
+"""TDD for engine.client: caching, and lazy SDK import for tests."""
+import sys
+import types
+
+import pytest
+
+from engine import client as client_mod
+from engine.config import Settings
+
+
+def _settings():
+    return Settings(base_url="https://example.invalid/v1", api_key="k",
+                    model="m", min_confidence=0.7, allow_nits=False)
+
+
+class _FakeCompletions:
+    def __init__(self, store):
+        self.store = store
+
+    def create(self, **kwargs):
+        self.store["n"] += 1
+        return types.SimpleNamespace(
+            choices=[types.SimpleNamespace(
+                message=types.SimpleNamespace(content="[]"))])
+
+
+def _install_fake_openai(monkeypatch, store):
+    fake_openai = types.ModuleType("openai")
+
+    class _FakeClient:
+        def __init__(self, **kwargs):
+            self.chat = types.SimpleNamespace(
+                completions=_FakeCompletions(store))
+
+    fake_openai.OpenAI = _FakeClient
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+
+def test_cache_hit_skips_api(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    calls = {"n": 0}
+    _install_fake_openai(monkeypatch, calls)
+
+    msgs = [{"role": "user", "content": "hi"}]
+    first = client_mod.chat(msgs, _settings(), "v1")
+    second = client_mod.chat(msgs, _settings(), "v1")
+    assert first == second == "[]"
+    assert calls["n"] == 1                      # second call served from cache
+    assert (tmp_path / "data/cache").exists()
+
+
+def test_prompt_version_change_misses_cache(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    calls = {"n": 0}
+    _install_fake_openai(monkeypatch, calls)
+
+    msgs = [{"role": "user", "content": "hi"}]
+    client_mod.chat(msgs, _settings(), "v1")
+    client_mod.chat(msgs, _settings(), "v2")
+    assert calls["n"] == 2

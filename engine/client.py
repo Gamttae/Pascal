@@ -23,15 +23,18 @@ CACHE_DIR = Path("data/cache")
 MAX_ATTEMPTS = 6
 
 
-def _cache_key(model: str, prompt_version: str, messages: list[dict]) -> str:
+def _cache_key(model: str, prompt_version: str, reasoning: str | None,
+               messages: list[dict]) -> str:
     payload = json.dumps(messages, sort_keys=True)
-    return hashlib.sha1(f"{model}::{prompt_version}::{payload}".encode()).hexdigest()
+    return hashlib.sha1(
+        f"{model}::{prompt_version}::{reasoning}::{payload}".encode()).hexdigest()
 
 
 def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
     """Return the assistant message content, cached to data/cache/."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = CACHE_DIR / f"{_cache_key(settings.model, prompt_version, messages)}.json"
+    key = _cache_key(settings.model, prompt_version, settings.reasoning, messages)
+    cache_file = CACHE_DIR / f"{key}.json"
     if cache_file.exists():
         return json.loads(cache_file.read_text())["content"]
 

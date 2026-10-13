@@ -8,9 +8,10 @@ from engine import client as client_mod
 from engine.config import Settings
 
 
-def _settings():
+def _settings(reasoning=None):
     return Settings(base_url="https://example.invalid/v1", api_key="k",
-                    model="m", min_confidence=0.7, allow_nits=False)
+                    model="m", min_confidence=0.7, allow_nits=False,
+                    reasoning=reasoning)
 
 
 class _FakeCompletions:
@@ -58,3 +59,15 @@ def test_prompt_version_change_misses_cache(tmp_path, monkeypatch):
     client_mod.chat(msgs, _settings(), "v1")
     client_mod.chat(msgs, _settings(), "v2")
     assert calls["n"] == 2
+
+
+def test_reasoning_level_change_misses_cache(tmp_path, monkeypatch):
+    """reasoning effort changes the API call, so it must be in the cache key."""
+    monkeypatch.chdir(tmp_path)
+    calls = {"n": 0}
+    _install_fake_openai(monkeypatch, calls)
+
+    msgs = [{"role": "user", "content": "hi"}]
+    client_mod.chat(msgs, _settings(reasoning="low"), "v1")
+    client_mod.chat(msgs, _settings(reasoning="medium"), "v1")
+    assert calls["n"] == 2                      # not served from the low cache

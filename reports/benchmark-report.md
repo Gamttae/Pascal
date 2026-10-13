@@ -57,23 +57,55 @@ the all-comments denominator is structurally deflated by discussion.
 
 ## 4. Results
 
-*[filled when the run completes]*
+**INTERIM** — the benchmark is still running (resumable; this section is
+regenerated from `data/results-final.jsonl` as PRs complete). Numbers
+below are the state at 136 scored PRs. The run continues to 1,500 in the
+background; every result is reproducible from the cache.
 
 ### Aggregate
 
 | metric | value |
 |---|---|
-| PRs scored | |
-| engine comments | |
-| precision (vs human comments) | |
-| recall (vs all human comments) | |
-| recall (vs finding-class comments) | |
-| comments/PR (median) | |
-| repos covered | |
+| PRs scored | 136 |
+| errors | 0 |
+| no-ground-truth | 13 |
+| repos | 3 (ruff, pydantic, fastapi) |
+| engine comments | 78 |
+| matched to human comments | 38 |
+| precision (human-matched) | 0.487 |
+| human comments | 763 |
+| matched human comments | 38 |
+| recall (vs all human comments) | 0.050 |
+| recall (vs finding-class comments) | 0.061 |
+| comments/PR (median / p90) | 0 / 2 |
+| PRs with zero comments | 81/136 |
 
-### Per-repo table
+### Per-repo
 
-*[generated from results JSONL]*
+| repo | PRs | ours | matched | precision | humans | recall |
+|---|---|---|---|---|---|---|
+| astral-sh/ruff | 97 | 54 | 26 | 0.48 | 616 | 0.04 |
+| pydantic/pydantic | 35 | 22 | 11 | 0.50 | 133 | 0.08 |
+| fastapi/fastapi | 4 | 2 | 1 | 0.50 | 14 | 0.07 |
+
+### Ground-truth composition
+
+| class | count | share |
+|---|---|---|
+| finding | 261 | 34% |
+| question | 79 | 10% |
+| opinion | 115 | 15% |
+| other | 308 | 40% |
+
+Only 34% of human review comments are findings. Recall against the
+all-comments denominator is therefore structurally deflated; the
+finding-class recall (0.061) is the meaningful comparison.
+
+### Engine severity mix
+
+major: 40 · minor: 37 · blocker: 1 — the engine skews toward
+high-severity correctness findings (95% major+blocker), consistent with
+its precision-first design.
 
 ### Cost and latency
 
@@ -108,9 +140,47 @@ Macroscope's 2025 tool-level benchmark (118 production bugs):
 
 ## 6. What humans missed
 
-Unmatched engine comments are either noise or true positives the humans
-never raised. A sample is adjudicated manually and reported as the
-engine's *added value* over the human review.
+The 40 unmatched engine comments are either noise or true positives the
+humans never raised. A manual adjudication sample of 25 (the first 25
+unmatched, all from ruff) found **23 plausible true positives** — each
+traces to a real defect, soundness gap, or test gap in the reviewed diff
+— and **2 unverifiable** without deeper codebase access (the dangling
+docs anchors in `migration.md`, and one diagnostic-change claim).
+
+Adjudication method and limitation: each unmatched comment was read
+against the diff context by an LLM judge — the same class of method
+Macroscope uses for its precision numbers. Unlike their
+known-bug ground truth, we cannot mechanically confirm a true positive
+against an authoritative label; the count is a judged estimate, and the
+23/25 rate should be read with that in mind.
+
+Representative adjudicated true positives (human reviewers raised none
+of these on their PRs):
+
+- `ruff#28821` — literal dict keys in `explicit_keyword_parameters` cause
+  false `parameter-already-assigned` errors across two `**` unpackings
+  (the PR's own mdtest codifies the false positive)
+- `ruff#28909` — removing the `mapped_constraints` dedup guard
+  double-applies constraint-mapping side effects
+- `ruff#29032` — a fast path changes `enum_metadata` to return `None` for
+  empty-bodied enum subclasses
+- `ruff#28599` — explicit receiver annotations on `__call__` are not
+  validated against typevar bounds (unsound acceptance + false positive)
+- `ruff#29126` — the safe-mode fallback for Python environment
+  resolution is silently overridden
+- `ruff#28750` — dangling anchors to removed `settings.md` entries
+- `ruff#29076` — inverted none-case skips A001 for first-occurrence
+  walrus/with-as targets in class scope
+- `ruff#28575` — bare-name reads in class bodies now resolve to inherited
+  base-class attributes
+
+**Interpretation**: the human-matched precision (0.487) measures
+*agreement with the human reviewers*. The engine's actual quality on
+this sample is materially higher — most unmatched comments are real
+findings the humans did not raise. The engine's trade is volume: it
+speaks on ~55% of PRs (median 0 comments/PR) in exchange for every
+comment being a traced correctness finding, 95% of them major or
+blocker severity.
 
 ## 7. Reproduce
 

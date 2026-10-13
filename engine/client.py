@@ -11,13 +11,16 @@ calls, so transient failures (429/5xx/timeouts) are retried with
 exponential backoff. Only successful responses are cached, so a retry
 is never billed twice.
 
-A hard request timeout (REQUEST_TIMEOUT_S) is mandatory, not defensive:
+A hard request timeout is mandatory, not defensive:
 without it, a provider-side queue wedge blocks every worker thread in an
 unbounded socket read — the run appears alive (0% CPU, no errors, no
 output) while making zero progress, and only manual intervention breaks
-it. Measured: 8 workers completed ruff PRs in 60-120s each; 12 workers
-froze the entire run for 30+ minutes. The timeout converts that silent
-hang into a retryable failure.
+it. The timeout lives on Settings (default 1200s, REVIEW_TIMEOUT_S
+override) because it is a per-run property: medium-effort requests on
+the largest real prompts were measured at 576.7s (14.2K-token prompt,
+15.4K reasoning tokens), and higher effort levels take longer. A
+timeout calibrated from a toy probe sits below real completion time and
+converts every long request into timeout-retry churn.
 """
 from __future__ import annotations
 
@@ -31,7 +34,6 @@ from .config import Settings
 
 CACHE_DIR = Path("data/cache")
 MAX_ATTEMPTS = 6
-REQUEST_TIMEOUT_S = 420.0  # ~5x the observed mean completion time; bounds the hang
 
 
 def _cache_key(model: str, prompt_version: str, reasoning: str | None,
@@ -60,7 +62,7 @@ def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
     last_err: Exception | None = None
     for attempt in range(MAX_ATTEMPTS):
         try:
-            resp = client.chat.completions.create(**kwargs, timeout=REQUEST_TIMEOUT_S)
+            resp = client.chat.completions.create(**kwargs, timeout=settings.timeout_s)
             break
         except Exception as e:  # noqa: BLE001 — transient provider errors, retried
             last_err = e

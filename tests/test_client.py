@@ -82,8 +82,26 @@ def test_request_timeout_is_passed(tmp_path, monkeypatch):
     _install_fake_openai(monkeypatch, seen)
 
     msgs = [{"role": "user", "content": "hi"}]
-    client_mod.chat(msgs, _settings(), "v1")
+    settings = _settings()
+    client_mod.chat(msgs, settings, "v1")
 
     assert "timeout" in seen, "create() was called without a timeout kwarg"
-    assert seen["timeout"] == client_mod.REQUEST_TIMEOUT_S
+    assert seen["timeout"] == settings.timeout_s
     assert seen["timeout"] > 0
+
+
+def test_timeout_default_covers_measured_worst_case(tmp_path, monkeypatch):
+    """The default must exceed the measured 576.7s worst-case completion
+    (medium effort, 14.2K-token prompt) — a shorter default converts every
+    long request into timeout-retry churn."""
+    monkeypatch.chdir(tmp_path)
+    assert _settings().timeout_s >= 1000
+
+
+def test_timeout_env_override(monkeypatch):
+    """Higher effort levels need longer timeouts; the run must be able to
+    raise it without a code change."""
+    monkeypatch.setenv("REVIEW_TIMEOUT_S", "2400")
+    assert Settings.from_env().timeout_s == 2400.0
+    monkeypatch.delenv("REVIEW_TIMEOUT_S")
+    assert Settings.from_env().timeout_s == 1200.0

@@ -38,6 +38,7 @@ class Settings:
     min_confidence: float
     allow_nits: bool
     reasoning: str | None = None  # low|medium|high; None = provider default
+    timeout_s: float = 1200.0  # per-request LLM timeout; see client.py
 
     @classmethod
     def from_env(
@@ -46,6 +47,7 @@ class Settings:
         min_confidence: float | None = None,
         allow_nits: bool | None = None,
         reasoning: str | None = None,
+        timeout_s: float | None = None,
     ) -> "Settings":
         load_dotenv()
         return cls(
@@ -63,4 +65,9 @@ class Settings:
                 else os.environ.get("REVIEW_ALLOW_NITS", "false").lower() == "true"
             ),
             reasoning=reasoning or os.environ.get("REVIEW_REASONING") or None,
+            timeout_s=(
+                timeout_s
+                if timeout_s is not None
+                else float(os.environ.get("REVIEW_TIMEOUT_S", "1200"))
+            ),
         )

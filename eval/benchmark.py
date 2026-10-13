@@ -135,6 +135,11 @@ def run(manifest_path: str, out_path: str, workers: int, limit: int | None) -> i
                 fh.write(json.dumps(rec) + "\n")
                 fh.flush()
                 processed += 1
+                # Heartbeat per PR: a stalled run (provider queue wedge, blocked
+                # append) must be visible in the log, not just an absent file.
+                print(f"  [{processed}/{len(todo)}] {rec['repo']}#{rec['number']}"
+                      f" status={rec['status']} comments={len(rec.get('engine_comments', []))}",
+                      flush=True)
                 if processed % 25 == 0 or processed == len(todo):
                     print(f"  {processed}/{len(todo)} done", flush=True)
     return 0

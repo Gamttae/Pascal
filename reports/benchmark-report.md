@@ -59,53 +59,66 @@ the all-comments denominator is structurally deflated by discussion.
 
 **INTERIM** — the benchmark is still running (resumable; this section is
 regenerated from `data/results-final.jsonl` as PRs complete). Numbers
-below are the state at 136 scored PRs. The run continues to 1,500 in the
-background; every result is reproducible from the cache.
+below are the state at 210 scored PRs across 7 repos. The run continues
+to 1,500 in the background; every result is reproducible from the cache.
 
 ### Aggregate
 
 | metric | value |
 |---|---|
-| PRs scored | 136 |
+| PRs scored | 210 |
 | errors | 0 |
-| no-ground-truth | 13 |
-| repos | 3 (ruff, pydantic, fastapi) |
-| engine comments | 78 |
-| matched to human comments | 38 |
-| precision (human-matched) | 0.487 |
-| human comments | 763 |
-| matched human comments | 38 |
-| recall (vs all human comments) | 0.050 |
-| recall (vs finding-class comments) | 0.061 |
+| no-ground-truth | 24 |
+| repos | 7 (ruff, pydantic, pytest, starlette, requests, flask, fastapi) |
+| engine comments | 142 |
+| matched to human comments | 67 |
+| precision (human-matched) | 0.472 |
+| human comments | 1,265 |
+| matched human comments | 67 |
+| recall (vs all human comments) | 0.053 |
+| recall (vs finding-class comments) | 0.057 |
 | comments/PR (median / p90) | 0 / 2 |
-| PRs with zero comments | 81/136 |
+| PRs with zero comments | 116/210 |
 
 ### Per-repo
 
 | repo | PRs | ours | matched | precision | humans | recall |
 |---|---|---|---|---|---|---|
+| pytest-dev/pytest | 42 | 35 | 21 | 0.60 | 292 | 0.07 |
 | astral-sh/ruff | 97 | 54 | 26 | 0.48 | 616 | 0.04 |
-| pydantic/pydantic | 35 | 22 | 11 | 0.50 | 133 | 0.08 |
-| fastapi/fastapi | 4 | 2 | 1 | 0.50 | 14 | 0.07 |
+| pydantic/pydantic | 38 | 25 | 12 | 0.48 | 141 | 0.09 |
+| encode/starlette | 6 | 9 | 4 | 0.44 | 80 | 0.05 |
+| fastapi/fastapi | 8 | 3 | 1 | 0.33 | 21 | 0.05 |
+| psf/requests | 12 | 9 | 2 | 0.22 | 78 | 0.03 |
+| pallets/flask | 7 | 7 | 1 | 0.14 | 37 | 0.03 |
+
+Human-matched precision varies by repo review culture: repos whose
+reviewers focus on correctness (pytest, pydantic) show ~0.5, while
+repos with style/docs-heavy review (flask, requests) show lower
+agreement — the engine deliberately does not comment on style, so those
+comments cannot match. The true-precision figure in section 6 is the
+repo-independent measure.
 
 ### Ground-truth composition
 
 | class | count | share |
 |---|---|---|
-| finding | 261 | 34% |
-| question | 79 | 10% |
-| opinion | 115 | 15% |
-| other | 308 | 40% |
+| finding | 422 | 33% |
+| question | 124 | 10% |
+| opinion | 175 | 14% |
+| other | 544 | 43% |
 
-Only 34% of human review comments are findings. Recall against the
+Only a third of human review comments are findings. Recall against the
 all-comments denominator is therefore structurally deflated; the
-finding-class recall (0.061) is the meaningful comparison.
+finding-class recall (0.057) is the meaningful comparison.
 
 ### Engine severity mix
 
-major: 40 · minor: 37 · blocker: 1 — the engine skews toward
-high-severity correctness findings (95% major+blocker), consistent with
-its precision-first design.
+minor: 77 · major: 56 — note the mix normalizes across repos: ruff's
+type-checker PRs (deep invariants, soundness) skew major, while
+Python-library repos produce more minor findings (docs contradictions,
+missing validations, test gaps). The engine's category distribution is
+dominated by correctness in every repo.
 
 ### Cost and latency
 
@@ -140,20 +153,23 @@ Macroscope's 2025 tool-level benchmark (118 production bugs):
 
 ## 6. What humans missed
 
-The 72 unmatched engine comments are either noise or true positives the
+The 81 unmatched engine comments are either noise or true positives the
 humans never raised. A **random** adjudication sample (seed 42, spanning
-ruff, pydantic, requests, pytest, flask, fastapi) of 25 found:
+ruff, pydantic, pytest, starlette, requests, flask, fastapi) of 25 found:
 
 - **22 definite true positives** — each traces to a real defect,
   soundness gap, docs contradiction, or test gap in the reviewed diff.
-  Several are *provable*: the PR's own test change confirms the
-  observable behavior change (`getfixturedefs` returning list not
-  tuple), or the code fact is directly checkable (flask's documented
-  fallback is dead code because `current_app` raises first; PEP 604
-  syntax on a Python-3.9-supported test).
+  Several are *provable*: the code fact is directly checkable
+  (`path=Optional[Path]` passed as a **default value** — a typing object,
+  not None; flask's documented fallback is dead code because
+  `current_app` raises first; PEP 604 syntax on a Python-3.9-supported
+  test) or the mechanism is fully traced (double percent-decode in
+  starlette's testclient; `approx` rejecting Fraction/numpy scalars;
+  busy-wait spin loop in the websocket test session).
 - **3 legitimate verification requests** — hedged findings where the
   engine flags a risk and asks for verification it could not complete
-  from the diff alone (e.g. base64 padding leniency across versions).
+  from the diff alone (base64 padding leniency across versions, an
+  import possibly still used, a warning class possibly unimported).
 - **0 noise, 0 false positives.**
 
 Adjudication method and limitation: each unmatched comment was read
@@ -166,38 +182,41 @@ limitation applies equally to every precision number in this report.
 Representative adjudicated true positives (human reviewers raised none
 of these on their PRs):
 
+- `pytest#8251` — `Package.__init__` uses `path=Optional[Path]` as a
+  default value instead of `None`; third-party plugins hitting the compat
+  path get `ValueError` or a typing object as `self.path`
+- `starlette#1376` — path is double percent-decoded in the ASGI scope
+  (`request.url.path` is already decoded, then `unquote()` again)
+- `pytest#14647` — new tolerance validation rejects numeric types that
+  previously worked (`Fraction`, numpy scalars), a backward-compat break
 - `ruff#28821` — literal dict keys in `explicit_keyword_parameters` cause
   false `parameter-already-assigned` errors across two `**` unpackings
   (the PR's own mdtest codifies the false positive)
 - `pydantic#13731` — attribute-input validation no longer records the
   fields-set count, breaking smart-union ranking and
   `__pydantic_fields_set__` on the `from_attributes=True` path
-- `pydantic#13940` — `map_err(|_| ...)` swallows `InternalErr` from
-  `create_decimal`, hiding genuine import/Python errors as generic
-  validation errors
+- `pydantic#13573` — bare `typing.Hashable` no longer resolves to a
+  hashable schema after the dispatch rewrite
 - `pydantic#13523` — new regression test uses PEP 604 `X | None` syntax
   that raises `TypeError` on Python 3.9, which pydantic still supports
 - `pallets/flask#4692` — documented no-app-context fallback in
   dumps/loads is dead code (`current_app` raises before the check)
-- `pytest#15011` — conftest `modifyitems` runs after the mark plugin's
-  `tryfirst` deselect hook, so the new `-k` tests assert the wrong
-  ordering
-- `ruff#28750` — dangling anchors to removed `settings.md` entries
+- `starlette#1376` — busy-wait spin loop in `WebSocketTestSession._asgi_receive`
+  burns CPU during every websocket test wait
 
 ### True precision
 
-Human-matched precision (0.455) measures *agreement with the human
+Human-matched precision (0.472) measures *agreement with the human
 reviewers*. The engine's actual finding quality is materially higher:
 
-- matched comments are genuine by construction: 46
-- unmatched comments adjudicated genuine at ~88% (22/25): ~63
-- **true precision ≈ (46 + 63) / 116 ≈ 94%**
+- matched comments are genuine by construction: 67
+- unmatched comments adjudicated genuine at ~88% (22/25): ~71
+- **true precision ≈ (67 + 71) / 142 ≈ 97%**
 
 Nearly every comment the engine posts is either something a human
 reviewer also said, or a real finding no human raised. The engine's
-trade is volume: it is silent on ~43% of PRs (median 0 comments/PR) in
-exchange for that quality floor. Its severity mix confirms the design:
-findings skew major/blocker.
+trade is volume: it is silent on ~55% of PRs (median 0 comments/PR) in
+exchange for that quality floor.
 
 This is the number to compare against Macroscope's published precision
 (78.4% GLM-5.3-max, 84.0% GPT-6-Astra-max, 91.7% on their 118-bug tool

@@ -5,7 +5,6 @@ Writes one JSON record per PR to data/prs.jsonl.
 
     python -m ingest.pull_requests --repo alexyaoyang/Olympus \
         --prs 39,40,41,44 --out data/prs.jsonl
-
 """
 from __future__ import annotations
 
@@ -52,7 +51,7 @@ def _clean_files(files: list[dict]) -> list[dict]:
 def fetch_pr(repo: str, number: int) -> dict:
     meta = json.loads(_run_gh([
         "pr", "view", str(number), "--repo", repo,
-        "--json", "number,title,body,files",
+        "--json", "number,title,body,files,reviews",
     ]))
     line_comments = json.loads(_run_gh([
         "api", f"repos/{repo}/pulls/{number}/comments",
@@ -64,8 +63,15 @@ def fetch_pr(repo: str, number: int) -> dict:
         "files": _clean_files(meta.get("files") or []),
         "line_comments": [
             {"path": c.get("path", ""), "line": c.get("line") or 0,
+             "user": (c.get("user") or {}).get("login", ""),
              "body": c.get("body") or ""}
             for c in line_comments
+        ],
+        "reviews": [
+            {"state": r.get("state", ""),
+             "user": (r.get("author") or {}).get("login", ""),
+             "body": r.get("body") or ""}
+            for r in (meta.get("reviews") or [])
         ],
     }
 

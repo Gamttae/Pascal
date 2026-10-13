@@ -36,7 +36,9 @@ def test_fetch_pr_shape(fake_gh):
     rec = pull_requests.fetch_pr("owner/repo", 39)
     assert rec["number"] == 39 and rec["title"] == "T" and rec["body"] == "B"
     assert rec["line_comments"] == [{"path": "orchestrator/runner.py",
-                                     "line": 12, "body": "P2 finding"}]
+                                     "line": 12, "user": "",
+                                     "body": "P2 finding"}]
+    assert rec["reviews"] == []
 
 
 def test_clean_files_skips_generated_and_truncates():

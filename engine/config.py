@@ -3,7 +3,6 @@
 Loads a plain KEY=VALUE .env (no shell semantics) into os.environ without
 overwriting real environment variables, then resolves settings. The API key
 is never logged or printed.
-
 """
 from __future__ import annotations
 
@@ -38,6 +37,7 @@ class Settings:
     model: str
     min_confidence: float
     allow_nits: bool
+    reasoning: str | None = None  # low|medium|high; None = provider default
 
     @classmethod
     def from_env(
@@ -45,11 +45,12 @@ class Settings:
         model: str | None = None,
         min_confidence: float | None = None,
         allow_nits: bool | None = None,
+        reasoning: str | None = None,
     ) -> "Settings":
         load_dotenv()
         return cls(
             base_url=os.environ.get("REVIEW_BASE_URL") or DEFAULT_BASE_URL,
-            api_key=os.environ.get("REVIEW_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or "",
+            api_key=os.environ.get("REVIEW_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or '',
             model=model or os.environ.get("REVIEW_MODEL") or DEFAULT_MODEL,
             min_confidence=(
                 min_confidence
@@ -61,4 +62,5 @@ class Settings:
                 if allow_nits is not None
                 else os.environ.get("REVIEW_ALLOW_NITS", "false").lower() == "true"
             ),
+            reasoning=reasoning or os.environ.get("REVIEW_REASONING") or None,
         )

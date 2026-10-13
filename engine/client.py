@@ -1,19 +1,26 @@
-"""LLM call with an on-disk response cache.
+"""LLM call with an on-disk response cache and rate-limit retry.
 
 Cache key = sha1(model + prompt_version + messages). Iterating on the gate
 (min_confidence, allow_nits) or dedupe needs zero new API calls; bumping
 PROMPT_VERSION or changing the model invalidates the cache automatically.
 
+Retry: free-tier providers rate-limit aggressively; the benchmark runs
+thousands of calls, so transient failures (429/5xx/timeouts) are retried
+with exponential backoff. Only successful responses are cached, so a retry
+is never billed twice.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import random
+import time
 from pathlib import Path
 
 from .config import Settings
 
 CACHE_DIR = Path("data/cache")
+MAX_ATTEMPTS = 6
 
 
 def _cache_key(model: str, prompt_version: str, messages: list[dict]) -> str:
@@ -31,11 +38,21 @@ def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
     from openai import OpenAI  # lazy: unit tests never need the SDK installed
 
     client = OpenAI(base_url=settings.base_url, api_key=settings.api_key or "missing-key")
-    resp = client.chat.completions.create(
-        model=settings.model,
-        messages=messages,
-        temperature=0,
-    )
+    kwargs = {"model": settings.model, "messages": messages, "temperature": 0}
+    if settings.reasoning:
+        # OpenRouter unified reasoning param; unsupported models ignore it.
+        kwargs["extra_body"] = {"reasoning": {"effort": settings.reasoning}}
+
+    last_err: Exception | None = None
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            resp = client.chat.completions.create(**kwargs)
+            break
+        except Exception as e:  # noqa: BLE001 — transient provider errors, retried
+            last_err = e
+            if attempt == MAX_ATTEMPTS - 1:
+                raise
+            time.sleep(min(2 ** attempt, 30) + random.random())
     content = resp.choices[0].message.content or ""
     cache_file.write_text(json.dumps({"content": content}))
     return content

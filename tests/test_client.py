@@ -19,7 +19,8 @@ class _FakeCompletions:
         self.store = store
 
     def create(self, **kwargs):
-        self.store["n"] += 1
+        self.store.update(kwargs)          # capture timeout etc. for assertions
+        self.store["n"] = self.store.get("n", 0) + 1
         return types.SimpleNamespace(
             choices=[types.SimpleNamespace(
                 message=types.SimpleNamespace(content="[]"))])
@@ -71,3 +72,18 @@ def test_reasoning_level_change_misses_cache(tmp_path, monkeypatch):
     client_mod.chat(msgs, _settings(reasoning="low"), "v1")
     client_mod.chat(msgs, _settings(reasoning="medium"), "v1")
     assert calls["n"] == 2                      # not served from the low cache
+
+
+def test_request_timeout_is_passed(tmp_path, monkeypatch):
+    """A provider-side queue wedge must surface as a retryable failure, not
+    an unbounded socket read that silently freezes the whole run."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+
+    msgs = [{"role": "user", "content": "hi"}]
+    client_mod.chat(msgs, _settings(), "v1")
+
+    assert "timeout" in seen, "create() was called without a timeout kwarg"
+    assert seen["timeout"] == client_mod.REQUEST_TIMEOUT_S
+    assert seen["timeout"] > 0

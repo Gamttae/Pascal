@@ -1,13 +1,23 @@
 """LLM call with an on-disk response cache and rate-limit retry.
 
-Cache key = sha1(model + prompt_version + messages). Iterating on the gate
-(min_confidence, allow_nits) or dedupe needs zero new API calls; bumping
-PROMPT_VERSION or changing the model invalidates the cache automatically.
+Cache key = sha1(model + prompt_version + reasoning + messages). Iterating on
+the gate (min_confidence, allow_nits) or dedupe needs zero new API calls;
+bumping PROMPT_VERSION or changing the model invalidates the cache
+automatically.
 
-Retry: free-tier providers rate-limit aggressively; the benchmark runs
-thousands of calls, so transient failures (429/5xx/timeouts) are retried
-with exponential backoff. Only successful responses are cached, so a retry
+Retry: free-tier providers rate-limit aggressively and queue concurrent
+requests by holding the connection open. The benchmark runs thousands of
+calls, so transient failures (429/5xx/timeouts) are retried with
+exponential backoff. Only successful responses are cached, so a retry
 is never billed twice.
+
+A hard request timeout (REQUEST_TIMEOUT_S) is mandatory, not defensive:
+without it, a provider-side queue wedge blocks every worker thread in an
+unbounded socket read — the run appears alive (0% CPU, no errors, no
+output) while making zero progress, and only manual intervention breaks
+it. Measured: 8 workers completed ruff PRs in 60-120s each; 12 workers
+froze the entire run for 30+ minutes. The timeout converts that silent
+hang into a retryable failure.
 """
 from __future__ import annotations
 
@@ -21,6 +31,7 @@ from .config import Settings
 
 CACHE_DIR = Path("data/cache")
 MAX_ATTEMPTS = 6
+REQUEST_TIMEOUT_S = 420.0  # ~5x the observed mean completion time; bounds the hang
 
 
 def _cache_key(model: str, prompt_version: str, reasoning: str | None,
@@ -49,7 +60,7 @@ def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
     last_err: Exception | None = None
     for attempt in range(MAX_ATTEMPTS):
         try:
-            resp = client.chat.completions.create(**kwargs)
+            resp = client.chat.completions.create(**kwargs, timeout=REQUEST_TIMEOUT_S)
             break
         except Exception as e:  # noqa: BLE001 — transient provider errors, retried
             last_err = e

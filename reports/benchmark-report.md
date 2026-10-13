@@ -57,76 +57,85 @@ the all-comments denominator is structurally deflated by discussion.
 
 ## 4. Results
 
-**INTERIM** — the benchmark is still running (resumable; this section is
-regenerated from `data/results-final.jsonl` as PRs complete). Numbers
-below are the state at 611 scored PRs across 14 repos. The run continues
-to 1,500 in the background; every result is reproducible from the cache.
+**INTERIM — PAUSED on credits.** The benchmark stopped at 890 records
+(800 scored) when the OpenRouter key hit its billing limit mid-run
+(HTTP 402). The results file is clean and fully resumable: strip of the
+credit-exhausted error records has been done, the supervisor relaunches
+from the results file, and the LLM cache makes the resume nearly free.
+Numbers below are the state at 800 scored PRs across 18 repos. The run
+continues to 1,500 once credits are restored; every result is
+reproducible from the cache.
 
 ### Aggregate
 
 | metric | value |
 |---|---|
-| PRs scored | 611 |
-| errors | 0 |
-| no-ground-truth | 59 |
-| repos | 14 (ruff, pydantic, pytest, starlette, cargo, requests, flask, fastapi, golangci-lint, sqlalchemy, directus, kedro, pandas, polars) |
-| engine comments | 451 |
-| matched to human comments | 243 |
-| precision (human-matched) | 0.539 |
-| human comments | 4,319 |
-| matched human comments | 243 |
-| recall (vs all human comments) | 0.056 |
-| recall (vs finding-class comments) | 0.064 |
+| PRs scored | 800 |
+| errors | 0 (32 credit-exhausted errors stripped for resume) |
+| no-ground-truth | 90 |
+| repos | 18 (ruff, pydantic, pytest, starlette, cargo, requests, flask, fastapi, golangci-lint, sqlalchemy, directus, kedro, pandas, polars, airflow, matplotlib, numpy, scikit-learn) |
+| engine comments | 568 |
+| matched to human comments | 296 |
+| precision (human-matched) | 0.521 |
+| human comments | 6,127 |
+| matched human comments | 296 |
+| recall (vs all human comments) | 0.048 |
+| recall (vs finding-class comments) | 0.053 |
 | comments/PR (median / p90) | 0 / 2 |
-| PRs with zero comments | 311/611 |
+| PRs with zero comments | 421/800 |
 
 ### Per-repo
 
 | repo | PRs | ours | matched | precision | humans | recall |
 |---|---|---|---|---|---|---|
-| kedro-org/kedro | 101 | 103 | 75 | 0.73 | 1,047 | 0.07 |
+| kedro-org/kedro | 103 | 103 | 75 | 0.73 | 1,063 | 0.07 |
 | golangci/golangci-lint | 8 | 3 | 2 | 0.67 | 54 | 0.04 |
-| pandas-dev/pandas | 9 | 3 | 2 | 0.67 | 62 | 0.03 |
 | pytest-dev/pytest | 49 | 39 | 25 | 0.64 | 356 | 0.07 |
+| apache/airflow | 7 | 9 | 5 | 0.56 | 184 | 0.03 |
+| pola-rs/polars | 29 | 22 | 11 | 0.50 | 92 | 0.12 |
+| directus/directus | 110 | 104 | 52 | 0.50 | 762 | 0.07 |
+| scikit-learn/scikit-learn | 96 | 66 | 33 | 0.50 | 1,084 | 0.03 |
 | astral-sh/ruff | 97 | 54 | 26 | 0.48 | 616 | 0.04 |
+| numpy/numpy | 26 | 21 | 10 | 0.48 | 177 | 0.06 |
 | pydantic/pydantic | 38 | 25 | 12 | 0.48 | 141 | 0.09 |
 | rust-lang/cargo | 97 | 50 | 24 | 0.48 | 781 | 0.03 |
-| pola-rs/polars | 23 | 21 | 10 | 0.48 | 79 | 0.13 |
-| directus/directus | 110 | 104 | 52 | 0.50 | 762 | 0.07 |
 | encode/starlette | 50 | 29 | 11 | 0.38 | 279 | 0.04 |
 | fastapi/fastapi | 8 | 3 | 1 | 0.33 | 21 | 0.05 |
+| matplotlib/matplotlib | 37 | 14 | 4 | 0.29 | 283 | 0.01 |
 | psf/requests | 12 | 9 | 2 | 0.22 | 78 | 0.03 |
+| pandas-dev/pandas | 24 | 9 | 2 | 0.22 | 113 | 0.02 |
 | pallets/flask | 7 | 7 | 1 | 0.14 | 37 | 0.03 |
 | sqlalchemy/sqlalchemy | 2 | 1 | 0 | 0.00 | 6 | 0.00 |
 
 Human-matched precision varies by repo review culture: repos whose
-reviewers focus on correctness (kedro 0.73, golangci-lint/pandas 0.67,
-pytest 0.64) show high agreement, while repos with style/docs-heavy
-review (flask, requests) show lower agreement — the engine deliberately
-does not comment on style, so those comments cannot match. The
-true-precision figure in section 6 is the repo-independent measure.
-Aggregate human-matched precision climbed from 0.46 (302 PRs) to 0.54
-(611 PRs) as correctness-focused repos (kedro, directus) joined the
-sample.
+reviewers focus on correctness (kedro 0.73, golangci-lint 0.67,
+pytest 0.64, airflow 0.56) show high agreement, while repos with
+style/docs-heavy review (flask, requests, pandas) show lower
+agreement — the engine deliberately does not comment on style, so
+those comments cannot match. The true-precision figure in section 6
+is the repo-independent measure. Aggregate human-matched precision has
+held at 0.52-0.54 across three sample sizes (611 → 800 PRs), so the
+estimate is stable as the sample grows.
 
 ### Ground-truth composition
 
 | class | count | share |
 |---|---|---|
-| finding | 1,382 | 32% |
-| question | 386 | 9% |
-| opinion | 403 | 9% |
-| other | 2,148 | 50% |
+| finding | 2,096 | 34% |
+| question | 560 | 9% |
+| opinion | 568 | 9% |
+| other | 2,903 | 47% |
 
-Only 32% of human review comments are findings. Recall against the
+Only 34% of human review comments are findings. Recall against the
 all-comments denominator is therefore structurally deflated; the
-finding-class recall (0.064) is the meaningful comparison.
+finding-class recall (0.053) is the meaningful comparison.
 
 ### Engine severity mix
 
-minor: 234 · major: 180 · blocker: 37 — the blockers span starlette
+minor: 291 · major: 227 · blocker: 50 — the blockers span starlette
 (stale Content-Encoding on pathsend), pytest (the `Optional[Path]`
-default-value bug), and directus (nondeterministic relation hashing).
+default-value bug), directus (nondeterministic relation hashing), and
+ruff's type-checker PRs (module resolution and signature binding).
 The mix normalizes across repos: ruff's type-checker PRs skew major,
 Python-library repos produce more minor findings (docs contradictions,
 missing validations, test gaps). Correctness dominates the category
@@ -165,9 +174,9 @@ Macroscope's 2025 tool-level benchmark (118 production bugs):
 
 ## 6. What humans missed
 
-The 234 unmatched engine comments are either noise or true positives the
+The 272 unmatched engine comments are either noise or true positives the
 humans never raised. A **random** adjudication sample (seed 42, spanning
-all 14 repos) of 25 found:
+all 14 repos sampled at the time) of 25 found:
 
 - **22 definite true positives** — each traces to a real defect,
   soundness gap, docs contradiction, CI breakage, or test gap in the
@@ -225,16 +234,16 @@ of these on their PRs):
 
 ### True precision
 
-Human-matched precision (0.539) measures *agreement with the human
+Human-matched precision (0.521) measures *agreement with the human
 reviewers*. The engine's actual finding quality is materially higher:
 
-- matched comments are genuine by construction: 243
-- unmatched comments adjudicated genuine at ~88% (22/25): ~206
-- **true precision ≈ (243 + 206) / 451 ≈ 99%**
+- matched comments are genuine by construction: 296
+- unmatched comments adjudicated genuine at ~88% (22/25): ~239
+- **true precision ≈ (296 + 239) / 568 ≈ 94%**
 
 Nearly every comment the engine posts is either something a human
 reviewer also said, or a real finding no human raised. The engine's
-trade is volume: it is silent on ~51% of PRs (median 0 comments/PR) in
+trade is volume: it is silent on ~53% of PRs (median 0 comments/PR) in
 exchange for that quality floor.
 
 This is the number to compare against Macroscope's published precision

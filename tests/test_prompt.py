@@ -6,7 +6,7 @@ def test_messages_shape():
     msgs = build_messages("Add feature", "because reasons",
                           [{"path": "a.py", "patch": "+x = 1"}])
     assert [m["role"] for m in msgs] == ["system", "user"]
-    assert "precision-first" in msgs[0]["content"]
+    assert "precision, not silence" in msgs[0]["content"]
     assert "json" in msgs[0]["content"].lower()
     user = msgs[1]["content"]
     assert "# PR: Add feature" in user
@@ -28,7 +28,7 @@ def test_long_patch_truncated():
     msgs = build_messages("t", "b", [{"path": "big.py", "patch": patch}])
     user = msgs[1]["content"]
     assert "truncated 500 more lines" in user
-    assert PROMPT_VERSION == "v3"
+    assert PROMPT_VERSION == "v4"
 
 
 def test_total_size_capped_proportionally():

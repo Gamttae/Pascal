@@ -28,7 +28,7 @@ def test_long_patch_truncated():
     msgs = build_messages("t", "b", [{"path": "big.py", "patch": patch}])
     user = msgs[1]["content"]
     assert "truncated 500 more lines" in user
-    assert PROMPT_VERSION == "v2"
+    assert PROMPT_VERSION == "v3"
 
 
 def test_total_size_capped_proportionally():

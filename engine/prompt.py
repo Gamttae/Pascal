@@ -4,7 +4,7 @@ bumping it deliberately invalidates cached responses when the prompt changes.
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "v2"  # v2: total-diff budget with proportional per-file caps
+PROMPT_VERSION = "v3"  # v3: tighter total-diff budget (1500 lines ≈ 10k tokens)
 
 SYSTEM = """You are a senior code reviewer with a precision-first mandate. You review
 one pull request's diff and report only findings a senior engineer would
@@ -33,8 +33,8 @@ Output ONLY a JSON array — no prose, no markdown fences:
 An empty array [] is a valid and often correct answer."""
 
 MAX_PATCH_LINES = 400
-MAX_TOTAL_LINES = 4000  # ~15-20k tokens of diff; bounds latency at benchmark scale
-MIN_FILE_LINES = 20     # every changed file keeps at least this much review surface
+MAX_TOTAL_LINES = 1500  # ~10k tokens of diff; 30k-token prompts took 4min+ at reasoning=low
+MIN_FILE_LINES = 15     # every changed file keeps at least this much review surface
 
 
 def _truncate(patch: str, max_lines: int = MAX_PATCH_LINES) -> str:

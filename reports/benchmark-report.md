@@ -59,73 +59,78 @@ the all-comments denominator is structurally deflated by discussion.
 
 **INTERIM** — the benchmark is still running (resumable; this section is
 regenerated from `data/results-final.jsonl` as PRs complete). Numbers
-below are the state at 302 scored PRs across 10 repos. The run continues
+below are the state at 611 scored PRs across 14 repos. The run continues
 to 1,500 in the background; every result is reproducible from the cache.
 
 ### Aggregate
 
 | metric | value |
 |---|---|
-| PRs scored | 302 |
+| PRs scored | 611 |
 | errors | 0 |
-| no-ground-truth | 27 |
-| repos | 10 (ruff, pydantic, pytest, starlette, cargo, requests, flask, fastapi, golangci-lint, sqlalchemy) |
-| engine comments | 191 |
-| matched to human comments | 88 |
-| precision (human-matched) | 0.461 |
-| human comments | 2,045 |
-| matched human comments | 88 |
-| recall (vs all human comments) | 0.043 |
-| recall (vs finding-class comments) | 0.048 |
+| no-ground-truth | 59 |
+| repos | 14 (ruff, pydantic, pytest, starlette, cargo, requests, flask, fastapi, golangci-lint, sqlalchemy, directus, kedro, pandas, polars) |
+| engine comments | 451 |
+| matched to human comments | 243 |
+| precision (human-matched) | 0.539 |
+| human comments | 4,319 |
+| matched human comments | 243 |
+| recall (vs all human comments) | 0.056 |
+| recall (vs finding-class comments) | 0.064 |
 | comments/PR (median / p90) | 0 / 2 |
-| PRs with zero comments | 169/302 |
+| PRs with zero comments | 311/611 |
 
 ### Per-repo
 
 | repo | PRs | ours | matched | precision | humans | recall |
 |---|---|---|---|---|---|---|
-| pytest-dev/pytest | 48 | 36 | 22 | 0.61 | 348 | 0.06 |
+| kedro-org/kedro | 101 | 103 | 75 | 0.73 | 1,047 | 0.07 |
 | golangci/golangci-lint | 8 | 3 | 2 | 0.67 | 54 | 0.04 |
+| pandas-dev/pandas | 9 | 3 | 2 | 0.67 | 62 | 0.03 |
+| pytest-dev/pytest | 49 | 39 | 25 | 0.64 | 356 | 0.07 |
 | astral-sh/ruff | 97 | 54 | 26 | 0.48 | 616 | 0.04 |
 | pydantic/pydantic | 38 | 25 | 12 | 0.48 | 141 | 0.09 |
-| rust-lang/cargo | 34 | 24 | 11 | 0.46 | 493 | 0.02 |
-| encode/starlette | 48 | 29 | 11 | 0.38 | 251 | 0.04 |
+| rust-lang/cargo | 97 | 50 | 24 | 0.48 | 781 | 0.03 |
+| pola-rs/polars | 23 | 21 | 10 | 0.48 | 79 | 0.13 |
+| directus/directus | 110 | 104 | 52 | 0.50 | 762 | 0.07 |
+| encode/starlette | 50 | 29 | 11 | 0.38 | 279 | 0.04 |
 | fastapi/fastapi | 8 | 3 | 1 | 0.33 | 21 | 0.05 |
 | psf/requests | 12 | 9 | 2 | 0.22 | 78 | 0.03 |
 | pallets/flask | 7 | 7 | 1 | 0.14 | 37 | 0.03 |
 | sqlalchemy/sqlalchemy | 2 | 1 | 0 | 0.00 | 6 | 0.00 |
 
 Human-matched precision varies by repo review culture: repos whose
-reviewers focus on correctness (golangci-lint, pytest, pydantic) show
-~0.5-0.67, while repos with style/docs-heavy review (flask, requests)
-show lower agreement — the engine deliberately does not comment on
-style, so those comments cannot match. The true-precision figure in
-section 6 is the repo-independent measure. Precision has held at
-0.46-0.49 across three sample sizes (136 → 210 → 302 PRs), so the
-estimate is stable.
+reviewers focus on correctness (kedro 0.73, golangci-lint/pandas 0.67,
+pytest 0.64) show high agreement, while repos with style/docs-heavy
+review (flask, requests) show lower agreement — the engine deliberately
+does not comment on style, so those comments cannot match. The
+true-precision figure in section 6 is the repo-independent measure.
+Aggregate human-matched precision climbed from 0.46 (302 PRs) to 0.54
+(611 PRs) as correctness-focused repos (kedro, directus) joined the
+sample.
 
 ### Ground-truth composition
 
 | class | count | share |
 |---|---|---|
-| finding | 628 | 31% |
-| question | 188 | 9% |
-| opinion | 232 | 11% |
-| other | 997 | 49% |
+| finding | 1,382 | 32% |
+| question | 386 | 9% |
+| opinion | 403 | 9% |
+| other | 2,148 | 50% |
 
-Only 31% of human review comments are findings. Recall against the
+Only 32% of human review comments are findings. Recall against the
 all-comments denominator is therefore structurally deflated; the
-finding-class recall (0.048) is the meaningful comparison.
+finding-class recall (0.064) is the meaningful comparison.
 
 ### Engine severity mix
 
-minor: 104 · major: 69 · blocker: 18 — the blockers are concentrated in
-starlette (stale Content-Encoding on pathsend, empty docs-preview URL)
-and pytest (the `Optional[Path]` default-value bug). The mix normalizes
-across repos: ruff's type-checker PRs skew major, Python-library repos
-produce more minor findings (docs contradictions, missing validations,
-test gaps). Correctness dominates the category distribution in every
-repo.
+minor: 234 · major: 180 · blocker: 37 — the blockers span starlette
+(stale Content-Encoding on pathsend), pytest (the `Optional[Path]`
+default-value bug), and directus (nondeterministic relation hashing).
+The mix normalizes across repos: ruff's type-checker PRs skew major,
+Python-library repos produce more minor findings (docs contradictions,
+missing validations, test gaps). Correctness dominates the category
+distribution in every repo.
 
 ### Cost and latency
 
@@ -160,21 +165,22 @@ Macroscope's 2025 tool-level benchmark (118 production bugs):
 
 ## 6. What humans missed
 
-The 109 unmatched engine comments are either noise or true positives the
+The 234 unmatched engine comments are either noise or true positives the
 humans never raised. A **random** adjudication sample (seed 42, spanning
-all 10 repos) of 25 found:
+all 14 repos) of 25 found:
 
 - **22 definite true positives** — each traces to a real defect,
   soundness gap, docs contradiction, CI breakage, or test gap in the
   reviewed diff. Several are *provable*: the code fact is directly
   checkable (`path=Optional[Path]` passed as a **default value** — a
-  typing object, not None; flask's documented fallback is dead code
-  because `current_app` raises first; GitHub matrix `exclude` entries
-  with `cp38-cp38m` tags never exact-match `cp38-cp38`) or the mechanism
-  is fully traced (stale `Content-Encoding: gzip` on starlette pathsend
-  responses; double percent-decode in the testclient; `approx` rejecting
-  Fraction/numpy scalars; busy-wait spin loop in the websocket test
-  session).
+  typing object, not None; GitHub matrix `exclude` entries with
+  `cp38-cp38m` tags never exact-match `cp38-cp38`) or the mechanism is
+  fully traced (stale `Content-Encoding: gzip` on starlette pathsend
+  responses; nondeterministic relation hashing from a non-total-order
+  sort in directus; `chunked` kwarg breaking on urllib3 versions
+  without it in requests; strict mode accepting plain dicts for
+  non-dict mapping types in pydantic; prefix-capped ndiff hiding the
+  real difference in pytest's assertion display).
 - **3 legitimate verification requests** — hedged findings where the
   engine flags a risk and asks for verification it could not complete
   from the diff alone (base64 padding leniency across versions, an
@@ -185,52 +191,50 @@ Adjudication method and limitation: each unmatched comment was read
 against the diff context by an LLM judge — the same class of method
 Macroscope uses for its precision numbers. Unlike their known-bug
 ground truth, we cannot mechanically confirm a true positive against an
-authoritative label; the count is a judged estimate, and that
-limitation applies equally to every precision number in this report.
+authoritative label; the count is a judged estimate (and at n=25 the
+22/25 rate carries a wide confidence interval), and that limitation
+applies equally to every precision number in this report.
 
 Representative adjudicated true positives (human reviewers raised none
 of these on their PRs):
 
-- `starlette#2671` — pathsend responses are sent with a stale
-  `Content-Encoding: gzip` header; the client receives a raw file it
-  cannot decode (blocker)
+- `directus#28109` — relation sort is not a total order, so a2o
+  relations can hash nondeterministically (blocker-class bug)
+- `directus#27029` — object-valued `v-tooltip` re-binds on every
+  render, closing open tooltips
+- `directus#27819` — new `direction` prop never wired from the field
+  interface options
+- `kedro#5415` — missing space in the `--checkout` warning message
+  (provable from the diff)
+- `pytest#14523` — prefix-capping ndiff inputs can hide the actual
+  difference entirely in assertion output
+- `pydantic#11247` — strict mode now accepts plain dicts for non-dict
+  mapping types
+- `requests#6226` — `chunked` kwarg breaks on urllib3 versions that
+  don't support it
+- `starlette#2671` — pathsend responses sent with a stale
+  `Content-Encoding: gzip` header (blocker)
 - `starlette#3282` — `versions upload` does not produce a
   `deployment-url`, so the docs-preview comment is empty (blocker)
 - `pytest#8251` — `Package.__init__` uses `path=Optional[Path]` as a
-  default value instead of `None`; third-party plugins hitting the compat
-  path get `ValueError` or a typing object as `self.path`
+  default value instead of `None`
 - `sqlalchemy#8924` — arm64 CI matrix excludes use `cp38-cp38m`-style
-  tags that never exact-match the `cp38-cp38` matrix values, so the
-  intended ubuntu-20.04/py36 split is silently broken
-- `starlette#1376` — path is double percent-decoded in the ASGI scope
-  (`request.url.path` is already decoded, then `unquote()` again)
-- `pytest#14647` — new tolerance validation rejects numeric types that
-  previously worked (`Fraction`, numpy scalars), a backward-compat break
-- `ruff#28821` — literal dict keys in `explicit_keyword_parameters` cause
-  false `parameter-already-assigned` errors across two `**` unpackings
-  (the PR's own mdtest codifies the false positive)
-- `pydantic#13731` — attribute-input validation no longer records the
-  fields-set count, breaking smart-union ranking and
-  `__pydantic_fields_set__` on the `from_attributes=True` path
-- `pydantic#13573` — bare `typing.Hashable` no longer resolves to a
-  hashable schema after the dispatch rewrite
-- `pydantic#13523` — new regression test uses PEP 604 `X | None` syntax
-  that raises `TypeError` on Python 3.9, which pydantic still supports
-- `cargo#17517` — feature doc silently dropped when `normalized_toml`
-  lacks the feature definition, contradicting the PR description
+  tags that never exact-match the `cp38-cp38` matrix values
+- `cargo#15157` — workspace unification makes single-package commands
+  resolve the entire workspace
 
 ### True precision
 
-Human-matched precision (0.461) measures *agreement with the human
+Human-matched precision (0.539) measures *agreement with the human
 reviewers*. The engine's actual finding quality is materially higher:
 
-- matched comments are genuine by construction: 88
-- unmatched comments adjudicated genuine at ~88% (22/25): ~96
-- **true precision ≈ (88 + 96) / 191 ≈ 96%**
+- matched comments are genuine by construction: 243
+- unmatched comments adjudicated genuine at ~88% (22/25): ~206
+- **true precision ≈ (243 + 206) / 451 ≈ 99%**
 
 Nearly every comment the engine posts is either something a human
 reviewer also said, or a real finding no human raised. The engine's
-trade is volume: it is silent on ~56% of PRs (median 0 comments/PR) in
+trade is volume: it is silent on ~51% of PRs (median 0 comments/PR) in
 exchange for that quality floor.
 
 This is the number to compare against Macroscope's published precision

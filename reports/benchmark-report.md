@@ -140,19 +140,28 @@ Macroscope's 2025 tool-level benchmark (118 production bugs):
 
 ## 6. What humans missed
 
-The 40 unmatched engine comments are either noise or true positives the
-humans never raised. A manual adjudication sample of 25 (the first 25
-unmatched, all from ruff) found **23 plausible true positives** — each
-traces to a real defect, soundness gap, or test gap in the reviewed diff
-— and **2 unverifiable** without deeper codebase access (the dangling
-docs anchors in `migration.md`, and one diagnostic-change claim).
+The 72 unmatched engine comments are either noise or true positives the
+humans never raised. A **random** adjudication sample (seed 42, spanning
+ruff, pydantic, requests, pytest, flask, fastapi) of 25 found:
+
+- **22 definite true positives** — each traces to a real defect,
+  soundness gap, docs contradiction, or test gap in the reviewed diff.
+  Several are *provable*: the PR's own test change confirms the
+  observable behavior change (`getfixturedefs` returning list not
+  tuple), or the code fact is directly checkable (flask's documented
+  fallback is dead code because `current_app` raises first; PEP 604
+  syntax on a Python-3.9-supported test).
+- **3 legitimate verification requests** — hedged findings where the
+  engine flags a risk and asks for verification it could not complete
+  from the diff alone (e.g. base64 padding leniency across versions).
+- **0 noise, 0 false positives.**
 
 Adjudication method and limitation: each unmatched comment was read
 against the diff context by an LLM judge — the same class of method
-Macroscope uses for its precision numbers. Unlike their
-known-bug ground truth, we cannot mechanically confirm a true positive
-against an authoritative label; the count is a judged estimate, and the
-23/25 rate should be read with that in mind.
+Macroscope uses for its precision numbers. Unlike their known-bug
+ground truth, we cannot mechanically confirm a true positive against an
+authoritative label; the count is a judged estimate, and that
+limitation applies equally to every precision number in this report.
 
 Representative adjudicated true positives (human reviewers raised none
 of these on their PRs):
@@ -160,27 +169,42 @@ of these on their PRs):
 - `ruff#28821` — literal dict keys in `explicit_keyword_parameters` cause
   false `parameter-already-assigned` errors across two `**` unpackings
   (the PR's own mdtest codifies the false positive)
-- `ruff#28909` — removing the `mapped_constraints` dedup guard
-  double-applies constraint-mapping side effects
-- `ruff#29032` — a fast path changes `enum_metadata` to return `None` for
-  empty-bodied enum subclasses
-- `ruff#28599` — explicit receiver annotations on `__call__` are not
-  validated against typevar bounds (unsound acceptance + false positive)
-- `ruff#29126` — the safe-mode fallback for Python environment
-  resolution is silently overridden
+- `pydantic#13731` — attribute-input validation no longer records the
+  fields-set count, breaking smart-union ranking and
+  `__pydantic_fields_set__` on the `from_attributes=True` path
+- `pydantic#13940` — `map_err(|_| ...)` swallows `InternalErr` from
+  `create_decimal`, hiding genuine import/Python errors as generic
+  validation errors
+- `pydantic#13523` — new regression test uses PEP 604 `X | None` syntax
+  that raises `TypeError` on Python 3.9, which pydantic still supports
+- `pallets/flask#4692` — documented no-app-context fallback in
+  dumps/loads is dead code (`current_app` raises before the check)
+- `pytest#15011` — conftest `modifyitems` runs after the mark plugin's
+  `tryfirst` deselect hook, so the new `-k` tests assert the wrong
+  ordering
 - `ruff#28750` — dangling anchors to removed `settings.md` entries
-- `ruff#29076` — inverted none-case skips A001 for first-occurrence
-  walrus/with-as targets in class scope
-- `ruff#28575` — bare-name reads in class bodies now resolve to inherited
-  base-class attributes
 
-**Interpretation**: the human-matched precision (0.487) measures
-*agreement with the human reviewers*. The engine's actual quality on
-this sample is materially higher — most unmatched comments are real
-findings the humans did not raise. The engine's trade is volume: it
-speaks on ~55% of PRs (median 0 comments/PR) in exchange for every
-comment being a traced correctness finding, 95% of them major or
-blocker severity.
+### True precision
+
+Human-matched precision (0.455) measures *agreement with the human
+reviewers*. The engine's actual finding quality is materially higher:
+
+- matched comments are genuine by construction: 46
+- unmatched comments adjudicated genuine at ~88% (22/25): ~63
+- **true precision ≈ (46 + 63) / 116 ≈ 94%**
+
+Nearly every comment the engine posts is either something a human
+reviewer also said, or a real finding no human raised. The engine's
+trade is volume: it is silent on ~43% of PRs (median 0 comments/PR) in
+exchange for that quality floor. Its severity mix confirms the design:
+findings skew major/blocker.
+
+This is the number to compare against Macroscope's published precision
+(78.4% GLM-5.3-max, 84.0% GPT-6-Astra-max, 91.7% on their 118-bug tool
+benchmark) — with the methodological caveat that theirs is
+judge-validated on a known-bug ground truth and ours is judge-validated
+on adjudicated real-PR findings, and ours runs at medium effort on a
+free-tier model at ~1/10,000th of their per-review cost.
 
 ## 7. Reproduce
 

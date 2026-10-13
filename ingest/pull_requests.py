@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import time
 from pathlib import Path
 
 # Generated/irrelevant paths: not worth review tokens.
@@ -18,12 +19,54 @@ SKIP_PREFIXES = ("static/", ".venv/", "__pycache__/", "node_modules/")
 SKIP_FILES = {"package-lock.json", "yarn.lock", "poetry.lock"}
 MAX_PATCH_LINES = 400
 
+# GitHub core API: 5000 calls/hour. A long benchmark run burns ~3 calls
+# per PR; at burst rates the cap would surface mid-run as a wave of 403s
+# and error records, so the guarded wrapper sleeps until the reset.
+MIN_CORE_REMAINING = 100
+MAX_RATE_WAIT_S = 3700.0     # the cap resets hourly; cap the wait there
+RATE_PROBE_EVERY = 25        # re-read the budget every N calls
+
+_rate = {"remaining": None, "reset": None, "calls": 0}
+
 
 def _run_gh(args: list[str]) -> str:
     proc = subprocess.run(["gh", *args], capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout
+
+
+def _rate_reset_usage() -> None:
+    """Clear cached rate-limit state (test isolation)."""
+    _rate.update(remaining=None, reset=None, calls=0)
+
+
+def _respect_rate_limit() -> None:
+    """Sleep until GitHub's core budget resets when it runs low.
+
+    Probes `gh api rate_limit` (which does not count against the cap)
+    every RATE_PROBE_EVERY calls. A failed probe degrades to no
+    protection — it must never block the run.
+    """
+    _rate["calls"] += 1
+    if _rate["calls"] % RATE_PROBE_EVERY == 1 or _rate["remaining"] is None:
+        try:
+            data = json.loads(_run_gh(["api", "rate_limit", "--jq", ".rate"]))
+            _rate["remaining"] = int(data["remaining"])
+            _rate["reset"] = int(data["reset"])
+        except Exception:
+            return
+    if _rate["remaining"] is not None and _rate["remaining"] < MIN_CORE_REMAINING:
+        wait = max(0.0, float(_rate["reset"] or 0) - time.time()) + 5
+        if wait > 0:
+            time.sleep(min(wait, MAX_RATE_WAIT_S))
+            _rate["remaining"] = None      # re-probe after waking
+
+
+def _run_gh_guarded(args: list[str]) -> str:
+    """_run_gh with core-budget protection (all long-run callers use this)."""
+    _respect_rate_limit()
+    return _run_gh(args)
 
 
 def fetch_pr_diff(repo: str, number: int) -> str:
@@ -53,18 +96,18 @@ def _parse_jsonl(text: str) -> list[dict]:
 
 
 def fetch_pr(repo: str, number: int) -> dict:
-    meta = json.loads(_run_gh([
+    meta = json.loads(_run_gh_guarded([
         "pr", "view", str(number), "--repo", repo,
         "--json", "number,title,body,reviews",
     ]))
     # `gh pr view --json files` does NOT include per-file patches (only
     # path/additions/deletions), so patches come from the REST files
     # endpoint, paginated and streamed as JSONL via `--jq '.[]'`.
-    raw_files = _run_gh([
+    raw_files = _run_gh_guarded([
         "api", f"repos/{repo}/pulls/{number}/files", "--paginate", "--jq", ".[]",
     ])
     files = _parse_jsonl(raw_files)
-    line_comments = json.loads(_run_gh([
+    line_comments = json.loads(_run_gh_guarded([
         "api", f"repos/{repo}/pulls/{number}/comments",
     ]))
     return {

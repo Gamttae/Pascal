@@ -34,7 +34,7 @@ def fetch_pr_diff(repo: str, number: int) -> str:
 def _clean_files(files: list[dict]) -> list[dict]:
     out = []
     for f in files:
-        path = f.get("path", "")
+        path = f.get("filename") or f.get("path", "")
         if not f.get("patch"):
             continue
         if path in SKIP_FILES or path.startswith(SKIP_PREFIXES):
@@ -48,11 +48,22 @@ def _clean_files(files: list[dict]) -> list[dict]:
     return out
 
 
+def _parse_jsonl(text: str) -> list[dict]:
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
 def fetch_pr(repo: str, number: int) -> dict:
     meta = json.loads(_run_gh([
         "pr", "view", str(number), "--repo", repo,
-        "--json", "number,title,body,files,reviews",
+        "--json", "number,title,body,reviews",
     ]))
+    # `gh pr view --json files` does NOT include per-file patches (only
+    # path/additions/deletions), so patches come from the REST files
+    # endpoint, paginated and streamed as JSONL via `--jq '.[]'`.
+    raw_files = _run_gh([
+        "api", f"repos/{repo}/pulls/{number}/files", "--paginate", "--jq", ".[]",
+    ])
+    files = _parse_jsonl(raw_files)
     line_comments = json.loads(_run_gh([
         "api", f"repos/{repo}/pulls/{number}/comments",
     ]))
@@ -60,7 +71,7 @@ def fetch_pr(repo: str, number: int) -> dict:
         "number": meta["number"],
         "title": meta["title"],
         "body": meta.get("body") or "",
-        "files": _clean_files(meta.get("files") or []),
+        "files": _clean_files(files),
         "line_comments": [
             {"path": c.get("path", ""), "line": c.get("line") or 0,
              "user": (c.get("user") or {}).get("login", ""),

@@ -4,7 +4,7 @@ bumping it deliberately invalidates cached responses when the prompt changes.
 """
 from __future__ import annotations
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"  # v2: total-diff budget with proportional per-file caps
 
 SYSTEM = """You are a senior code reviewer with a precision-first mandate. You review
 one pull request's diff and report only findings a senior engineer would
@@ -33,14 +33,30 @@ Output ONLY a JSON array — no prose, no markdown fences:
 An empty array [] is a valid and often correct answer."""
 
 MAX_PATCH_LINES = 400
+MAX_TOTAL_LINES = 4000  # ~15-20k tokens of diff; bounds latency at benchmark scale
+MIN_FILE_LINES = 20     # every changed file keeps at least this much review surface
 
 
-def _truncate(patch: str) -> str:
+def _truncate(patch: str, max_lines: int = MAX_PATCH_LINES) -> str:
     lines = patch.splitlines()
-    if len(lines) <= MAX_PATCH_LINES:
+    if len(lines) <= max_lines:
         return patch
-    head = lines[:MAX_PATCH_LINES]
-    return "\n".join(head) + f"\n... [truncated {len(lines) - MAX_PATCH_LINES} more lines]"
+    head = lines[:max_lines]
+    return "\n".join(head) + f"\n... [truncated {len(lines) - max_lines} more lines]"
+
+
+def _compute_caps(files: list[dict]) -> list[int]:
+    """Per-file line caps so the whole diff fits MAX_TOTAL_LINES.
+
+    Under budget: every file gets the full per-file cap. Over budget: each
+    file gets a proportional share of the budget (floored at MIN_FILE_LINES)
+    so no changed file is dropped entirely.
+    """
+    counts = [len(f["patch"].splitlines()) for f in files]
+    total = sum(counts)
+    if total <= MAX_TOTAL_LINES:
+        return [MAX_PATCH_LINES] * len(files)
+    return [max(MIN_FILE_LINES, int(MAX_TOTAL_LINES * n / total)) for n in counts]
 
 
 def build_messages(title: str, body: str, files: list[dict]) -> list[dict]:
@@ -49,10 +65,9 @@ def build_messages(title: str, body: str, files: list[dict]) -> list[dict]:
     if body:
         parts.append(f"## PR description\n{body}")
     parts.append("## Changed files (unified diffs)")
-    for f in files:
-        if not f.get("patch"):
-            continue
-        parts.append(f"### {f['path']}\n```diff\n{_truncate(f['patch'])}\n```")
+    with_patch = [f for f in files if f.get("patch")]
+    for f, cap in zip(with_patch, _compute_caps(with_patch)):
+        parts.append(f"### {f['path']}\n```diff\n{_truncate(f['patch'], cap)}\n```")
     return [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": "\n\n".join(parts)},

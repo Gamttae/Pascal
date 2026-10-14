@@ -12,6 +12,16 @@ scored PRs on `z-ai/glm-5.3-flash` (standard tier) and 53 on
 `z-ai/glm-5.3-flash:floor` — the `:floor` segment is small because the
 stop cut it short, and is reported separately below rather than pooled.
 
+> **Deep dive:** [`findings-report.md`](findings-report.md) — how every
+> number is computed (matching algorithm, precision/recall definitions,
+> the adjudication method), worked examples with verbatim review output,
+> and full reproduction commands.
+>
+> **All 1,237 reviews, browsable:** [`reviews/`](reviews/) — one file
+> per PR with engine comments, severity, confidence and match status
+> alongside the human ground truth. Index:
+> [`reviews/index.md`](reviews/index.md)
+
 ## 1. What this benchmark measures
 
 Whether a self-hosted review engine, built on free/cheap open models at

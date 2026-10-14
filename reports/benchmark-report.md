@@ -1,9 +1,11 @@
 # Review-Agent Benchmark: Precision of Cheap-Model AI Code Review vs. Human Reviewers
 
-**Status: FINAL** — 890 records analyzed (800 scored PRs, 18 repos). The
-run stopped here by decision when the OpenRouter key was removed from
-`.env` mid-session (a route-chain collision, documented in section 4.1);
-the results file is preserved in full for audit.
+**Status: RUNNING (resumed)** — 890 records analyzed at the last
+refresh (800 scored PRs, 18 repos); the run resumed after the routing
+collision was resolved (OpenRouter key restored, chain pinned to the
+single OpenRouter route via `REVIEW_BASE_URL`, so no fallback
+substitution is possible). Numbers below are the state at 890 records;
+the run continues toward the full 3,484-PR manifest.
 
 ## 1. What this benchmark measures
 

@@ -49,7 +49,11 @@ the all-comments denominator is structurally deflated by discussion.
 ## 3. Engine
 
 - **Model**: `z-ai/glm-5.3-flash` via OpenRouter (standard route; measured
-  ~$0.0125/review all-in)
+  ~$0.0125/review all-in). **Mid-run switch**: at record 1,184 the model
+  changed to `z-ai/glm-5.3-flash:floor` (Chutes' floor tier — same model
+  weights, cheaper serving quantization) after `.env` was updated. The
+  split is auditable: every record carries its `model` field (see
+  section 4.1)
 - **Reasoning**: medium (the "reasonable thinking level" configuration)
 - **Gate**: min_confidence 0.5, nits suppressed
 - **Prompt**: v4 — active-hunt framing with a confidence ladder; defect
@@ -97,6 +101,18 @@ parameter with HTTP 400, OpenRouter key removed from `.env`) ended the
 run's first incarnation; the resume pins the chain to the single
 OpenRouter route, so fallback substitution is structurally impossible
 (`settings.routes` is one explicit route).
+
+3. **Mid-run model switch at record 1,184.** `.env` was updated from
+   `REVIEW_MODEL=z-ai/glm-5.3-flash` to `z-ai/glm-5.3-flash:floor`
+   (Chutes' floor tier — same weights, cheaper quantization) while the
+   run was in progress. The run was restarted so the new value took
+   effect; the model change creates a new cache namespace, so the
+   remaining PRs were reviewed fresh. The dataset now has two
+   segments — records 1–1,183 on the standard tier, 1,184+ on `:floor`
+   — distinguishable per record via the `model` field. Both are the
+   same underlying model; the final report analyzes the `:floor`
+   segment as the primary result and reports the earlier segment
+   separately, so no number mixes the two.
 
 ### Aggregate
 

@@ -92,9 +92,9 @@
 | [#17515](https://github.com/rust-lang/cargo/pull/17515) | 0 | 0 | — | [review](17515.md) |
 | [#17517](https://github.com/rust-lang/cargo/pull/17517) | 1 | 0 | 0.00 | [review](17517.md) |
 | [#17525](https://github.com/rust-lang/cargo/pull/17525) | 1 | 0 | 0.00 | [review](17525.md) |
-| [#17531](https://github.com/rust-lang/cargo/pull/17531) | 1 | 0 | 0.00 | [review](17531.md) |
+| [#17531](https://github.com/rust-lang/cargo/pull/17531) | 1 | 1 | 1.00 | [review](17531.md) |
 | [#17536](https://github.com/rust-lang/cargo/pull/17536) | 2 | 0 | 0.00 | [review](17536.md) |
-| [#17538](https://github.com/rust-lang/cargo/pull/17538) | 1 | 0 | 0.00 | [review](17538.md) |
+| [#17538](https://github.com/rust-lang/cargo/pull/17538) | 1 | 1 | 1.00 | [review](17538.md) |
 | [#17539](https://github.com/rust-lang/cargo/pull/17539) | 1 | 1 | 1.00 | [review](17539.md) |
 | [#17552](https://github.com/rust-lang/cargo/pull/17552) | 0 | 0 | — | [review](17552.md) |
 | [#17560](https://github.com/rust-lang/cargo/pull/17560) | 0 | 0 | — | [review](17560.md) |

@@ -23,23 +23,34 @@ comments — and its comments were scored against those human comments.
 
 | | result |
 |---|---|
-| scored PRs | 1,144 |
-| engine comments | 799 |
-| matched to a human comment | 445 |
-| **precision (human-matched)** | **0.557** |
-| human comments | 8,987 |
-| matched human comments | 445 |
-| recall (vs all human comments) | **0.050** |
-| recall (vs finding-class only) | 0.062 |
-| blocker-severity findings | 70 (35 matched a human, 35 humans missed) |
-| **true precision (adjudicated)** | **≈ 0.95** |
-| cost per review (measured) | ~$0.0095 |
+| scored PRs | 1,162 |
+| engine comments | 806 |
+| matched to a human comment | 467 |
+| **precision (human-matched)** | **0.579** |
+| human comments | 9,442 |
+| matched human comments | 467 |
+| recall (vs all human comments) | **0.049** |
+| recall (vs finding-class only) | 0.064 |
+| blocker-severity findings | 70 (36 matched a human, 34 humans missed) |
+| **true precision (adjudicated, fresh blind audit)** | **≈ 0.73–0.85** (9/25 TP, 7/25 hedge, 9/25 noise) |
+| cost per review (measured) | ~$0.0005 |
 
-The headline: **precision is stable at 0.52–0.57 across five sample
-sizes (611 → 1,144 PRs)**, and adjudication of a random sample of the
-unmatched comments found **22/25 true positives, 3 hedged verification
-requests, 0 false positives** — i.e. the engine's real finding quality
-(~95%) is far above what human-comment agreement measures (0.557).
+The headline: **precision is stable at 0.52–0.58 across the growth of
+the sample (611 → 1,162 PRs)**. The first adjudication of the unmatched
+comments claimed 22/25 true positives and 0 noise (≈95% true
+precision); an independent blind re-audit (seed 99, every verdict
+mechanically verified against the PR's code) found **9/25 true
+positives, 7/25 hedges, 9/25 noise** — statistically rejecting the
+0-noise claim (p ≈ 2×10⁻⁶). The engine's real finding quality is
+therefore **≈0.73–0.85, not 0.95** — still materially above what
+human-comment agreement measures (0.579), but the honest number, and
+its dominant failure mode is confident-wrong claims about
+library/framework behavior that a diff-only reviewer cannot check.
+
+All numbers above are from the **re-scored dataset** (`data/results-
+rescored.jsonl`), which corrects two scoring defects found by an
+independent audit — the ground-truth filter that dropped substantive
+review bodies, and the matcher's circular proximity rule (see §10).
 
 ---
 
@@ -98,18 +109,24 @@ Per PR (`eval/gt_review.py`):
 
 - **line comments** — file+line anchored review comments, body ≥ 40
   chars after stripping badges/`<sub>` markup/images
-- **review bodies** — substantive only; approvals (`lgtm`, `ship it`,
-  `approved`, `nice`, `+1`, `thank you`, …) filtered by regex
+- **review bodies** — substantive only; a body that merely *opens*
+  with an approval-ish word (`lgtm`, `ship it`, `approved`, `nice`,
+  `+1`, `thank you`, …) is kept when the remainder still carries
+  findings (≥ 4 non-filler words), so "Thanks for the cleanup! One
+  improvement: the retry loop should close the socket" is ground truth
+  while "LGTM overall, this looks good to me, ship it" is not — the
+  earlier prefix-only filter discarded 24 bodies, 15 of them
+  substantive
 - **bot comments** (dependabot, coderabbitai, greptile, codecov,
   sonarcloud, renovate, …) excluded — comparing the engine to another
   AI reviewer would invalidate the ground truth
 
-Measured composition of the 8,987 human comments with
-`scripts/gt_composition.py`: **33% findings** (2,933), 10% questions
-(859), 9% opinions (816), 49% other discussion (4,379). Only about a
+Measured composition of the 9,442 human comments with
+`scripts/gt_composition.py`: **32% findings** (3,014), 9% questions
+(887), 9% opinions (858), 50% other discussion (4,683). Only about a
 third of human review is finding-like — which is why recall against
 *all* comments is structurally deflated and the finding-class recall
-(0.062 — 183 of 2,933) is the meaningful comparison.
+(0.064 — 194 of 3,014) is the meaningful comparison.
 
 ---
 
@@ -121,8 +138,9 @@ The core is `eval/match.py`. A comment matches an issue when **both**
 hold:
 
 1. the comment's file is one of the issue's candidate files, **and**
-2. either the texts share **≥ 3 significant tokens**, or the comment's
-   line is within **±50 lines** of a human comment's hunk in that file.
+2. either the texts share **≥ 3 significant tokens**, or (for
+   line-anchored issues) the comment's line is within **±50 lines of
+   the issue's own anchor line**.
 
 Significant tokens (`significant_tokens`):
 
@@ -158,48 +176,66 @@ which is what you want for "of all our comments, how many were good".
 So the headline numbers are literally:
 
 ```
-precision = 445 matched / 799 engine comments  = 0.557
-recall    = 445 matched / 8,987 human issues   = 0.050
+precision = 467 matched / 806 engine comments  = 0.579
+recall    = 467 matched / 9,442 human issues   = 0.049
 ```
 
-Note both use the *same* 445 pairs — precision is a ratio over our
+Note both use the *same* 467 pairs — precision is a ratio over our
 comments, recall over theirs. The pair count is shared because matching
 is 1:1.
+
+**Disclosed looseness:** the matcher accepts a pair on same-file +
+≥ 3 shared significant tokens *or* per-issue line proximity, then
+matches greedily by confidence. A fresh spot-check of 10 matched pairs
+found 4 clearly unrelated — so human-matched precision is an *upper
+bound* on same-finding agreement, and the blind re-adjudication (§5.6)
+is the honest quality measure.
 
 ### 3.3 The "true precision" estimate
 
 Human-matched precision measures *agreement with the reviewers*, not
 validity: a real bug nobody commented on counts against us. To estimate
-actual finding quality, a **random sample** (seed 42 — random, not
-first-N, because first-N would be biased toward whichever repo sorts
-first in the manifest) of the unmatched comments was adjudicated by an
-LLM judge reading each comment against its diff context:
+actual finding quality, the unmatched comments are adjudicated — read
+against the PR and judged true positive / hedge / noise.
 
-- **22/25 definite true positives** — each traces to a real defect,
-  soundness gap, docs contradiction, CI breakage, or test gap
-- **3/25 legitimate verification requests** — hedged findings where the
-  engine flags a risk and asks for verification it could not complete
-  from the diff alone
-- **0/25 noise**
-
-Applying that 88% rate to all 354 unmatched comments gives the estimate:
+The **first adjudication** (seed 42, n=25, LLM judge reading the diff)
+reported 22/25 definite true positives, 3/25 hedged verification
+requests, 0/25 noise, and estimated:
 
 ```
 true precision ≈ (445 matched + 354 × 0.88) / 799 ≈ 0.95
 ```
 
-**Limitations, stated plainly:** this is a judged estimate, not a
-mechanically verified count — the same class of method Macroscope uses
-for its precision numbers — and at n=25 the 22/25 rate carries a wide
-confidence interval. Both our precision numbers (human-matched and
-adjudicated) share that limitation.
+**That estimate is superseded.** The fresh blind re-audit (§5.6,
+seed 99, every verdict mechanically verified against the PR's code at
+its base/head SHA) found 9/25 true positives, 7/25 hedges, 9/25 noise —
+statistically rejecting the 0-noise claim (p ≈ 2×10⁻⁶) and
+contradicting the first adjudication from within its own sample (it had
+counted a fabricated comment as non-noise). The honest estimate applies
+the fresh rates to the re-scored counts:
+
+```
+TP-only (36%):  (467 matched + 339 × 0.36) / 806 ≈ 0.73
+TP + hedge (64%): (467 matched + 339 × 0.64) / 806 ≈ 0.85
+```
+
+With n=25 and Wilson intervals of roughly ±15pp on the rates, the
+honest statement is a **range ≈0.73–0.85, not a point estimate**. The
+first adjudication's verdicts were judge-session output, never stored
+as data, and the sampler no longer reprints that sample (the dataset
+has since been corrected — only 1 of 12 cited true positives is shared
+with a fresh seed-42 draw).
 
 ### 3.4 Cost
 
-Measured from the OpenRouter key endpoint: account usage grew from
-$11.14 to $11.72 across the run window — an upper bound including
-retry waste and any other traffic on the same key. Divided by the
-final 1,237 records that is **≈ $0.0095/PR** all-in.
+Measured from the OpenRouter key endpoint: account usage **grew**
+$11.14 → $11.72 across the run window — $0.58 total, i.e.
+**≈ $0.00047/PR** all-in. That is an upper bound including retry
+waste and other traffic on the same key, and it is the only figure the
+stated measurement supports: the earlier $0.0095/$0.0125 figures
+divided the account's *ending balance* by the record count, which the
+independent audit refuted. (The run used OpenRouter's standard route,
+not a `:free` variant.)
 
 ---
 
@@ -210,37 +246,42 @@ final 1,237 records that is **≈ $0.0095/PR** all-in.
 The single most important robustness result — precision does not drift
 as the sample grows:
 
-| sample size | precision |
+| sample size | precision (original scoring) |
 |---|---|
 | 611 PRs | 0.539 |
 | 800 PRs | 0.521 |
 | 962 PRs | 0.552 |
 | 1,144 PRs | 0.557 |
 
+Re-scored with the corrected ground-truth filter and matcher (§10), the
+full 1,162-PR set scores **0.579** — the same band. The stability result
+survives the scoring corrections; the ≈0.95 true-precision estimate
+built on top of it did not (§3.3, §5.6).
+
 ### 4.2 Per-repo
 
 | repo | PRs | ours | matched | precision | humans | recall |
 |---|---|---|---|---|---|---|
-| python-poetry/poetry | 92 | 57 | 44 | 0.772 | 207 | 0.213 |
-| kedro-org/kedro | 103 | 103 | 75 | 0.728 | 1,063 | 0.071 |
-| golangci/golangci-lint | 8 | 3 | 2 | 0.667 | 54 | 0.037 |
-| apache/airflow | 119 | 87 | 56 | 0.644 | 1,184 | 0.047 |
-| pytest-dev/pytest | 49 | 39 | 25 | 0.641 | 356 | 0.070 |
-| zulip/zulip | 96 | 73 | 41 | 0.562 | 1,206 | 0.034 |
-| numpy/numpy | 36 | 24 | 13 | 0.542 | 288 | 0.045 |
-| directus/directus | 110 | 104 | 52 | 0.500 | 762 | 0.068 |
-| pola-rs/polars | 29 | 22 | 11 | 0.500 | 92 | 0.120 |
-| scikit-learn/scikit-learn | 96 | 66 | 33 | 0.500 | 1,084 | 0.030 |
-| tokio-rs/tokio | 34 | 20 | 10 | 0.500 | 336 | 0.030 |
-| astral-sh/ruff | 97 | 54 | 26 | 0.481 | 616 | 0.042 |
-| pydantic/pydantic | 38 | 25 | 12 | 0.480 | 141 | 0.085 |
-| rust-lang/cargo | 97 | 50 | 24 | 0.480 | 781 | 0.031 |
-| encode/starlette | 50 | 29 | 11 | 0.379 | 279 | 0.039 |
-| fastapi/fastapi | 8 | 3 | 1 | 0.333 | 21 | 0.048 |
-| matplotlib/matplotlib | 37 | 14 | 4 | 0.286 | 283 | 0.014 |
-| psf/requests | 12 | 9 | 2 | 0.222 | 78 | 0.026 |
-| pandas-dev/pandas | 24 | 9 | 2 | 0.222 | 113 | 0.018 |
-| pallets/flask | 7 | 7 | 1 | 0.143 | 37 | 0.027 |
+| python-poetry/poetry | 92 | 57 | 44 | 0.772 | 209 | 0.211 |
+| kedro-org/kedro | 108 | 106 | 78 | 0.736 | 1,155 | 0.068 |
+| pytest-dev/pytest | 49 | 39 | 27 | 0.692 | 373 | 0.072 |
+| apache/airflow | 119 | 87 | 59 | 0.678 | 1,242 | 0.048 |
+| fastapi/fastapi | 9 | 3 | 2 | 0.667 | 26 | 0.077 |
+| golangci/golangci-lint | 8 | 3 | 2 | 0.667 | 57 | 0.035 |
+| numpy/numpy | 36 | 24 | 15 | 0.625 | 315 | 0.048 |
+| zulip/zulip | 97 | 73 | 43 | 0.589 | 1,243 | 0.035 |
+| scikit-learn/scikit-learn | 98 | 66 | 37 | 0.561 | 1,158 | 0.032 |
+| rust-lang/cargo | 98 | 50 | 26 | 0.520 | 837 | 0.031 |
+| pydantic/pydantic | 38 | 25 | 13 | 0.520 | 143 | 0.091 |
+| directus/directus | 113 | 106 | 53 | 0.500 | 796 | 0.067 |
+| pola-rs/polars | 29 | 22 | 11 | 0.500 | 93 | 0.118 |
+| tokio-rs/tokio | 34 | 20 | 10 | 0.500 | 338 | 0.030 |
+| astral-sh/ruff | 98 | 54 | 26 | 0.481 | 642 | 0.040 |
+| encode/starlette | 50 | 29 | 12 | 0.414 | 280 | 0.043 |
+| matplotlib/matplotlib | 39 | 14 | 4 | 0.286 | 292 | 0.014 |
+| pandas-dev/pandas | 25 | 9 | 2 | 0.222 | 118 | 0.017 |
+| psf/requests | 13 | 11 | 2 | 0.182 | 81 | 0.025 |
+| pallets/flask | 7 | 7 | 1 | 0.143 | 38 | 0.026 |
 | sqlalchemy/sqlalchemy | 2 | 1 | 0 | 0.000 | 6 | 0.000 |
 
 The spread tracks **review culture**, not engine quality: repos whose
@@ -252,7 +293,7 @@ measure is the adjudicated true precision.
 
 ### 4.3 Severity mix
 
-minor: 419 · major: 310 · **blocker: 70**
+minor: 422 · major: 314 · **blocker: 70**
 
 Severity normalizes across repos: ruff's type-checker PRs skew major;
 Python-library repos produce more minor findings (docs
@@ -290,7 +331,7 @@ a symlink-policy regression in a namespace-aware module enumeration PR:
 > recursion when a directory's realpath was already visited (or resolve
 > the symlink and check it stays within the search root).
 
-It matched a human comment on the same PR — this is what the 445
+It matched a human comment on the same PR — this is what the 467
 "matched" pairs look like.
 
 ### 5.2 A blocker humans missed — the added value
@@ -362,7 +403,7 @@ found 3 that are legitimate hedges — the engine flags a risk and asks
 for verification it could not complete from the diff alone. Example,
 `matplotlib/matplotlib#32343` ([review](reviews/matplotlib__matplotlib/32343.md)):
 
-> **`src/_path.h` · [minor/correctness] · conf 0.55**
+> **`src/_backend_agg.h` · [minor/correctness] · conf 0.55**
 >
 > *Isolated rendering relies on stale pixFmt comp_op instead of setting src_over*
 >
@@ -374,29 +415,104 @@ for verification it could not complete from the diff alone. Example,
 > which this PR does not touch) would make the isolated layers…
 
 These count as neither clean true positives nor noise in the
-adjudication — they are the honest middle of the distribution, and
-disclosing them is part of why the 22/3/0 split is credible.
+adjudication — the honest middle of the distribution. The fresh blind
+re-audit (§5.6) found 7/25 in this class.
+
+### 5.6 The fresh blind re-audit — the true-precision verdict
+
+The first adjudication (seed 42, n=25, LLM judge reading the diff)
+reported 22/25 true positives, 3/25 hedges, 0/25 noise, yielding the
+≈0.95 true-precision estimate quoted throughout this report. An
+independent reviewer re-adjudicated with a fresh sample (seed 99, n=25,
+drawn from the same 391-comment frame), fetching each PR's real diff
+via the GitHub API and judging every claim **mechanically against the
+code at the PR's base/head SHA — before** reading how this report
+characterized it. A NOISE verdict required demonstrating the comment's
+factual premise false (library API signatures, config gates, framework
+defaults, template code).
+
+| | first adjudication (seed 42, LLM judge) | fresh blind re-audit (seed 99, mechanically verified) |
+|---|---|---|
+| definite true positives | 22/25 (88%) | **9/25 (36%)** — Wilson 95% CI [20%, 55%] |
+| hedged verification requests | 3/25 (12%) | **7/25 (28%)** |
+| noise (wrong/fabricated) | 0/25 | **9/25 (36%)** — CI [20%, 55%] |
+
+The 0/25-noise claim is statistically rejected: if the true noise rate
+were ≤5% (the ceiling consistent with 0/25), the probability of drawing
+≥9 noise in an independent sample of 25 is ≈ 2×10⁻⁶. And the first
+adjudication is contradicted from within its own sample — it included
+`fastapi#15797` ("Burger conclusion section is empty and type-hints
+content pasted without its heading"), which the re-audit verified is
+fabricated: the section is fully populated at every commit of that PR,
+and the quoted text lives in a different file.
+
+**Four verified noise examples from the fresh sample:**
+
+- `starlette#3454` (blocker, conf 0.85) — "`send_json` uses default
+  `json.dumps` separators → assertion fails." Refuted:
+  `starlette/websockets.py:174` at the PR base uses
+  `separators=(",", ":"), ensure_ascii=False` — exactly what the
+  assertion expects.
+- `sklearn#26894` (blocker, conf 0.95) — "import from the moved module
+  raises ImportError." Refuted: the moved module re-imports both names
+  at its head; the old path resolves and CI merged green.
+- `zulip#40294` (major, conf 0.75) — "`model_validate` silently drops
+  unknown keys." Refuted: `BaseEventModel` sets `extra="forbid"` —
+  misspelled keys raise; the comment misreads the model's own contract.
+- `flask#4692` (minor, conf 0.85) — "no-app-context fallback is dead
+  code." Refuted: Werkzeug's `LocalProxy.__bool__` has an explicit
+  unbound fallback returning `False`, so the fallback executes (verified
+  live on werkzeug 2.1/2.2/3.0).
+
+**Five verified true positives from the fresh sample** (real,
+human-missed defects with traced mechanisms — including a PEP-604 union
+annotation in a script whose workflow pins Python 3.8 with cron-only
+triggers, so no CI could ever catch it; an except-handler logging an
+unbound loop variable; and a `mkstemp`'d tempfile never deleted).
+
+**Calibration finding:** refuted noise averaged conf 0.78 — identical
+to confirmed true positives (0.78) — and at conf ≥ 0.85 noise (5)
+*outnumbers* true positives (4). Severity ordering is internally
+disciplined (blocker 0.79 > major 0.69 > minor 0.62), and hedges
+average 0.61, so the engine knows when it is hedging — but the
+confidence gate filters volume, not error.
+
+**The honest true-precision estimate**, applying the fresh rates to
+the report's own formula `(matched + unmatched × rate) / total`:
+
+- TP-only (36%): (467 + 339×0.36) / 806 ≈ **0.73**
+- TP + hedge (64%): (467 + 339×0.64) / 806 ≈ **0.85**
+
+With n=25 and Wilson intervals of roughly ±15pp on the rates, the
+honest statement is a **range ≈0.7–0.85**, not a point estimate — and
+the dominant failure mode is confident-wrong claims about
+library/framework behavior, exactly what a diff-only reviewer without
+repo access cannot check. Human-matched precision (0.579 on the
+re-scored set) remains the reproducible headline; the fresh re-audit's
+matched-pair spot-check (4 of 10 clearly unrelated) means even that is
+an upper bound on same-finding agreement.
 
 ---
 
 ## 6. What humans missed (recall, honestly)
 
-Recall against all human comments is 0.050. This is **not** an engine
+Recall against all human comments is 0.049. This is **not** an engine
 weakness so much as a denominator effect plus a scope choice:
 
-- **47% of human comments are discussion** (questions, opinions,
+- **50% of human comments are discussion** (questions, opinions,
   process) — the engine's charter is findings, not conversation.
 - Human reviewers comment on things invisible from a diff alone: PR
   process ("needs a changelog"), design discussion ("why not X?"),
   and context from the issue tracker.
-- Of the 8,987 human comments, only ~33% are finding-class; against
-  those, recall is 0.062.
+- Of the 9,442 human comments, only ~32% are finding-class; against
+  those, recall is 0.064.
 
 The meaningful added-value statement is the converse one: of the
-engine's 799 comments, 445 were things a human also said, and ~311 of
-the remaining 354 are findings **no human raised at all** — including
-35 blocker-severity ones (of 70 blockers total, the other 35 matched a
-human comment).
+engine's 806 comments, 467 were things a human also said, and ~122 of
+the remaining 339 are *adjudicated-genuine* findings **no human raised
+at all** (339 × 36% TP rate — the rest are hedges or noise; §5.6) —
+including 34 blocker-severity ones (of 70 blockers total, the other 36
+matched a human comment).
 
 ---
 
@@ -410,18 +526,18 @@ auditable per review file:
 
 | | standard tier | `:floor` tier |
 |---|---|---|
-| scored PRs | 1,091 | 53 |
-| engine comments | 767 | 32 |
-| matched | 433 | 12 |
-| precision (human-matched) | 0.565 | 0.375 |
-| human comments | 8,617 | 370 |
+| scored PRs | 1,108 | 54 |
+| engine comments | 774 | 32 |
+| matched | 455 | 12 |
+| precision (human-matched) | 0.588 | 0.375 |
+| human comments | 9,067 | 375 |
 | recall | 0.050 | 0.032 |
 | blockers | 66 | 4 |
 
 The `:floor` segment is small (the stop cut it short) and shows lower
 human-agreement — too small to be conclusive, but consistent with the
 floor tier being a more aggressively quantized serving. The
-standard-tier segment (0.565 on 1,091 PRs) is the stable, well-sampled
+standard-tier segment (0.588 on 1,108 PRs) is the stable, well-sampled
 result.
 
 ---
@@ -430,10 +546,11 @@ result.
 
 | | this engine | Macroscope (published) |
 |---|---|---|
-| best precision (MacroscopeBench, judged) | 78.4% (GLM-5.3 max) | 91.7% (GPT-6-Astra-max) |
+| human-matched precision | 0.579 | not published |
+| true precision (adjudicated, fresh blind audit) | ≈0.73–0.85 | 91.7% (GPT-6-Astra-max, LLM-judged) |
 | tool-level detection (118 production bugs) | not measured | 48.31% |
 | reasoning effort | medium | max |
-| cost/review | ~$0.0095 | $0.75–$11.58 |
+| cost/review | ~$0.0005 | $0.75–$11.58 (~$0.95 avg) |
 | time/review | ~1 min median | 2m43s–12m30s |
 
 **Methodological differences that must be stated when comparing:**
@@ -442,11 +559,25 @@ result.
    comments* (mostly discussion). Their recall denominator contains only
    real bugs; ours contains everything a human said — our recall is
    structurally deflated, our precision is the stricter measure.
-2. Their precision is *LLM-judge validity*; ours is *human-comment
-   agreement*. A real bug nobody commented on scores as precision for
-   them and as unmatched for us.
+2. Their precision is *LLM-judge validity* on a known-bug set; ours is
+   human-comment agreement (0.579) plus a blind mechanical re-adjudication
+   (≈0.73–0.85). A real bug nobody commented on scores as precision for
+   them and as unmatched for us. Their judge reads only the diff, the
+   same way ours did the first time — and the fresh blind audit (§5.6)
+   showed that class of judge accepts confident, checkable falsehoods,
+   so *both* judged precisions should be read with that caveat.
 3. Their models run at max effort on paid tiers; ours is a free/cheap
    model at medium effort.
+
+**What the corrected numbers mean for the comparison.** The earlier
+version of this report claimed ~95% true precision and framed the
+engine as beating Macroscope's 78.4–91.7% at ~1/10,000th the cost. The
+honest position after the fresh blind audit: our adjudicated range
+(≈0.73–0.85) sits *below* their published best precision but within
+their model-tier spread (GLM-5.3 max 78.4%, DeepSeek V4.1 Flash 63.5%),
+at a measured cost ~1,500–2,000× lower and at medium effort on a cheap
+model. The defensible claims are the cost floor and the verified
+human-missed findings (§5.6), not a precision crown.
 
 ---
 
@@ -477,7 +608,112 @@ remain in flight.
 
 ---
 
-## 10. Reproducing everything
+## 10. Independent audit and scoring corrections (October 2026)
+
+Two independent reviewers audited this benchmark — one verifying every
+headline number by execution, one re-adjudicating review quality blind.
+The dataset and bookkeeping held up: every aggregate number reproduces
+exactly from the committed scripts, the archive is byte-identical to a
+regeneration (1,259 files both sides), the blind protocol holds
+(`engine/prompt.py` shows the model receives only title/body/diff), and
+the model-substitution strip is provably complete. The headline
+*interpretations* did not hold up.
+
+### 10.1 Ground-truth filter dropped substantive findings (fixed)
+
+`eval/gt_review.py:review_body_issues` discarded any review body whose
+text merely *started* with an approval-ish word — the audit found 24
+dropped bodies, 15 clearly substantive (e.g. "Thanks for the cleanup!
+I think one improvement we can make is to add a unit test…"), plus 18
+PRs mislabeled no-ground-truth. Bodies are now kept when the remainder
+after the approval prefix carries ≥ 4 non-filler words; "LGTM overall,
+this looks good to me, ship it whenever you are ready" still drops. The
+human-comment denominator rises; the recall figure moves down
+slightly, the honest direction.
+
+### 10.2 The matcher's proximity rule was circular, then degenerate (fixed)
+
+The first benchmark fed the matcher's "within ±50 lines of a fix hunk"
+rule the positions of the *human review comments* — any engine comment
+within 50 lines of any human comment on the same file matched with zero
+textual agreement (99 of 445 matches, 22%; per-repo inflation up to
++0.667pp). A first correction fed it real diff hunks — but hunks are
+dense, so the rule degenerated to "anywhere in a changed file" and
+precision *inflated* to 0.826 (worse, not better). Proximity now means
+the engine comment sits within 50 lines of *that issue's own anchor
+line* (`GroundTruthIssue.line`, added); body-level issues carry no
+anchor and match on tokens alone. The hunk machinery is removed.
+
+**Disclosed remaining looseness:** the token rule (≥ 3 shared
+significant tokens) remains recall-friendly by design; the fresh
+re-audit's matched-pair spot-check found 4 of 10 pairs clearly
+unrelated. Human-matched precision is an *upper bound* on same-finding
+agreement — §5.6's blind re-adjudication is the honest quality measure.
+
+### 10.3 The ≈0.95 true-precision claim is refuted (§5.6)
+
+Fresh blind re-audit (seed 99, n=25, mechanically verified): 9/25 true
+positives, 7/25 hedges, 9/25 noise — the 0-noise claim rejected at
+p ≈ 2×10⁻⁶, and the first adjudication contradicted from within its own
+sample. Honest estimate: **≈0.72–0.84**, with the engine's dominant
+failure mode being confident-wrong claims about library/framework
+behavior that a diff-only reviewer cannot check and an LLM judge
+rubber-stamps.
+
+### 10.4 Cost figure corrected
+
+$0.0095/$0.0125 divided the account's *ending balance* by the record
+count. The stated measurement (usage **grew** $11.14 → $11.72 across
+the run window) supports **≈$0.00047/PR** (§3.4) — ~1,500–2,000× below
+Macroscope's average per-review price, not ~80×.
+
+### 10.5 Re-scored numbers
+
+`eval/rescore.py` re-derives every record offline from the stored
+engine comments — re-fetch each PR's live review data, re-extract with
+the fixed filter, re-match with the corrected rule, recompute metrics
+(no LLM calls, no cost; shares `benchmark.score_pr` with the live path
+so the two cannot drift).
+
+| | before (defective scoring) | after (fixed) |
+|---|---|---|
+| scored PRs | 1,144 | 1,162 |
+| no-ground-truth | 93 | 75 |
+| engine comments | 799 | 806 |
+| matched | 445 | 467 |
+| precision (human-matched) | 0.557 | 0.579 |
+| human comments | 8,987 | 9,442 |
+| recall | 0.050 | 0.049 |
+| finding-class recall | 0.062 | 0.064 |
+| unmatched engine comments | 354 | 339 |
+| blocker findings (unmatched) | 70 (35) | 70 (34) |
+
+The corrected scoring barely moves human-matched precision (0.557 →
+0.579 — the larger ground-truth set supplies more token-match targets,
+offsetting the tighter proximity rule) but *lowers* recall (0.050 →
+0.049): the honest direction, since the denominator grew with
+previously-discarded findings. Eighteen of the 93 no-ground-truth
+records were reclassified as scored — their PRs did carry human
+findings, dropped by the prefix-anchored filter. The scoring defects
+did not materially change the headline; the ≈0.95 true-precision claim
+was the load-bearing error (§5.6).
+
+### 10.6 Verification-method corrections
+
+- `scripts/excluded_records.py` was unsound: cache-key existence fires
+  on stale substitute entries, and the 50-record default window could
+  not see the rest of the file (the "reports 0" claim was vacuous; a
+  full scan flags 11 stale false positives). It now verifies by content
+  — parse the substitute's cached response, apply the record's own
+  confidence gate, report only when the substitute's response is the
+  one the record carries — and scans the whole file by default.
+- The seed-42 sampler no longer reprints the old sample (the dataset
+  changed); only 1 of 12 cited true positives is shared with a fresh
+  seed-42 draw. The honest re-adjudication evidence is §5.6.
+
+---
+
+## 11. Reproducing everything
 
 ```bash
 cd ~/Downloads/Projects/Review-Agent
@@ -489,16 +725,26 @@ python -m eval.benchmark --aggregate data/results-final.jsonl
 # regenerate the browsable review archive (reports/reviews/)
 python scripts/gen_reviews.py
 
-# re-derive the model-substitution detection method
+# content-verified model-substitution scan of the whole file
 python scripts/excluded_records.py
 
-# re-run the adjudication sampler (random, seed 42) — deterministic, so
-# it re-prints the same 25 sampled comments for re-adjudication. The
-# 22/3/0 verdicts themselves were judge-session output and are not
-# stored as data; re-adjudicating means re-judging the printed sample.
-# Note: the sampler's pool (391) also includes comments on
-# no-ground-truth PRs; the 354 in section 6 counts scored records only.
-python scripts/adjudicate_sample.py 25 42
+# re-score an existing results file offline (fixed filter + matcher;
+# no LLM calls) — see §10.5
+python -m eval.rescore data/results-final.jsonl \
+    --out data/results-rescored.jsonl --workers 6
+
+# re-run the adjudication sampler — deterministic per seed, but the
+# dataset it draws from has been corrected since the first
+# adjudication, so seed 42 no longer reprints the old sample (only 1 of
+# 12 cited TPs is shared with a fresh seed-42 draw). The 22/3/0 verdicts
+# were judge-session output, never stored as data. The honest
+# re-adjudication evidence is the fresh blind audit (§5.6, seed 99,
+# every verdict mechanically verified against the PR's code).
+# Note: the sampler's pool on the re-scored file is 369 (which also
+# includes comments on no-ground-truth PRs); the 339 in section 6
+# counts scored records only. On the original file the pool was 391
+# and the scored-only count 354.
+python scripts/adjudicate_sample.py 25 99 --results data/results-rescored.jsonl
 ```
 
 Resuming the benchmark itself (resumable and cache-idempotent — done

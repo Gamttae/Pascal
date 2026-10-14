@@ -45,7 +45,7 @@
 | [#13873](https://github.com/pydantic/pydantic/pull/13873) | 0 | 0 | — | [review](13873.md) |
 | [#13893](https://github.com/pydantic/pydantic/pull/13893) | 0 | 0 | — | [review](13893.md) |
 | [#13895](https://github.com/pydantic/pydantic/pull/13895) | 1 | 0 | 0.00 | [review](13895.md) |
-| [#13922](https://github.com/pydantic/pydantic/pull/13922) | 2 | 1 | 0.50 | [review](13922.md) |
+| [#13922](https://github.com/pydantic/pydantic/pull/13922) | 2 | 2 | 1.00 | [review](13922.md) |
 | [#13940](https://github.com/pydantic/pydantic/pull/13940) | 1 | 0 | 0.00 | [review](13940.md) |
 | [#13967](https://github.com/pydantic/pydantic/pull/13967) | 0 | 0 | — | [review](13967.md) |
 | [#13980](https://github.com/pydantic/pydantic/pull/13980) | 0 | 0 | — | [review](13980.md) |

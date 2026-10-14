@@ -49,8 +49,13 @@ def classify(text: str) -> str:
     return "other"
 
 
-def main() -> int:
-    recs = [json.loads(l) for l in RESULTS.read_text().splitlines() if l.strip()]
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--results", default=str(RESULTS),
+                    help="results JSONL to classify (default: data/results-final.jsonl)")
+    args = ap.parse_args(argv)
+    recs = [json.loads(l) for l in Path(args.results).read_text().splitlines() if l.strip()]
     ok = [r for r in recs if r.get("status") == "ok"]
     counts: Counter[str] = Counter()
     matched: Counter[str] = Counter()

@@ -31,7 +31,7 @@
 | [#27834](https://github.com/directus/directus/pull/27834) | 1 | 0 | 0.00 | [review](27834.md) |
 | [#27835](https://github.com/directus/directus/pull/27835) | 0 | 0 | — | [review](27835.md) |
 | [#27841](https://github.com/directus/directus/pull/27841) | 0 | 0 | — | [review](27841.md) |
-| [#27846](https://github.com/directus/directus/pull/27846) | 1 | 0 | 0.00 | [review](27846.md) |
+| [#27846](https://github.com/directus/directus/pull/27846) | 1 | 1 | 1.00 | [review](27846.md) |
 | [#27855](https://github.com/directus/directus/pull/27855) | 2 | 2 | 1.00 | [review](27855.md) |
 | [#27857](https://github.com/directus/directus/pull/27857) | 1 | 0 | 0.00 | [review](27857.md) |
 | [#27862](https://github.com/directus/directus/pull/27862) | 1 | 1 | 1.00 | [review](27862.md) |
@@ -43,7 +43,7 @@
 | [#27882](https://github.com/directus/directus/pull/27882) | 0 | 0 | — | [review](27882.md) |
 | [#27883](https://github.com/directus/directus/pull/27883) | 2 | 2 | 1.00 | [review](27883.md) |
 | [#27885](https://github.com/directus/directus/pull/27885) | 0 | 0 | — | [review](27885.md) |
-| [#27899](https://github.com/directus/directus/pull/27899) | 0 | 0 | — | [review](27899.md) |
+| [#27899](https://github.com/directus/directus/pull/27899) | 2 | 0 | 0.00 | [review](27899.md) |
 | [#27903](https://github.com/directus/directus/pull/27903) | 0 | 0 | — | [review](27903.md) |
 | [#27914](https://github.com/directus/directus/pull/27914) | 0 | 0 | — | [review](27914.md) |
 | [#27918](https://github.com/directus/directus/pull/27918) | 2 | 1 | 0.50 | [review](27918.md) |

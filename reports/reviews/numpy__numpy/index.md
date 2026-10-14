@@ -9,11 +9,11 @@
 | [#32040](https://github.com/numpy/numpy/pull/32040) | 1 | 1 | 1.00 | [review](32040.md) |
 | [#32174](https://github.com/numpy/numpy/pull/32174) | 1 | 1 | 1.00 | [review](32174.md) |
 | [#32467](https://github.com/numpy/numpy/pull/32467) | 0 | 0 | — | [review](32467.md) |
-| [#32497](https://github.com/numpy/numpy/pull/32497) | 1 | 0 | 0.00 | [review](32497.md) |
+| [#32497](https://github.com/numpy/numpy/pull/32497) | 1 | 1 | 1.00 | [review](32497.md) |
 | [#32502](https://github.com/numpy/numpy/pull/32502) | 0 | 0 | — | [review](32502.md) |
 | [#32531](https://github.com/numpy/numpy/pull/32531) | 0 | 0 | — | [review](32531.md) |
 | [#32562](https://github.com/numpy/numpy/pull/32562) | 0 | 0 | — | [review](32562.md) |
-| [#32563](https://github.com/numpy/numpy/pull/32563) | 2 | 1 | 0.50 | [review](32563.md) |
+| [#32563](https://github.com/numpy/numpy/pull/32563) | 2 | 2 | 1.00 | [review](32563.md) |
 | [#32564](https://github.com/numpy/numpy/pull/32564) | 0 | 0 | — | [review](32564.md) |
 | [#32585](https://github.com/numpy/numpy/pull/32585) | 1 | 1 | 1.00 | [review](32585.md) |
 | [#32593](https://github.com/numpy/numpy/pull/32593) | 1 | 1 | 1.00 | [review](32593.md) |

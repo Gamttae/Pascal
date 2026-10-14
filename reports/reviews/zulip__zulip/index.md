@@ -16,7 +16,7 @@
 | [#38422](https://github.com/zulip/zulip/pull/38422) | 2 | 2 | 1.00 | [review](38422.md) |
 | [#38630](https://github.com/zulip/zulip/pull/38630) | 1 | 1 | 1.00 | [review](38630.md) |
 | [#38646](https://github.com/zulip/zulip/pull/38646) | 3 | 3 | 1.00 | [review](38646.md) |
-| [#38662](https://github.com/zulip/zulip/pull/38662) | 1 | 0 | 0.00 | [review](38662.md) |
+| [#38662](https://github.com/zulip/zulip/pull/38662) | 1 | 1 | 1.00 | [review](38662.md) |
 | [#38897](https://github.com/zulip/zulip/pull/38897) | 0 | 0 | — | [review](38897.md) |
 | [#38950](https://github.com/zulip/zulip/pull/38950) | 3 | 0 | 0.00 | [review](38950.md) |
 | [#39031](https://github.com/zulip/zulip/pull/39031) | 0 | 0 | — | [review](39031.md) |
@@ -38,7 +38,7 @@
 | [#39503](https://github.com/zulip/zulip/pull/39503) | 1 | 0 | 0.00 | [review](39503.md) |
 | [#39507](https://github.com/zulip/zulip/pull/39507) | 0 | 0 | — | [review](39507.md) |
 | [#39528](https://github.com/zulip/zulip/pull/39528) | 1 | 0 | 0.00 | [review](39528.md) |
-| [#39555](https://github.com/zulip/zulip/pull/39555) | 1 | 0 | 0.00 | [review](39555.md) |
+| [#39555](https://github.com/zulip/zulip/pull/39555) | 1 | 1 | 1.00 | [review](39555.md) |
 | [#39563](https://github.com/zulip/zulip/pull/39563) | 1 | 1 | 1.00 | [review](39563.md) |
 | [#39571](https://github.com/zulip/zulip/pull/39571) | 2 | 2 | 1.00 | [review](39571.md) |
 | [#39574](https://github.com/zulip/zulip/pull/39574) | 1 | 1 | 1.00 | [review](39574.md) |

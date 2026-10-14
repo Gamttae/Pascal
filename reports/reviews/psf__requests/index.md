@@ -6,7 +6,7 @@
 | [#5391](https://github.com/psf/requests/pull/5391) | 0 | 0 | — | [review](5391.md) |
 | [#5924](https://github.com/psf/requests/pull/5924) | 0 | 0 | — | [review](5924.md) |
 | [#6091](https://github.com/psf/requests/pull/6091) | 0 | 0 | — | [review](6091.md) |
-| [#6226](https://github.com/psf/requests/pull/6226) | 0 | 0 | — | [review](6226.md) |
+| [#6226](https://github.com/psf/requests/pull/6226) | 2 | 0 | 0.00 | [review](6226.md) |
 | [#6655](https://github.com/psf/requests/pull/6655) | 1 | 1 | 1.00 | [review](6655.md) |
 | [#6662](https://github.com/psf/requests/pull/6662) | 2 | 0 | 0.00 | [review](6662.md) |
 | [#6702](https://github.com/psf/requests/pull/6702) | 1 | 0 | 0.00 | [review](6702.md) |

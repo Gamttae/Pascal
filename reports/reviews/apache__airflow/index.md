@@ -2,7 +2,7 @@
 
 | PR | engine | matched | precision | review |
 |---|---|---|---|---|
-| [#66633](https://github.com/apache/airflow/pull/66633) | 2 | 1 | 0.50 | [review](66633.md) |
+| [#66633](https://github.com/apache/airflow/pull/66633) | 2 | 2 | 1.00 | [review](66633.md) |
 | [#68012](https://github.com/apache/airflow/pull/68012) | 0 | 0 | — | [review](68012.md) |
 | [#68517](https://github.com/apache/airflow/pull/68517) | 1 | 0 | 0.00 | [review](68517.md) |
 | [#69034](https://github.com/apache/airflow/pull/69034) | 2 | 0 | 0.00 | [review](69034.md) |
@@ -21,7 +21,7 @@
 | [#71692](https://github.com/apache/airflow/pull/71692) | 2 | 2 | 1.00 | [review](71692.md) |
 | [#71711](https://github.com/apache/airflow/pull/71711) | 0 | 0 | — | [review](71711.md) |
 | [#71949](https://github.com/apache/airflow/pull/71949) | 2 | 2 | 1.00 | [review](71949.md) |
-| [#72194](https://github.com/apache/airflow/pull/72194) | 2 | 0 | 0.00 | [review](72194.md) |
+| [#72194](https://github.com/apache/airflow/pull/72194) | 2 | 1 | 0.50 | [review](72194.md) |
 | [#72202](https://github.com/apache/airflow/pull/72202) | 2 | 1 | 0.50 | [review](72202.md) |
 | [#72296](https://github.com/apache/airflow/pull/72296) | 0 | 0 | — | [review](72296.md) |
 | [#72329](https://github.com/apache/airflow/pull/72329) | 0 | 0 | — | [review](72329.md) |
@@ -117,7 +117,7 @@
 | [#74464](https://github.com/apache/airflow/pull/74464) | 1 | 1 | 1.00 | [review](74464.md) |
 | [#74471](https://github.com/apache/airflow/pull/74471) | 0 | 0 | — | [review](74471.md) |
 | [#74487](https://github.com/apache/airflow/pull/74487) | 2 | 2 | 1.00 | [review](74487.md) |
-| [#74537](https://github.com/apache/airflow/pull/74537) | 1 | 0 | 0.00 | [review](74537.md) |
+| [#74537](https://github.com/apache/airflow/pull/74537) | 1 | 1 | 1.00 | [review](74537.md) |
 | [#74549](https://github.com/apache/airflow/pull/74549) | 2 | 0 | 0.00 | [review](74549.md) |
 | [#74581](https://github.com/apache/airflow/pull/74581) | 1 | 1 | 1.00 | [review](74581.md) |
 | [#74586](https://github.com/apache/airflow/pull/74586) | 0 | 0 | — | [review](74586.md) |

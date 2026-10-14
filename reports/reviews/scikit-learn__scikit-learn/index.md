@@ -8,7 +8,7 @@
 | [#17959](https://github.com/scikit-learn/scikit-learn/pull/17959) | 0 | 0 | — | [review](17959.md) |
 | [#17973](https://github.com/scikit-learn/scikit-learn/pull/17973) | 0 | 0 | — | [review](17973.md) |
 | [#22723](https://github.com/scikit-learn/scikit-learn/pull/22723) | 1 | 0 | 0.00 | [review](22723.md) |
-| [#22757](https://github.com/scikit-learn/scikit-learn/pull/22757) | 3 | 2 | 0.67 | [review](22757.md) |
+| [#22757](https://github.com/scikit-learn/scikit-learn/pull/22757) | 3 | 3 | 1.00 | [review](22757.md) |
 | [#22765](https://github.com/scikit-learn/scikit-learn/pull/22765) | 0 | 0 | — | [review](22765.md) |
 | [#22891](https://github.com/scikit-learn/scikit-learn/pull/22891) | 0 | 0 | — | [review](22891.md) |
 | [#22899](https://github.com/scikit-learn/scikit-learn/pull/22899) | 0 | 0 | — | [review](22899.md) |
@@ -33,7 +33,7 @@
 | [#25842](https://github.com/scikit-learn/scikit-learn/pull/25842) | 0 | 0 | — | [review](25842.md) |
 | [#25879](https://github.com/scikit-learn/scikit-learn/pull/25879) | 0 | 0 | — | [review](25879.md) |
 | [#26025](https://github.com/scikit-learn/scikit-learn/pull/26025) | 0 | 0 | — | [review](26025.md) |
-| [#26103](https://github.com/scikit-learn/scikit-learn/pull/26103) | 1 | 0 | 0.00 | [review](26103.md) |
+| [#26103](https://github.com/scikit-learn/scikit-learn/pull/26103) | 1 | 1 | 1.00 | [review](26103.md) |
 | [#26206](https://github.com/scikit-learn/scikit-learn/pull/26206) | 0 | 0 | — | [review](26206.md) |
 | [#26424](https://github.com/scikit-learn/scikit-learn/pull/26424) | 1 | 0 | 0.00 | [review](26424.md) |
 | [#26457](https://github.com/scikit-learn/scikit-learn/pull/26457) | 1 | 1 | 1.00 | [review](26457.md) |
@@ -48,7 +48,7 @@
 | [#26896](https://github.com/scikit-learn/scikit-learn/pull/26896) | 0 | 0 | — | [review](26896.md) |
 | [#26909](https://github.com/scikit-learn/scikit-learn/pull/26909) | 1 | 0 | 0.00 | [review](26909.md) |
 | [#27005](https://github.com/scikit-learn/scikit-learn/pull/27005) | 0 | 0 | — | [review](27005.md) |
-| [#27058](https://github.com/scikit-learn/scikit-learn/pull/27058) | 2 | 0 | 0.00 | [review](27058.md) |
+| [#27058](https://github.com/scikit-learn/scikit-learn/pull/27058) | 2 | 1 | 0.50 | [review](27058.md) |
 | [#27282](https://github.com/scikit-learn/scikit-learn/pull/27282) | 1 | 1 | 1.00 | [review](27282.md) |
 | [#27308](https://github.com/scikit-learn/scikit-learn/pull/27308) | 0 | 0 | — | [review](27308.md) |
 | [#27357](https://github.com/scikit-learn/scikit-learn/pull/27357) | 1 | 0 | 0.00 | [review](27357.md) |
@@ -72,7 +72,7 @@
 | [#28582](https://github.com/scikit-learn/scikit-learn/pull/28582) | 2 | 0 | 0.00 | [review](28582.md) |
 | [#28661](https://github.com/scikit-learn/scikit-learn/pull/28661) | 0 | 0 | — | [review](28661.md) |
 | [#28691](https://github.com/scikit-learn/scikit-learn/pull/28691) | 1 | 0 | 0.00 | [review](28691.md) |
-| [#28701](https://github.com/scikit-learn/scikit-learn/pull/28701) | 2 | 1 | 0.50 | [review](28701.md) |
+| [#28701](https://github.com/scikit-learn/scikit-learn/pull/28701) | 2 | 2 | 1.00 | [review](28701.md) |
 | [#28712](https://github.com/scikit-learn/scikit-learn/pull/28712) | 1 | 1 | 1.00 | [review](28712.md) |
 | [#28768](https://github.com/scikit-learn/scikit-learn/pull/28768) | 0 | 0 | — | [review](28768.md) |
 | [#28805](https://github.com/scikit-learn/scikit-learn/pull/28805) | 1 | 1 | 1.00 | [review](28805.md) |

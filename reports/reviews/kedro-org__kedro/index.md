@@ -16,16 +16,16 @@
 | [#5257](https://github.com/kedro-org/kedro/pull/5257) | 0 | 0 | — | [review](5257.md) |
 | [#5268](https://github.com/kedro-org/kedro/pull/5268) | 0 | 0 | — | [review](5268.md) |
 | [#5269](https://github.com/kedro-org/kedro/pull/5269) | 0 | 0 | — | [review](5269.md) |
-| [#5273](https://github.com/kedro-org/kedro/pull/5273) | 2 | 1 | 0.50 | [review](5273.md) |
+| [#5273](https://github.com/kedro-org/kedro/pull/5273) | 2 | 2 | 1.00 | [review](5273.md) |
 | [#5290](https://github.com/kedro-org/kedro/pull/5290) | 2 | 2 | 1.00 | [review](5290.md) |
 | [#5293](https://github.com/kedro-org/kedro/pull/5293) | 3 | 1 | 0.33 | [review](5293.md) |
 | [#5294](https://github.com/kedro-org/kedro/pull/5294) | 2 | 2 | 1.00 | [review](5294.md) |
-| [#5296](https://github.com/kedro-org/kedro/pull/5296) | 3 | 0 | 0.00 | [review](5296.md) |
+| [#5296](https://github.com/kedro-org/kedro/pull/5296) | 3 | 2 | 0.67 | [review](5296.md) |
 | [#5328](https://github.com/kedro-org/kedro/pull/5328) | 2 | 1 | 0.50 | [review](5328.md) |
 | [#5334](https://github.com/kedro-org/kedro/pull/5334) | 0 | 0 | — | [review](5334.md) |
-| [#5338](https://github.com/kedro-org/kedro/pull/5338) | 0 | 0 | — | [review](5338.md) |
-| [#5344](https://github.com/kedro-org/kedro/pull/5344) | 0 | 0 | — | [review](5344.md) |
-| [#5352](https://github.com/kedro-org/kedro/pull/5352) | 1 | 0 | 0.00 | [review](5352.md) |
+| [#5338](https://github.com/kedro-org/kedro/pull/5338) | 1 | 0 | 0.00 | [review](5338.md) |
+| [#5344](https://github.com/kedro-org/kedro/pull/5344) | 1 | 0 | 0.00 | [review](5344.md) |
+| [#5352](https://github.com/kedro-org/kedro/pull/5352) | 1 | 1 | 1.00 | [review](5352.md) |
 | [#5374](https://github.com/kedro-org/kedro/pull/5374) | 0 | 0 | — | [review](5374.md) |
 | [#5401](https://github.com/kedro-org/kedro/pull/5401) | 2 | 2 | 1.00 | [review](5401.md) |
 | [#5403](https://github.com/kedro-org/kedro/pull/5403) | 2 | 2 | 1.00 | [review](5403.md) |
@@ -37,7 +37,7 @@
 | [#5419](https://github.com/kedro-org/kedro/pull/5419) | 0 | 0 | — | [review](5419.md) |
 | [#5421](https://github.com/kedro-org/kedro/pull/5421) | 2 | 2 | 1.00 | [review](5421.md) |
 | [#5422](https://github.com/kedro-org/kedro/pull/5422) | 1 | 1 | 1.00 | [review](5422.md) |
-| [#5423](https://github.com/kedro-org/kedro/pull/5423) | 4 | 4 | 1.00 | [review](5423.md) |
+| [#5423](https://github.com/kedro-org/kedro/pull/5423) | 4 | 1 | 0.25 | [review](5423.md) |
 | [#5424](https://github.com/kedro-org/kedro/pull/5424) | 0 | 0 | — | [review](5424.md) |
 | [#5441](https://github.com/kedro-org/kedro/pull/5441) | 0 | 0 | — | [review](5441.md) |
 | [#5442](https://github.com/kedro-org/kedro/pull/5442) | 1 | 1 | 1.00 | [review](5442.md) |
@@ -47,7 +47,7 @@
 | [#5458](https://github.com/kedro-org/kedro/pull/5458) | 1 | 1 | 1.00 | [review](5458.md) |
 | [#5459](https://github.com/kedro-org/kedro/pull/5459) | 0 | 0 | — | [review](5459.md) |
 | [#5467](https://github.com/kedro-org/kedro/pull/5467) | 0 | 0 | — | [review](5467.md) |
-| [#5469](https://github.com/kedro-org/kedro/pull/5469) | 2 | 1 | 0.50 | [review](5469.md) |
+| [#5469](https://github.com/kedro-org/kedro/pull/5469) | 2 | 2 | 1.00 | [review](5469.md) |
 | [#5471](https://github.com/kedro-org/kedro/pull/5471) | 1 | 1 | 1.00 | [review](5471.md) |
 | [#5479](https://github.com/kedro-org/kedro/pull/5479) | 0 | 0 | — | [review](5479.md) |
 | [#5480](https://github.com/kedro-org/kedro/pull/5480) | 0 | 0 | — | [review](5480.md) |
@@ -74,7 +74,7 @@
 | [#5552](https://github.com/kedro-org/kedro/pull/5552) | 0 | 0 | — | [review](5552.md) |
 | [#5558](https://github.com/kedro-org/kedro/pull/5558) | 0 | 0 | — | [review](5558.md) |
 | [#5561](https://github.com/kedro-org/kedro/pull/5561) | 3 | 3 | 1.00 | [review](5561.md) |
-| [#5568](https://github.com/kedro-org/kedro/pull/5568) | 0 | 0 | — | [review](5568.md) |
+| [#5568](https://github.com/kedro-org/kedro/pull/5568) | 1 | 0 | 0.00 | [review](5568.md) |
 | [#5570](https://github.com/kedro-org/kedro/pull/5570) | 0 | 0 | — | [review](5570.md) |
 | [#5574](https://github.com/kedro-org/kedro/pull/5574) | 2 | 1 | 0.50 | [review](5574.md) |
 | [#5576](https://github.com/kedro-org/kedro/pull/5576) | 0 | 0 | — | [review](5576.md) |
@@ -105,7 +105,7 @@
 | [#5723](https://github.com/kedro-org/kedro/pull/5723) | 0 | 0 | — | [review](5723.md) |
 | [#5726](https://github.com/kedro-org/kedro/pull/5726) | 2 | 1 | 0.50 | [review](5726.md) |
 | [#5734](https://github.com/kedro-org/kedro/pull/5734) | 0 | 0 | — | [review](5734.md) |
-| [#5735](https://github.com/kedro-org/kedro/pull/5735) | 2 | 0 | 0.00 | [review](5735.md) |
+| [#5735](https://github.com/kedro-org/kedro/pull/5735) | 2 | 1 | 0.50 | [review](5735.md) |
 | [#5740](https://github.com/kedro-org/kedro/pull/5740) | 1 | 1 | 1.00 | [review](5740.md) |
 | [#5741](https://github.com/kedro-org/kedro/pull/5741) | 1 | 1 | 1.00 | [review](5741.md) |
 | [#5742](https://github.com/kedro-org/kedro/pull/5742) | 0 | 0 | — | [review](5742.md) |

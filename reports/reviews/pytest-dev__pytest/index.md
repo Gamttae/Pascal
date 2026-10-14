@@ -36,7 +36,7 @@
 | [#14742](https://github.com/pytest-dev/pytest/pull/14742) | 0 | 0 | — | [review](14742.md) |
 | [#14751](https://github.com/pytest-dev/pytest/pull/14751) | 2 | 1 | 0.50 | [review](14751.md) |
 | [#14756](https://github.com/pytest-dev/pytest/pull/14756) | 0 | 0 | — | [review](14756.md) |
-| [#14758](https://github.com/pytest-dev/pytest/pull/14758) | 4 | 2 | 0.50 | [review](14758.md) |
+| [#14758](https://github.com/pytest-dev/pytest/pull/14758) | 4 | 3 | 0.75 | [review](14758.md) |
 | [#14760](https://github.com/pytest-dev/pytest/pull/14760) | 0 | 0 | — | [review](14760.md) |
 | [#14781](https://github.com/pytest-dev/pytest/pull/14781) | 0 | 0 | — | [review](14781.md) |
 | [#14788](https://github.com/pytest-dev/pytest/pull/14788) | 0 | 0 | — | [review](14788.md) |
@@ -53,7 +53,7 @@
 | [#14921](https://github.com/pytest-dev/pytest/pull/14921) | 1 | 1 | 1.00 | [review](14921.md) |
 | [#14931](https://github.com/pytest-dev/pytest/pull/14931) | 1 | 0 | 0.00 | [review](14931.md) |
 | [#14969](https://github.com/pytest-dev/pytest/pull/14969) | 1 | 1 | 1.00 | [review](14969.md) |
-| [#14984](https://github.com/pytest-dev/pytest/pull/14984) | 3 | 1 | 0.33 | [review](14984.md) |
+| [#14984](https://github.com/pytest-dev/pytest/pull/14984) | 3 | 2 | 0.67 | [review](14984.md) |
 | [#14989](https://github.com/pytest-dev/pytest/pull/14989) | 1 | 0 | 0.00 | [review](14989.md) |
 | [#15011](https://github.com/pytest-dev/pytest/pull/15011) | 2 | 0 | 0.00 | [review](15011.md) |
 | [#15040](https://github.com/pytest-dev/pytest/pull/15040) | 0 | 0 | — | [review](15040.md) |

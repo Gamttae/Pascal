@@ -37,7 +37,7 @@
 | [#3419](https://github.com/encode/starlette/pull/3419) | 0 | 0 | — | [review](3419.md) |
 | [#3421](https://github.com/encode/starlette/pull/3421) | 0 | 0 | — | [review](3421.md) |
 | [#3425](https://github.com/encode/starlette/pull/3425) | 0 | 0 | — | [review](3425.md) |
-| [#3431](https://github.com/encode/starlette/pull/3431) | 2 | 1 | 0.50 | [review](3431.md) |
+| [#3431](https://github.com/encode/starlette/pull/3431) | 2 | 2 | 1.00 | [review](3431.md) |
 | [#3435](https://github.com/encode/starlette/pull/3435) | 1 | 1 | 1.00 | [review](3435.md) |
 | [#3436](https://github.com/encode/starlette/pull/3436) | 0 | 0 | — | [review](3436.md) |
 | [#3438](https://github.com/encode/starlette/pull/3438) | 0 | 0 | — | [review](3438.md) |

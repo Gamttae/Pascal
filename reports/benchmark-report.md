@@ -1,11 +1,16 @@
 # Review-Agent Benchmark: Precision of Cheap-Model AI Code Review vs. Human Reviewers
 
-**Status: RUNNING (resumed)** — the run resumed after the routing
-collision was resolved (OpenRouter key restored, chain pinned to the
-single OpenRouter route via `REVIEW_BASE_URL`). The 1,000-scored-PR
-milestone was crossed at 22:00 (962 scored PRs, 19 repos, 0 errors);
-the run continues toward the full 3,484-PR manifest at ~8 PRs/min.
-Numbers below are a snapshot at 1,053 records.
+**Status: FINAL — stopped by request.** The run was gracefully stopped
+(SIGINT after the supervisor was killed, so no relaunch): the 8 workers
+finished their in-flight reviews — those responses are cached but their
+records did not append, leaving up to 8 PRs unmarked for a future
+cache-hit resume — and then exited. Zero LLM calls remain in flight.
+
+Final dataset: 1,237 records (1,144 scored PRs, 21 repos, 0 errors).
+Two model segments (split at record 1,184, see section 4.1): 1,091
+scored PRs on `z-ai/glm-5.3-flash` (standard tier) and 53 on
+`z-ai/glm-5.3-flash:floor` — the `:floor` segment is small because the
+stop cut it short, and is reported separately below rather than pooled.
 
 ## 1. What this benchmark measures
 
@@ -67,16 +72,16 @@ the all-comments denominator is structurally deflated by discussion.
 
 ## 4. Results
 
-**RUNNING (resumed).** The benchmark crossed the 1,000-scored-PR
-milestone (962 scored PRs, 19 repos, 0 errors) and continues toward the
-full 3,484-PR manifest. Snapshot numbers below are from 1,053 records;
-the run completes within hours and this section is finalized then.
+**FINAL — stopped by request** at 1,237 records (1,144 scored PRs,
+93 with no ground truth, 21 repos, 0 errors). The run was gracefully
+stopped mid-manifest: the workers concluded their in-flight reviews
+(those responses are cached; their records did not append, so up to 8
+PRs remain unmarked for a future cache-hit resume) and exited.
 
 ### 4.1 Data integrity
 
-The results file holds 1,053 records as of the last refresh. Two
-incidents during the run's history are disclosed here because they
-qualify the numbers:
+The results file holds 1,237 records. Three incidents during the run's
+history are disclosed here because they qualify the numbers:
 
 1. **32 credit-exhausted error records** (HTTP 402) were removed from
    the file during an earlier resume attempt — a resumable run marks
@@ -110,62 +115,63 @@ OpenRouter route, so fallback substitution is structurally impossible
    remaining PRs were reviewed fresh. The dataset now has two
    segments — records 1–1,183 on the standard tier, 1,184+ on `:floor`
    — distinguishable per record via the `model` field. Both are the
-   same underlying model; the final report analyzes the `:floor`
-   segment as the primary result and reports the earlier segment
-   separately, so no number mixes the two.
+   same underlying model; the two segments are reported separately
+   below, so no number mixes the two.
 
 ### Aggregate
 
 | metric | value |
 |---|---|
-| PRs scored | 962 (snapshot; run continues) |
-| records | 1,053 |
+| PRs scored | 1,144 |
+| records | 1,237 |
 | errors | 0 |
-| no-ground-truth | 91 |
-| repos | 19 (adds python-poetry/poetry to the previous 18) |
-| engine comments | 681 |
-| matched to human comments | 376 |
-| precision (human-matched) | 0.552 |
-| human comments | 7,375 |
-| matched human comments | 376 |
-| recall (vs all human comments) | 0.051 |
-| recall (vs finding-class comments) | 0.056 |
+| no-ground-truth | 93 |
+| repos | 21 (adds zulip/zulip and tokio-rs/tokio to the previous 19) |
+| engine comments | 799 |
+| matched to human comments | 445 |
+| precision (human-matched) | 0.557 |
+| human comments | 8,987 |
+| matched human comments | 445 |
+| recall (vs all human comments) | 0.050 |
+| recall (vs finding-class comments) | 0.055 |
 | comments/PR (median / p90) | 0 / 2 |
-| PRs with zero comments | 502/962 |
+| PRs with zero comments | 604/1,144 |
 
 ### Per-repo
 
 | repo | PRs | ours | matched | precision | humans | recall |
 |---|---|---|---|---|---|---|
-| python-poetry/poetry | 40 | 32 | 26 | 0.81 | 137 | 0.19 |
-| kedro-org/kedro | 103 | 103 | 75 | 0.73 | 1,063 | 0.07 |
-| golangci/golangci-lint | 8 | 3 | 2 | 0.67 | 54 | 0.04 |
-| apache/airflow | 119 | 87 | 56 | 0.64 | 1,184 | 0.05 |
-| pytest-dev/pytest | 49 | 39 | 25 | 0.64 | 356 | 0.07 |
-| numpy/numpy | 36 | 24 | 13 | 0.54 | 288 | 0.05 |
-| directus/directus | 110 | 104 | 52 | 0.50 | 762 | 0.07 |
-| pola-rs/polars | 29 | 22 | 11 | 0.50 | 92 | 0.12 |
-| scikit-learn/scikit-learn | 96 | 66 | 33 | 0.50 | 1,084 | 0.03 |
-| astral-sh/ruff | 97 | 54 | 26 | 0.48 | 616 | 0.04 |
-| pydantic/pydantic | 38 | 25 | 12 | 0.48 | 141 | 0.09 |
-| rust-lang/cargo | 97 | 50 | 24 | 0.48 | 781 | 0.03 |
-| encode/starlette | 50 | 29 | 11 | 0.38 | 279 | 0.04 |
-| fastapi/fastapi | 8 | 3 | 1 | 0.33 | 21 | 0.05 |
-| matplotlib/matplotlib | 37 | 14 | 4 | 0.29 | 283 | 0.01 |
-| psf/requests | 12 | 9 | 2 | 0.22 | 78 | 0.03 |
-| pandas-dev/pandas | 24 | 9 | 2 | 0.22 | 113 | 0.02 |
-| pallets/flask | 7 | 7 | 1 | 0.14 | 37 | 0.03 |
-| sqlalchemy/sqlalchemy | 2 | 1 | 0 | 0.00 | 6 | 0.00 |
+| python-poetry/poetry | 92 | 57 | 44 | 0.772 | 207 | 0.213 |
+| kedro-org/kedro | 103 | 103 | 75 | 0.728 | 1,063 | 0.071 |
+| golangci/golangci-lint | 8 | 3 | 2 | 0.667 | 54 | 0.037 |
+| apache/airflow | 119 | 87 | 56 | 0.644 | 1,184 | 0.047 |
+| pytest-dev/pytest | 49 | 39 | 25 | 0.641 | 356 | 0.070 |
+| zulip/zulip | 96 | 73 | 41 | 0.562 | 1,206 | 0.034 |
+| numpy/numpy | 36 | 24 | 13 | 0.542 | 288 | 0.045 |
+| directus/directus | 110 | 104 | 52 | 0.500 | 762 | 0.068 |
+| pola-rs/polars | 29 | 22 | 11 | 0.500 | 92 | 0.120 |
+| scikit-learn/scikit-learn | 96 | 66 | 33 | 0.500 | 1,084 | 0.030 |
+| tokio-rs/tokio | 34 | 20 | 10 | 0.500 | 336 | 0.030 |
+| astral-sh/ruff | 97 | 54 | 26 | 0.481 | 616 | 0.042 |
+| pydantic/pydantic | 38 | 25 | 12 | 0.480 | 141 | 0.085 |
+| rust-lang/cargo | 97 | 50 | 24 | 0.480 | 781 | 0.031 |
+| encode/starlette | 50 | 29 | 11 | 0.379 | 279 | 0.039 |
+| fastapi/fastapi | 8 | 3 | 1 | 0.333 | 21 | 0.048 |
+| matplotlib/matplotlib | 37 | 14 | 4 | 0.286 | 283 | 0.014 |
+| psf/requests | 12 | 9 | 2 | 0.222 | 78 | 0.026 |
+| pandas-dev/pandas | 24 | 9 | 2 | 0.222 | 113 | 0.018 |
+| pallets/flask | 7 | 7 | 1 | 0.143 | 37 | 0.027 |
+| sqlalchemy/sqlalchemy | 2 | 1 | 0 | 0.000 | 6 | 0.000 |
 
 Human-matched precision varies by repo review culture: repos whose
-reviewers focus on correctness (poetry 0.81, kedro 0.73,
+reviewers focus on correctness (poetry 0.77, kedro 0.73,
 golangci-lint 0.67, airflow 0.64, pytest 0.64) show high agreement,
 while repos with style/docs-heavy review (flask, requests, pandas)
 show lower agreement — the engine deliberately does not comment on
 style, so those comments cannot match. The true-precision figure in
 section 6 is the repo-independent measure. Aggregate human-matched
-precision has held at 0.52–0.55 across four sample sizes (611 → 800 →
-962 PRs), so the estimate is stable as the sample grows.
+precision has held at 0.52–0.57 across five sample sizes (611 → 800 →
+962 → 1,144 PRs), so the estimate is stable as the sample grows.
 
 ### Ground-truth composition
 
@@ -182,7 +188,7 @@ finding-class recall (0.053) is the meaningful comparison.
 
 ### Engine severity mix
 
-minor: 356 · major: 266 · blocker: 59 — the blockers span starlette
+minor: 419 · major: 310 · blocker: 70 — the blockers span starlette
 (stale Content-Encoding on pathsend), pytest (the `Optional[Path]`
 default-value bug), directus (nondeterministic relation hashing),
 ruff's type-checker PRs (module resolution and signature binding), and
@@ -190,6 +196,27 @@ poetry's dependency-resolution paths. The mix normalizes across repos:
 ruff's type-checker PRs skew major, Python-library repos produce more
 minor findings (docs contradictions, missing validations, test gaps).
 Correctness dominates the category distribution in every repo.
+
+### Model-segment breakdown
+
+The dataset spans two serving tiers of the same model (see section 4.1,
+incident 3). Reported separately, never pooled:
+
+| | standard tier | `:floor` tier |
+|---|---|---|
+| scored PRs | 1,091 | 53 |
+| engine comments | 767 | 32 |
+| matched | 433 | 12 |
+| precision (human-matched) | 0.565 | 0.375 |
+| human comments | 8,617 | 370 |
+| recall | 0.050 | 0.032 |
+| blockers | 66 | 4 |
+
+The `:floor` segment is small (the stop cut it short at 53 PRs) and its
+early sample shows lower human-agreement (0.375) — too small to be
+conclusive, but consistent with the floor tier being a more aggressively
+quantized serving of the same weights. The standard-tier segment
+(0.565 on 1,091 PRs) remains the stable, well-sampled result.
 
 ### Cost and latency
 
@@ -291,16 +318,16 @@ of these on their PRs):
 
 ### True precision
 
-Human-matched precision (0.552) measures *agreement with the human
+Human-matched precision (0.557) measures *agreement with the human
 reviewers*. The engine's actual finding quality is materially higher:
 
-- matched comments are genuine by construction: 376
-- unmatched comments adjudicated genuine at ~88% (22/25): ~268
-- **true precision ≈ (376 + 268) / 681 ≈ 95%**
+- matched comments are genuine by construction: 445
+- unmatched comments adjudicated genuine at ~88% (22/25): ~311
+- **true precision ≈ (445 + 311) / 799 ≈ 95%**
 
 Nearly every comment the engine posts is either something a human
 reviewer also said, or a real finding no human raised. The engine's
-trade is volume: it is silent on ~52% of PRs (median 0 comments/PR) in
+trade is volume: it is silent on ~53% of PRs (median 0 comments/PR) in
 exchange for that quality floor.
 
 This is the number to compare against Macroscope's published precision

@@ -29,11 +29,11 @@ comments — and its comments were scored against those human comments.
 | **precision (human-matched)** | **0.557** |
 | human comments | 8,987 |
 | matched human comments | 445 |
-| **recall (vs all human comments)** | **0.050** |
-| recall (vs finding-class only) | 0.055 |
-| blocker-severity findings | 70 |
+| recall (vs all human comments) | **0.050** |
+| recall (vs finding-class only) | 0.062 |
+| blocker-severity findings | 70 (35 matched a human, 35 humans missed) |
 | **true precision (adjudicated)** | **≈ 0.95** |
-| cost per review (measured) | ~$0.01 |
+| cost per review (measured) | ~$0.0095 |
 
 The headline: **precision is stable at 0.52–0.57 across five sample
 sizes (611 → 1,144 PRs)**, and adjudication of a random sample of the
@@ -104,11 +104,12 @@ Per PR (`eval/gt_review.py`):
   sonarcloud, renovate, …) excluded — comparing the engine to another
   AI reviewer would invalidate the ground truth
 
-Measured composition of the 8,987 human comments: **34% findings**,
-9% questions, 9% opinions, 47% other discussion. Only about a third of
-human review is finding-like — which is why recall against *all*
-comments is structurally deflated and the finding-class recall (0.055)
-is the meaningful comparison.
+Measured composition of the 8,987 human comments with
+`scripts/gt_composition.py`: **33% findings** (2,933), 10% questions
+(859), 9% opinions (816), 49% other discussion (4,379). Only about a
+third of human review is finding-like — which is why recall against
+*all* comments is structurally deflated and the finding-class recall
+(0.062 — 183 of 2,933) is the meaningful comparison.
 
 ---
 
@@ -195,10 +196,10 @@ adjudicated) share that limitation.
 
 ### 3.4 Cost
 
-Measured from the OpenRouter key endpoint: $11.72 of usage across the
-benchmark window for 1,237 records ≈ **$0.0099/PR** — an upper bound
-that includes retry waste. (The run used OpenRouter's standard route,
-not a `:free` variant.)
+Measured from the OpenRouter key endpoint: account usage grew from
+$11.14 to $11.72 across the run window — an upper bound including
+retry waste and any other traffic on the same key. Divided by the
+final 1,237 records that is **≈ $0.0095/PR** all-in.
 
 ---
 
@@ -318,7 +319,7 @@ traced mechanism and a concrete fix.
 
 ### 5.3 A provable micro-finding
 
-`kedro-org/kedro#5415` ([review](reports/kedro-org__kedro/5415.md) ·
+`kedro-org/kedro#5415` ([review](reviews/kedro-org__kedro/5415.md) ·
 [PR](https://github.com/kedro-org/kedro/pull/5415)) — a one-character
 bug, checkable directly from the diff:
 
@@ -359,7 +360,7 @@ goal:
 Not every unmatched comment is a confident claim. The adjudication
 found 3 that are legitimate hedges — the engine flags a risk and asks
 for verification it could not complete from the diff alone. Example,
-`matplotlib/matplotlib#32343` ([review](reports/matplotlib__matplotlib/32343.md)):
+`matplotlib/matplotlib#32343` ([review](reviews/matplotlib__matplotlib/32343.md)):
 
 > **`src/_path.h` · [minor/correctness] · conf 0.55**
 >
@@ -388,13 +389,14 @@ weakness so much as a denominator effect plus a scope choice:
 - Human reviewers comment on things invisible from a diff alone: PR
   process ("needs a changelog"), design discussion ("why not X?"),
   and context from the issue tracker.
-- Of the 8,987 human comments, only ~34% are finding-class; against
-  those, recall is 0.055.
+- Of the 8,987 human comments, only ~33% are finding-class; against
+  those, recall is 0.062.
 
 The meaningful added-value statement is the converse one: of the
 engine's 799 comments, 445 were things a human also said, and ~311 of
 the remaining 354 are findings **no human raised at all** — including
-70 blocker-severity ones.
+35 blocker-severity ones (of 70 blockers total, the other 35 matched a
+human comment).
 
 ---
 
@@ -428,10 +430,10 @@ result.
 
 | | this engine | Macroscope (published) |
 |---|---|---|
-| best precision | 78.4% (GLM-5.3 max) | 84.0% (GPT-6-Astra-max) |
-| tool benchmark | 91.7% (118 production bugs) | 48.31% detection |
+| best precision (MacroscopeBench, judged) | 78.4% (GLM-5.3 max) | 91.7% (GPT-6-Astra-max) |
+| tool-level detection (118 production bugs) | not measured | 48.31% |
 | reasoning effort | medium | max |
-| cost/review | ~$0.01 | $0.75–$11.58 |
+| cost/review | ~$0.0095 | $0.75–$11.58 |
 | time/review | ~1 min median | 2m43s–12m30s |
 
 **Methodological differences that must be stated when comparing:**
@@ -490,8 +492,13 @@ python scripts/gen_reviews.py
 # re-derive the model-substitution detection method
 python scripts/excluded_records.py
 
-# re-run the adjudication sampler (random, seed 42)
-python /Users/alex/.hermes/cache/scratch/adjudicate_sample.py 25 42
+# re-run the adjudication sampler (random, seed 42) — deterministic, so
+# it re-prints the same 25 sampled comments for re-adjudication. The
+# 22/3/0 verdicts themselves were judge-session output and are not
+# stored as data; re-adjudicating means re-judging the printed sample.
+# Note: the sampler's pool (391) also includes comments on
+# no-ground-truth PRs; the 354 in section 6 counts scored records only.
+python scripts/adjudicate_sample.py 25 42
 ```
 
 Resuming the benchmark itself (resumable and cache-idempotent — done

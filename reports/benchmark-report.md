@@ -55,16 +55,16 @@ Bot comments (dependabot, coderabbit, greptile, codecov, …) are excluded —
 comparing the engine to another AI reviewer would invalidate the ground
 truth.
 
-Ground-truth composition (measured on an 11-PR sample): ~33% of human
-comments are finding-like (suggestion blocks, bug language), ~15%
-questions, ~20% opinions, ~33% other discussion. Recall is therefore
-reported both against all human comments and against findings only —
-the all-comments denominator is structurally deflated by discussion.
+Ground-truth composition (measured over all 8,987 human comments with
+`scripts/gt_composition.py`): ~33% findings, ~10% questions, ~9%
+opinions, ~49% other discussion. Recall is therefore reported both
+against all human comments and against findings only — the
+all-comments denominator is structurally deflated by discussion.
 
 ## 3. Engine
 
 - **Model**: `z-ai/glm-5.3-flash` via OpenRouter (standard route; measured
-  ~$0.0125/review all-in). **Mid-run switch**: at record 1,184 the model
+  ~$0.0095/review all-in). **Mid-run switch**: at record 1,184 the model
   changed to `z-ai/glm-5.3-flash:floor` (Chutes' floor tier — same model
   weights, cheaper serving quantization) after `.env` was updated. The
   split is auditable: every record carries its `model` field (see
@@ -114,8 +114,13 @@ history are disclosed here because they qualify the numbers:
 The route-chain collision itself (NVIDIA rejecting the `reasoning`
 parameter with HTTP 400, OpenRouter key removed from `.env`) ended the
 run's first incarnation; the resume pins the chain to the single
-OpenRouter route, so fallback substitution is structurally impossible
-(`settings.routes` is one explicit route).
+OpenRouter route via `REVIEW_BASE_URL`, so the run that produced this
+dataset had exactly one route and no fallthrough. Caveat: the
+uncommitted route-chain work in `engine/` restores multi-route
+fallthrough as the default, which would reintroduce the incident-2
+failure mode (a fallback answer recorded under the primary's `model`
+field) — mitigated by per-model cache keys and warning logs, but the
+pin in section 7 remains mandatory for methodologically clean runs.
 
 3. **Mid-run model switch at record 1,184.** `.env` was updated from
    `REVIEW_MODEL=z-ai/glm-5.3-flash` to `z-ai/glm-5.3-flash:floor`
@@ -143,7 +148,7 @@ OpenRouter route, so fallback substitution is structurally impossible
 | human comments | 8,987 |
 | matched human comments | 445 |
 | recall (vs all human comments) | 0.050 |
-| recall (vs finding-class comments) | 0.055 |
+| recall (vs finding-class comments) | 0.062 |
 | comments/PR (median / p90) | 0 / 2 |
 | PRs with zero comments | 604/1,144 |
 
@@ -187,14 +192,16 @@ precision has held at 0.52–0.57 across five sample sizes (611 → 800 →
 
 | class | count | share |
 |---|---|---|
-| finding | 2,096 | 34% |
-| question | 560 | 9% |
-| opinion | 568 | 9% |
-| other | 2,903 | 47% |
+| finding | 2,933 | 33% |
+| question | 859 | 10% |
+| opinion | 816 | 9% |
+| other | 4,379 | 49% |
 
-Only 34% of human review comments are findings. Recall against the
+Only 33% of human review comments are findings. Recall against the
 all-comments denominator is therefore structurally deflated; the
-finding-class recall (0.053) is the meaningful comparison.
+finding-class recall (0.062 — 183 of 2,933 finding-class comments
+matched) is the meaningful comparison. Recomputed over the full final
+dataset with `scripts/gt_composition.py`.
 
 ### Engine severity mix
 
@@ -234,15 +241,17 @@ quantized serving of the same weights. The standard-tier segment
 |---|---|---|
 | model | GLM-5.3-flash via OpenRouter | various |
 | reasoning effort | medium | max |
-| cost/review | ~$0.0125 (measured; see note) | $0.75–$11.58 |
+| cost/review | ~$0.0095 (measured; see note) | $0.75–$11.58 |
 | time/review | ~1 min median (30s–10 min by PR size, 8 concurrent) | 2m43s–12m30s |
 
 Cost note: the run used OpenRouter's standard (paid) route for
 `z-ai/glm-5.3-flash`, not a `:free` variant. Measured OpenRouter
-account usage across the benchmark window was $11.14 total — an upper
-bound that includes the wedge-era retry waste and any other traffic on
-the same key — i.e. ≈ $0.0125 per PR all-in, still 60× cheaper than
-Macroscope's cheapest configuration.
+account usage grew from $11.14 to $11.72 across the run window — an
+upper bound that includes the wedge-era retry waste and any other
+traffic on the same key. Divided by the final 1,237 records that is
+≈ $0.0095 per PR all-in (the earlier $0.0125 figure divided by the
+then-current 890 records), still ~80× cheaper than Macroscope's
+cheapest configuration.
 
 ## 5. Comparison with Macroscope's published claims
 
@@ -268,9 +277,10 @@ Macroscope's 2025 tool-level benchmark (118 production bugs):
 
 ## 6. What humans missed
 
-The 305 unmatched engine comments (snapshot) are either noise or true
-positives the humans never raised. A **random** adjudication sample
-(seed 42, spanning the repos sampled at the time) of 25 found:
+The 354 unmatched engine comments (799 total − 445 matched) are either
+noise or true positives the humans never raised. A **random**
+adjudication sample (seed 42, spanning the repos sampled at the time)
+of 25 found:
 
 - **22 definite true positives** — each traces to a real defect,
   soundness gap, docs contradiction, CI breakage, or test gap in the
@@ -353,19 +363,37 @@ free-tier model at ~1/10,000th of their per-review cost.
 cd ~/Downloads/Projects/Review-Agent
 unset PYTHONPATH
 source .venv/bin/activate
-# Final dataset: 890 records — excludes the 11 model-substituted ones
-# (9 numpy, 2 airflow; see section 4.1). The raw file keeps all 901.
+# Final dataset: 1,237 records (1,144 scored, 21 repos, 0 errors).
+REVIEW_BASE_URL=https://openrouter.ai/api/v1 \
 REVIEW_REASONING=medium REVIEW_MIN_CONFIDENCE=0.5 \
   python -m eval.benchmark --manifest data/manifest.jsonl \
   --out data/results-final.jsonl --workers 8
 python -m eval.benchmark --aggregate data/results-final.jsonl
 ```
 
+`REVIEW_BASE_URL` pins the route chain to the single OpenRouter route
+(the documented escape hatch in `engine/config.py`), keeping the
+methodology consistent with the collected records. Note the
+uncommitted route-chain work in `engine/` restores multi-route
+fallthrough as the default — without the pin, a fallback answer would
+be recorded under the primary's `model` field (the incident-2 failure
+mode), so audit `data/cache/` keys if that default is ever used.
+
 The run is resumable and cache-idempotent: relaunching skips PRs
 already in the results file and serves in-flight PRs from
 `data/cache/`. For unattended runs, `scripts/supervise_benchmark.py`
 wraps the benchmark with stall detection (kills and relaunches if no
 record lands for 35 min — the provider queue-wedge failure mode).
+
+Supporting scripts, all in-repo and deterministic:
+- `scripts/gen_reviews.py` — regenerate the browsable archive
+  (`reports/reviews/`)
+- `scripts/gt_composition.py` — recompute the ground-truth
+  composition split and finding-class recall
+- `scripts/excluded_records.py` — re-derive the model-substitution
+  detection method
+- `eval/match.py`, `eval/metrics.py` — the scoring itself, pinned by
+  tests
 
 Detection method for the stripped records (the file no longer contains
 them, so the script reports 0 on the current file — the method is

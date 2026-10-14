@@ -29,6 +29,7 @@ from pathlib import Path
 
 from engine.config import Settings
 from engine.reviewer import review_pr
+from engine.schema import Comment
 from eval import gt_review
 from eval.match import match_all
 from eval.metrics import evaluate
@@ -70,27 +71,26 @@ def load_manifest(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
-def process_one(entry: dict, settings: Settings) -> dict:
-    repo, number = entry["repo"], entry["number"]
-    pr = fetch_pr(repo, number)
-    pr["line_comments"] = [c for c in pr.get("line_comments", [])
-                           if not _is_bot(c.get("user", ""))]
-    pr["reviews"] = [r for r in pr.get("reviews", [])
-                     if not _is_bot(r.get("user", ""))]
-    comments = review_pr(pr, settings)
+def score_pr(pr: dict, comments: list[Comment], repo: str, number: int,
+             model: str, min_confidence: float,
+             reasoning: str | None) -> dict:
+    """Ground-truth extraction + matching + metrics for one reviewed PR.
+
+    Shared by process_one (live run) and eval.rescore (offline re-scoring
+    of an existing results file) so the two cannot disagree about the GT
+    filter, hunk source, or record shape.
+    """
     issues = gt_review.all_issues(pr)
     base = {"repo": repo, "number": number, "title": pr.get("title", ""),
-            "model": settings.model, "min_confidence": settings.min_confidence,
-            "reasoning": settings.reasoning,
+            "model": model, "min_confidence": min_confidence,
+            "reasoning": reasoning,
             "engine_comments": [_comment_dict(c) for c in comments]}
     if not issues:
         base["status"] = "no-ground-truth"
         return base
-    hunk_lines = {c["path"]: {c["line"]} for c in pr.get("line_comments", [])
-                  if c.get("path")}
-    pairs = match_all(comments, issues, hunk_lines)
+    pairs = match_all(comments, issues)
     matched_ids = {(i.pr, i.id) for _, i in pairs}
-    per_pr, _ = evaluate({number: comments}, issues, hunk_lines, [number])
+    per_pr, _ = evaluate({number: comments}, issues, [number])
     m = per_pr[0]
     base.update({
         "status": "ok",
@@ -108,6 +108,18 @@ def process_one(entry: dict, settings: Settings) -> dict:
                     "precision": m.precision, "recall": m.recall},
     })
     return base
+
+
+def process_one(entry: dict, settings: Settings) -> dict:
+    repo, number = entry["repo"], entry["number"]
+    pr = fetch_pr(repo, number)
+    pr["line_comments"] = [c for c in pr.get("line_comments", [])
+                           if not _is_bot(c.get("user", ""))]
+    pr["reviews"] = [r for r in pr.get("reviews", [])
+                     if not _is_bot(r.get("user", ""))]
+    comments = review_pr(pr, settings)
+    return score_pr(pr, comments, repo, number, settings.model,
+                    settings.min_confidence, settings.reasoning)
 
 
 def run(manifest_path: str, out_path: str, workers: int, limit: int | None) -> int:

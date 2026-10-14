@@ -22,7 +22,7 @@ from pathlib import Path
 from engine.config import Settings
 from engine.reviewer import review_pr
 from eval.ground_truth import (attach_candidate_files, inline_comment_issues,
-                               parse_summary_body, summary_diff_hunks)
+                               parse_summary_body)
 from eval.metrics import Aggregate, bar_report, evaluate
 from ingest.pull_requests import fetch_pr_diff
 
@@ -46,7 +46,6 @@ def run(args) -> int:
     prs = load_prs(DATA)
     summary = prs[args.summary_pr]
     summary_diff = fetch_pr_diff(args.repo, args.summary_pr)
-    hunk_lines = summary_diff_hunks(summary_diff)
 
     issues = parse_summary_body(summary["body"])
     attach_candidate_files(issues, summary_diff, prs)
@@ -57,7 +56,7 @@ def run(args) -> int:
                                  allow_nits=args.allow_nits)
     args.model = settings.model  # effective model (CLI -> env -> default) for reports
     comments_by_pr = {n: review_pr(prs[n], settings) for n in args.benchmark_prs}
-    per_pr, agg = evaluate(comments_by_pr, issues, hunk_lines, args.benchmark_prs)
+    per_pr, agg = evaluate(comments_by_pr, issues, args.benchmark_prs)
 
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
     model_slug = args.model.replace("/", "-").replace(":", "-")

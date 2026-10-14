@@ -41,5 +41,24 @@ def test_review_body_issues_filters_approvals_and_badges():
     assert not issues[1].description.startswith("<sub>")
 
 
+def test_review_body_issues_keeps_approval_prefixed_findings():
+    """A body that opens with an approval-ish word but carries a real
+    finding is ground truth — dropping it understated the human-comment
+    denominator (the audit found 24 such bodies, 15 substantive)."""
+    pr = {"number": 7, "files": [{"path": "src/a.py", "patch": "+x"}],
+          "reviews": [
+              {"state": "COMMENTED",
+               "body": "Nice catch overall, but this breaks the retry path on "
+                       "Windows because the socket is closed before the flush"},
+              {"state": "APPROVED",
+               "body": "Thanks!"},
+              {"state": "COMMENTED",
+               "body": "Nice"},
+          ]}
+    issues = review_body_issues(pr)
+    assert len(issues) == 1
+    assert "retry path" in issues[0].description
+
+
 def test_all_issues():
     assert len(all_issues(PR)) == 3

@@ -60,13 +60,12 @@ class Aggregate:
 
 def evaluate(comments_by_pr: dict[int, list[Comment]],
              issues: list[GroundTruthIssue],
-             hunk_lines: dict[str, set[int]],
              benchmark_prs: list[int]) -> tuple[list[PrMetrics], Aggregate]:
     per_pr: list[PrMetrics] = []
     for pr in benchmark_prs:
         comments = comments_by_pr.get(pr, [])
         pr_issues = [i for i in issues if i.pr == pr]
-        pairs = match_all(comments, pr_issues, hunk_lines)
+        pairs = match_all(comments, pr_issues)
         matched_gt_ids = {(i.pr, i.id) for _, i in pairs}
         per_pr.append(PrMetrics(
             pr=pr,

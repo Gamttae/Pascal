@@ -32,6 +32,8 @@ class GroundTruthIssue:
     description: str
     severity: str      # "critical" | "medium" | "inline"
     candidate_files: set[str] = field(default_factory=set)
+    line: int | None = None  # anchor line for line-anchored issues; None
+                             # for whole-PR body issues (token match only)
 
 
 def _clean_title(raw: str) -> str:
@@ -95,5 +97,6 @@ def inline_comment_issues(prs_by_number: dict[int, dict]) -> list[GroundTruthIss
                 issues.append(GroundTruthIssue(
                     pr=number, id="inline", title=c["body"][:80],
                     description=c["body"], severity="inline",
-                    candidate_files={c["path"]}))
+                    candidate_files={c["path"]},
+                    line=c.get("line") if isinstance(c.get("line"), int) else None))
     return issues

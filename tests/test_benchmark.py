@@ -15,8 +15,10 @@ def _c(path="src/a.py", line=10, sev="major", title="lock dropped before read",
 
 PR = {
     "number": 42, "title": "fix cache", "body": "",
-    "files": [{"path": "src/a.py", "patch": "+x"},
-              {"path": "src/b.py", "patch": "+y"}],
+    "files": [{"path": "src/a.py",
+               "patch": "@@ -8,5 +10,5 @@ def f():\n ctx\n-old\n+new\n ctx"},
+              {"path": "src/b.py",
+               "patch": "@@ -3,2 +3,2 @@ def h():\n ctx\n+added"}],
     "line_comments": [
         {"path": "src/a.py", "line": 12, "user": "alice",
          "body": "This drops the lock before the map read, so two goroutines "
@@ -60,6 +62,11 @@ def test_process_one_no_ground_truth(tmp_path, monkeypatch):
 
 
 def test_run_resumes_and_isolates_errors(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)  # isolate from the project .env
+    for var in ("REVIEW_MODEL", "REVIEW_BASE_URL", "REVIEW_API_KEY",
+                "NOUS_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
     manifest = tmp_path / "manifest.jsonl"
     manifest.write_text("\n".join(json.dumps(e) for e in [
         {"repo": "o/r", "number": 1}, {"repo": "o/r", "number": 2},
@@ -105,3 +112,57 @@ def test_aggregate_prints_totals(tmp_path, capsys):
     assert "precision (ours vs humans): 1.000" in out
     assert "recall (humans we caught):  0.500" in out
     assert "unmatched engine comments (noise OR humans-missed): 0" in out
+
+
+# ── matcher proximity (regression) ────────────────────────────────────
+#
+# The first benchmark fed the matcher's "within LINE_TOLERANCE" rule the
+# positions of the HUMAN review comments (any comment in the file), so
+# any engine comment within 50 lines of any human comment matched with
+# zero textual agreement. A first fix fed it real diff hunks, which are
+# dense and degenerated the rule to "anywhere in a changed file"
+# (precision inflated to 0.826). Proximity now means the engine comment
+# sits at the same code region as THAT issue's anchor line.
+
+PATCH = "\n".join([
+    "@@ -10,3 +20,4 @@ def f():", " ctx", "+added", " ctx2",
+    "@@ -290,2 +300,3 @@ def g():", " ctx", "-gone",
+])
+
+
+def test_proximity_match_requires_the_issue_anchor(tmp_path, monkeypatch):
+    """Regression: an engine comment near a HUMAN comment's line but far
+    from that issue's own anchor must NOT match on proximity alone."""
+    pr = {"number": 9, "title": "t", "body": "",
+          "files": [{"path": "src/a.py", "patch": PATCH}],
+          "line_comments": [
+              {"path": "src/a.py", "line": 100, "user": "alice",
+               "body": "completely unrelated note about something else entirely "
+                       "here in the middle of the file with no shared words"},
+          ],
+          "reviews": []}
+    monkeypatch.setattr(bench, "fetch_pr", lambda repo, number: pr)
+    monkeypatch.setattr(bench, "review_pr", lambda pr, settings: [_c(line=250)])
+    rec = bench.process_one({"repo": "o/r", "number": 9}, _Settings())
+    # the comment is far from the human comment's anchor (100) and shares
+    # <3 significant tokens: no match
+    assert rec["metrics"]["matched"] == 0
+    assert rec["metrics"]["precision"] == 0.0
+
+
+def test_proximity_matches_the_issue_anchor(tmp_path, monkeypatch):
+    """The same comment 20 lines from the anchor matches (the intended
+    semantics: same code region as that human comment)."""
+    pr = {"number": 9, "title": "t", "body": "",
+          "files": [{"path": "src/a.py", "patch": PATCH}],
+          "line_comments": [
+              {"path": "src/a.py", "line": 100, "user": "alice",
+               "body": "completely unrelated note about something else entirely "
+                       "here in the middle of the file with no shared words"},
+          ],
+          "reviews": []}
+    monkeypatch.setattr(bench, "fetch_pr", lambda repo, number: pr)
+    monkeypatch.setattr(bench, "review_pr", lambda pr, settings: [_c(line=120)])
+    rec = bench.process_one({"repo": "o/r", "number": 9}, _Settings())
+    assert rec["metrics"]["matched"] == 1
+    assert rec["metrics"]["precision"] == 1.0

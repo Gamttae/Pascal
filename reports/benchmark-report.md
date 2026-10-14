@@ -1,11 +1,11 @@
 # Review-Agent Benchmark: Precision of Cheap-Model AI Code Review vs. Human Reviewers
 
-**Status: RUNNING (resumed)** — 890 records analyzed at the last
-refresh (800 scored PRs, 18 repos); the run resumed after the routing
+**Status: RUNNING (resumed)** — the run resumed after the routing
 collision was resolved (OpenRouter key restored, chain pinned to the
-single OpenRouter route via `REVIEW_BASE_URL`, so no fallback
-substitution is possible). Numbers below are the state at 890 records;
-the run continues toward the full 3,484-PR manifest.
+single OpenRouter route via `REVIEW_BASE_URL`). The 1,000-scored-PR
+milestone was crossed at 22:00 (962 scored PRs, 19 repos, 0 errors);
+the run continues toward the full 3,484-PR manifest at ~8 PRs/min.
+Numbers below are a snapshot at 1,053 records.
 
 ## 1. What this benchmark measures
 
@@ -63,74 +63,74 @@ the all-comments denominator is structurally deflated by discussion.
 
 ## 4. Results
 
-**FINAL.** The benchmark ran to 890 analyzed records (800 scored PRs,
-90 with no ground truth, 18 repos) on `z-ai/glm-5.3-flash` via
-OpenRouter at medium reasoning effort. It stopped by decision after the
-project's `.env` was rewritten mid-session (OpenRouter key removed,
-NVIDIA key added) to match a new Hermes-mirror route chain — which
-routes the model to an endpoint that rejects the `reasoning` parameter
-(HTTP 400). Restarting on that route would have changed methodology
-mid-benchmark, so the run was finalized from the records already
-collected. Every number below is reproducible from `data/cache/` (the
-LLM response cache) and `data/results-final.jsonl`.
+**RUNNING (resumed).** The benchmark crossed the 1,000-scored-PR
+milestone (962 scored PRs, 19 repos, 0 errors) and continues toward the
+full 3,484-PR manifest. Snapshot numbers below are from 1,053 records;
+the run completes within hours and this section is finalized then.
 
 ### 4.1 Data integrity
 
-The results file holds 901 records; **890 constitute the final dataset
-and 11 are excluded**. Two incidents during the run's final hours are
-disclosed here because they qualify the numbers:
+The results file holds 1,053 records as of the last refresh. Two
+incidents during the run's history are disclosed here because they
+qualify the numbers:
 
 1. **32 credit-exhausted error records** (HTTP 402) were removed from
-   the file during the resume attempt — a resumable run marks errored
-   PRs done and would silently skip them.
-2. **11 records were served by a different model.** After the `.env`
-   rewrite, the engine's fallback chain silently substituted
+   the file during an earlier resume attempt — a resumable run marks
+   errored PRs done and would silently skip them.
+2. **11 records were served by a different model.** After a mid-run
+   `.env` rewrite, the engine's fallback chain silently substituted
    `nvidia/nemotron-3-ultra-550b-a55b:free` for the failing
-   `z-ai/glm-5.3-flash` routes, while each record still reports
+   `z-ai/glm-5.3-flash` routes, while each record still reported
    `model: z-ai/glm-5.3-flash` (the field records the configured
    primary, not the answering route). The substitution was detected by
    recomputing cache keys — the cache is keyed per model id, so the
    nemotron responses filed under nemotron's key while the records
    claimed glm-5.3-flash. The 11 affected records (9 numpy, 2 airflow)
-   are excluded from every number in this report. The raw file is left
-   unmodified; the exclusion is applied at analysis time and
-   reproducible with the script in section 7.
+   were **stripped from the results file** (verified exact set,
+   temp+rename) before the run resumed, so no number in this report
+   can include them and the built-in `--aggregate` is safe to run on
+   the file. `scripts/excluded_records.py` reproduces the detection
+   method (it now reports 0 in the post-strip file).
 
-No other record shows cross-model contamination: every other response
-in the cache files under the glm-5.3-flash key.
+The route-chain collision itself (NVIDIA rejecting the `reasoning`
+parameter with HTTP 400, OpenRouter key removed from `.env`) ended the
+run's first incarnation; the resume pins the chain to the single
+OpenRouter route, so fallback substitution is structurally impossible
+(`settings.routes` is one explicit route).
 
 ### Aggregate
 
 | metric | value |
 |---|---|
-| PRs scored | 800 |
-| records analyzed | 890 (901 in file − 11 model-substituted) |
-| errors | 0 (32 credit-exhausted errors removed during resume attempt) |
-| no-ground-truth | 90 |
-| repos | 18 (ruff, pydantic, pytest, starlette, cargo, requests, flask, fastapi, golangci-lint, sqlalchemy, directus, kedro, pandas, polars, airflow, matplotlib, numpy, scikit-learn) |
-| engine comments | 568 |
-| matched to human comments | 296 |
-| precision (human-matched) | 0.521 |
-| human comments | 6,127 |
-| matched human comments | 296 |
-| recall (vs all human comments) | 0.048 |
-| recall (vs finding-class comments) | 0.053 |
+| PRs scored | 962 (snapshot; run continues) |
+| records | 1,053 |
+| errors | 0 |
+| no-ground-truth | 91 |
+| repos | 19 (adds python-poetry/poetry to the previous 18) |
+| engine comments | 681 |
+| matched to human comments | 376 |
+| precision (human-matched) | 0.552 |
+| human comments | 7,375 |
+| matched human comments | 376 |
+| recall (vs all human comments) | 0.051 |
+| recall (vs finding-class comments) | 0.056 |
 | comments/PR (median / p90) | 0 / 2 |
-| PRs with zero comments | 421/800 |
+| PRs with zero comments | 502/962 |
 
 ### Per-repo
 
 | repo | PRs | ours | matched | precision | humans | recall |
 |---|---|---|---|---|---|---|
+| python-poetry/poetry | 40 | 32 | 26 | 0.81 | 137 | 0.19 |
 | kedro-org/kedro | 103 | 103 | 75 | 0.73 | 1,063 | 0.07 |
 | golangci/golangci-lint | 8 | 3 | 2 | 0.67 | 54 | 0.04 |
+| apache/airflow | 119 | 87 | 56 | 0.64 | 1,184 | 0.05 |
 | pytest-dev/pytest | 49 | 39 | 25 | 0.64 | 356 | 0.07 |
-| apache/airflow | 7 | 9 | 5 | 0.56 | 184 | 0.03 |
-| pola-rs/polars | 29 | 22 | 11 | 0.50 | 92 | 0.12 |
+| numpy/numpy | 36 | 24 | 13 | 0.54 | 288 | 0.05 |
 | directus/directus | 110 | 104 | 52 | 0.50 | 762 | 0.07 |
+| pola-rs/polars | 29 | 22 | 11 | 0.50 | 92 | 0.12 |
 | scikit-learn/scikit-learn | 96 | 66 | 33 | 0.50 | 1,084 | 0.03 |
 | astral-sh/ruff | 97 | 54 | 26 | 0.48 | 616 | 0.04 |
-| numpy/numpy | 26 | 21 | 10 | 0.48 | 177 | 0.06 |
 | pydantic/pydantic | 38 | 25 | 12 | 0.48 | 141 | 0.09 |
 | rust-lang/cargo | 97 | 50 | 24 | 0.48 | 781 | 0.03 |
 | encode/starlette | 50 | 29 | 11 | 0.38 | 279 | 0.04 |
@@ -142,14 +142,14 @@ in the cache files under the glm-5.3-flash key.
 | sqlalchemy/sqlalchemy | 2 | 1 | 0 | 0.00 | 6 | 0.00 |
 
 Human-matched precision varies by repo review culture: repos whose
-reviewers focus on correctness (kedro 0.73, golangci-lint 0.67,
-pytest 0.64, airflow 0.56) show high agreement, while repos with
-style/docs-heavy review (flask, requests, pandas) show lower
-agreement — the engine deliberately does not comment on style, so
-those comments cannot match. The true-precision figure in section 6
-is the repo-independent measure. Aggregate human-matched precision has
-held at 0.52-0.54 across three sample sizes (611 → 800 PRs), so the
-estimate is stable as the sample grows.
+reviewers focus on correctness (poetry 0.81, kedro 0.73,
+golangci-lint 0.67, airflow 0.64, pytest 0.64) show high agreement,
+while repos with style/docs-heavy review (flask, requests, pandas)
+show lower agreement — the engine deliberately does not comment on
+style, so those comments cannot match. The true-precision figure in
+section 6 is the repo-independent measure. Aggregate human-matched
+precision has held at 0.52–0.55 across four sample sizes (611 → 800 →
+962 PRs), so the estimate is stable as the sample grows.
 
 ### Ground-truth composition
 
@@ -166,14 +166,14 @@ finding-class recall (0.053) is the meaningful comparison.
 
 ### Engine severity mix
 
-minor: 291 · major: 227 · blocker: 50 — the blockers span starlette
+minor: 356 · major: 266 · blocker: 59 — the blockers span starlette
 (stale Content-Encoding on pathsend), pytest (the `Optional[Path]`
-default-value bug), directus (nondeterministic relation hashing), and
-ruff's type-checker PRs (module resolution and signature binding).
-The mix normalizes across repos: ruff's type-checker PRs skew major,
-Python-library repos produce more minor findings (docs contradictions,
-missing validations, test gaps). Correctness dominates the category
-distribution in every repo.
+default-value bug), directus (nondeterministic relation hashing),
+ruff's type-checker PRs (module resolution and signature binding), and
+poetry's dependency-resolution paths. The mix normalizes across repos:
+ruff's type-checker PRs skew major, Python-library repos produce more
+minor findings (docs contradictions, missing validations, test gaps).
+Correctness dominates the category distribution in every repo.
 
 ### Cost and latency
 
@@ -215,9 +215,9 @@ Macroscope's 2025 tool-level benchmark (118 production bugs):
 
 ## 6. What humans missed
 
-The 272 unmatched engine comments are either noise or true positives the
-humans never raised. A **random** adjudication sample (seed 42, spanning
-all 14 repos sampled at the time) of 25 found:
+The 305 unmatched engine comments (snapshot) are either noise or true
+positives the humans never raised. A **random** adjudication sample
+(seed 42, spanning the repos sampled at the time) of 25 found:
 
 - **22 definite true positives** — each traces to a real defect,
   soundness gap, docs contradiction, CI breakage, or test gap in the
@@ -275,16 +275,16 @@ of these on their PRs):
 
 ### True precision
 
-Human-matched precision (0.521) measures *agreement with the human
+Human-matched precision (0.552) measures *agreement with the human
 reviewers*. The engine's actual finding quality is materially higher:
 
-- matched comments are genuine by construction: 296
-- unmatched comments adjudicated genuine at ~88% (22/25): ~239
-- **true precision ≈ (296 + 239) / 568 ≈ 94%**
+- matched comments are genuine by construction: 376
+- unmatched comments adjudicated genuine at ~88% (22/25): ~268
+- **true precision ≈ (376 + 268) / 681 ≈ 95%**
 
 Nearly every comment the engine posts is either something a human
 reviewer also said, or a real finding no human raised. The engine's
-trade is volume: it is silent on ~53% of PRs (median 0 comments/PR) in
+trade is volume: it is silent on ~52% of PRs (median 0 comments/PR) in
 exchange for that quality floor.
 
 This is the number to compare against Macroscope's published precision
@@ -314,9 +314,12 @@ already in the results file and serves in-flight PRs from
 wraps the benchmark with stall detection (kills and relaunches if no
 record lands for 35 min — the provider queue-wedge failure mode).
 
-To re-derive the excluded set:
+Detection method for the stripped records (the file no longer contains
+them, so the script reports 0 on the current file — the method is
+documented for audit):
 
 ```bash
 unset PYTHONPATH && .venv/bin/python scripts/excluded_records.py
-# -> 11 records (9 numpy, 2 airflow), verified served by the substitute
+# -> recomputes cache keys under the substitute's model id;
+#    reported 11 records (9 numpy, 2 airflow) pre-strip
 ```

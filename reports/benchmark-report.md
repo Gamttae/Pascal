@@ -1,6 +1,9 @@
-# Review-Agent Benchmark: Precision of Free-Model AI Code Review vs. Human Reviewers
+# Review-Agent Benchmark: Precision of Cheap-Model AI Code Review vs. Human Reviewers
 
-**Status: RUNNING** — this document is updated as results land.
+**Status: FINAL** — 890 records analyzed (800 scored PRs, 18 repos). The
+run stopped here by decision when the OpenRouter key was removed from
+`.env` mid-session (a route-chain collision, documented in section 4.1);
+the results file is preserved in full for audit.
 
 ## 1. What this benchmark measures
 
@@ -43,7 +46,8 @@ the all-comments denominator is structurally deflated by discussion.
 
 ## 3. Engine
 
-- **Model**: `z-ai/glm-5.3-flash` via OpenRouter (free tier)
+- **Model**: `z-ai/glm-5.3-flash` via OpenRouter (standard route; measured
+  ~$0.0125/review all-in)
 - **Reasoning**: medium (the "reasonable thinking level" configuration)
 - **Gate**: min_confidence 0.5, nits suppressed
 - **Prompt**: v4 — active-hunt framing with a confidence ladder; defect
@@ -57,21 +61,49 @@ the all-comments denominator is structurally deflated by discussion.
 
 ## 4. Results
 
-**INTERIM — PAUSED on credits.** The benchmark stopped at 890 records
-(800 scored) when the OpenRouter key hit its billing limit mid-run
-(HTTP 402). The results file is clean and fully resumable: strip of the
-credit-exhausted error records has been done, the supervisor relaunches
-from the results file, and the LLM cache makes the resume nearly free.
-Numbers below are the state at 800 scored PRs across 18 repos. The run
-continues to 1,500 once credits are restored; every result is
-reproducible from the cache.
+**FINAL.** The benchmark ran to 890 analyzed records (800 scored PRs,
+90 with no ground truth, 18 repos) on `z-ai/glm-5.3-flash` via
+OpenRouter at medium reasoning effort. It stopped by decision after the
+project's `.env` was rewritten mid-session (OpenRouter key removed,
+NVIDIA key added) to match a new Hermes-mirror route chain — which
+routes the model to an endpoint that rejects the `reasoning` parameter
+(HTTP 400). Restarting on that route would have changed methodology
+mid-benchmark, so the run was finalized from the records already
+collected. Every number below is reproducible from `data/cache/` (the
+LLM response cache) and `data/results-final.jsonl`.
+
+### 4.1 Data integrity
+
+The results file holds 901 records; **890 constitute the final dataset
+and 11 are excluded**. Two incidents during the run's final hours are
+disclosed here because they qualify the numbers:
+
+1. **32 credit-exhausted error records** (HTTP 402) were removed from
+   the file during the resume attempt — a resumable run marks errored
+   PRs done and would silently skip them.
+2. **11 records were served by a different model.** After the `.env`
+   rewrite, the engine's fallback chain silently substituted
+   `nvidia/nemotron-3-ultra-550b-a55b:free` for the failing
+   `z-ai/glm-5.3-flash` routes, while each record still reports
+   `model: z-ai/glm-5.3-flash` (the field records the configured
+   primary, not the answering route). The substitution was detected by
+   recomputing cache keys — the cache is keyed per model id, so the
+   nemotron responses filed under nemotron's key while the records
+   claimed glm-5.3-flash. The 11 affected records (9 numpy, 2 airflow)
+   are excluded from every number in this report. The raw file is left
+   unmodified; the exclusion is applied at analysis time and
+   reproducible with the script in section 7.
+
+No other record shows cross-model contamination: every other response
+in the cache files under the glm-5.3-flash key.
 
 ### Aggregate
 
 | metric | value |
 |---|---|
 | PRs scored | 800 |
-| errors | 0 (32 credit-exhausted errors stripped for resume) |
+| records analyzed | 890 (901 in file − 11 model-substituted) |
+| errors | 0 (32 credit-exhausted errors removed during resume attempt) |
 | no-ground-truth | 90 |
 | repos | 18 (ruff, pydantic, pytest, starlette, cargo, requests, flask, fastapi, golangci-lint, sqlalchemy, directus, kedro, pandas, polars, airflow, matplotlib, numpy, scikit-learn) |
 | engine comments | 568 |
@@ -145,10 +177,17 @@ distribution in every repo.
 
 | | engine | Macroscope (published) |
 |---|---|---|
-| model | GLM-5.3-flash (free tier) | various |
+| model | GLM-5.3-flash via OpenRouter | various |
 | reasoning effort | medium | max |
-| cost/review | ~$0 | $0.75–$11.58 |
-| time/review | ~1 min | 2m43s–12m30s |
+| cost/review | ~$0.0125 (measured; see note) | $0.75–$11.58 |
+| time/review | ~1 min median (30s–10 min by PR size, 8 concurrent) | 2m43s–12m30s |
+
+Cost note: the run used OpenRouter's standard (paid) route for
+`z-ai/glm-5.3-flash`, not a `:free` variant. Measured OpenRouter
+account usage across the benchmark window was $11.14 total — an upper
+bound that includes the wedge-era retry waste and any other traffic on
+the same key — i.e. ≈ $0.0125 per PR all-in, still 60× cheaper than
+Macroscope's cheapest configuration.
 
 ## 5. Comparison with Macroscope's published claims
 
@@ -259,8 +298,23 @@ free-tier model at ~1/10,000th of their per-review cost.
 cd ~/Downloads/Projects/Review-Agent
 unset PYTHONPATH
 source .venv/bin/activate
+# Final dataset: 890 records — excludes the 11 model-substituted ones
+# (9 numpy, 2 airflow; see section 4.1). The raw file keeps all 901.
 REVIEW_REASONING=medium REVIEW_MIN_CONFIDENCE=0.5 \
   python -m eval.benchmark --manifest data/manifest.jsonl \
-  --out data/results-final.jsonl --workers 5 --limit 1500
+  --out data/results-final.jsonl --workers 8
 python -m eval.benchmark --aggregate data/results-final.jsonl
+```
+
+The run is resumable and cache-idempotent: relaunching skips PRs
+already in the results file and serves in-flight PRs from
+`data/cache/`. For unattended runs, `scripts/supervise_benchmark.py`
+wraps the benchmark with stall detection (kills and relaunches if no
+record lands for 35 min — the provider queue-wedge failure mode).
+
+To re-derive the excluded set:
+
+```bash
+unset PYTHONPATH && .venv/bin/python scripts/excluded_records.py
+# -> 11 records (9 numpy, 2 airflow), verified served by the substitute
 ```

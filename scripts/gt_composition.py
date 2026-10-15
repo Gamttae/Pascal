@@ -54,7 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--results", default=str(RESULTS),
-                    help="results JSONL to classify (default: data/results-final.jsonl)")
+                    help="results JSONL to classify (default: "
+                         "data/results-rescored.jsonl, the corrected "
+                         "scoring; results-final.jsonl is the pre-fix "
+                         "scoring kept for audit)")
     args = ap.parse_args(argv)
     recs = [json.loads(line) for line in Path(args.results).read_text().splitlines() if line.strip()]
     ok = [r for r in recs if r.get("status") == "ok"]

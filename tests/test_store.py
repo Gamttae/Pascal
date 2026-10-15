@@ -1,6 +1,8 @@
 """TDD for eval.store: versioned SQLite score storage."""
 import json
 
+import pytest
+
 from eval import store
 
 
@@ -59,6 +61,65 @@ def test_ingest_idempotent(tmp_path):
     agg = store.aggregate(db, "v1")
     assert agg["records"] == 1 and agg["engine_comments"] == 3
     assert len(store.versions(db)) == 1
+
+
+def _titled_rec(titles, matched=()):
+    """A record with explicit engine-comment titles — verdict
+    attribution and the scoped gate rates are keyed on them."""
+    return {
+        "repo": "o/r", "number": 1, "status": "ok", "title": "t",
+        "engine_comments": [
+            {"path": "a.py", "line": 10, "severity": "blocker",
+             "category": "correctness", "title": t, "body": "b",
+             "confidence": 0.8} for t in titles],
+        "matched": [{"comment": {"title": t}} for t in matched],
+        "gt_issues": [
+            {"id": f"g{i}", "kind": "line", "severity": "inline",
+             "title": f"h{i}", "description": "d", "files": ["a.py"],
+             "matched": False} for i in range(4)],
+        "metrics": {"engine_comments": len(titles), "matched": len(matched),
+                    "nits": 0, "gt_issues": 4, "matched_gt": 0,
+                    "precision": 0.0, "recall": 0.0},
+    }
+
+
+def test_ingest_cascades_to_adjudications(tmp_path):
+    """A re-ingest must drop the version's verdicts: they are keyed to
+    the run's comment population, and keeping them would score the new
+    run with verdicts for comments it no longer posts — the unscoped
+    `adjudications` view then reports a phantom 100% tp (reproduced at
+    HEAD: a verdict for a deleted comment survived the re-ingest)."""
+    db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path, [_titled_rec(["c0", "c1"])], "run1.jsonl"),
+                 "v1", db)
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text(json.dumps({"repo": "o/r", "number": 1, "title": "c0",
+                             "verdict": "tp"}) + "\n")
+    store.ingest_adjudications(v, "v1", db)
+    assert store.adjudication_summary(db, "v1")["tp"] == 1
+    # re-ingest the same version with a different comment mix (c0 gone)
+    store.ingest(_write(tmp_path, [_titled_rec(["c1", "c2"])], "run2.jsonl"),
+                 "v1", db)
+    assert store.adjudication_summary(db, "v1") == {}
+
+
+def test_ambiguous_verdict_rejected(tmp_path):
+    """One verdict must map to one unmatched comment. The scoped gate
+    rates join verdicts to comments BY TITLE, so a duplicated unmatched
+    title counts one verdict once per matching row — manufacturing
+    "full coverage" (adj == unmatched) and a pass from a single data
+    point. Reproduced at HEAD: one verdict on 'dup' made gates report
+    adj=2 == unmatched=2 with noise 0.0 and precision 1.0, both PASS.
+    The ingest boundary refuses to attribute instead."""
+    db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path,
+                        [_titled_rec(["c0", "dup", "dup"], matched=["c0"])],
+                        "run.jsonl"), "v1", db)
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text(json.dumps({"repo": "o/r", "number": 1, "title": "dup",
+                             "verdict": "tp"}) + "\n")
+    with pytest.raises(ValueError, match="multiple unmatched comments"):
+        store.ingest_adjudications(v, "v1", db)
 
 
 def test_versions_are_isolated(tmp_path):
@@ -447,6 +508,27 @@ def test_gates_partial_adjudication_is_na(tmp_path):
     assert g["adjudicated"] == 20
     assert rows["noise <= live bar (implied by gate 2)"]["pass"] is None
     assert rows["true precision >= 0.85"]["pass"] is None
+
+
+def test_gates_reports_weak_set_recall(tmp_path):
+    """The Week-2 go/no-go's first criterion (weak-set recall >= 0.02)
+    is reported in the gates header — set-scoped over eval/sets, so the
+    criterion needs no hand arithmetic. Deliberately not a gate row:
+    the exit code stays Week-1-only, and the bar is a go/no-go on the
+    repo-context pilot, not a Week-1 pass condition."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "weak.jsonl").write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "stratum": "A"}) + "\n"
+        for i in range(20)))
+    (sets / "strong.jsonl").write_text("")
+    recs = [_rec("w/lib", i, comments=3, matched=1, gt=5, matched_gt=2)
+            for i in range(20)]
+    store.ingest(_write(tmp_path, recs), "v1", db)
+    g = store.gates(db, "v1", sets)
+    # 20 PRs x (2 matched of 5 gt) — and ONLY the weak set's PRs
+    assert g["weak_recall"] == 40 / 100
 
 
 def test_gates_strong_regression_detected(tmp_path):

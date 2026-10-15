@@ -64,8 +64,11 @@ still false-matches (4 of 10 spot-checked matched pairs were
 unrelated). Scoring must not again produce a number that a mechanical
 check refutes.
 
-Fix (delivered): mechanical re-adjudication is the standing method
-(the seed-99 protocol, sampled via `scripts/adjudicate_sample.py`),
+Fix (delivered): mechanical re-adjudication is the standing method —
+the weak set's ~95 unmatched comments adjudicated exhaustively (the
+seed-99 n=25 sample was the spot-check protocol, superseded in §3: at
+n=25 the Wilson half-width is ±17.6pp, so "noise < 10%" was not
+resolvable),
 and verdicts are stored as data — `eval/store.py` has an
 `adjudications` table (`ingest-adjudications` loads
 {repo, number, title, verdict, evidence} JSONL; `adjudications`
@@ -129,10 +132,15 @@ in **one** benchmark run over a combined manifest
 once**: `eval.store ingest <run>.jsonl --version <tag>`. `ingest`
 replaces *all* rows for a version (delete-then-insert, so a re-ingest
 is idempotent) — which means a second ingest under the same tag would
-wipe the first set's rows, so never split the run across ingests. The
-verdict validator checks every verdict against the run's
-`engine_comments`, so the run must be in the store before the
-verdicts. Then take the *unmatched* engine comments on the weak set
+wipe the first set's rows, so never split the run across ingests; a
+re-ingest also drops that version's verdicts, so re-run the verdict
+ingest after any re-run. The verdict validator checks every verdict
+against the run's `engine_comments`, so the run must be in the store
+before the verdicts, and rejects a verdict whose title is shared by
+several unmatched comments on one PR — the gate rates join verdicts
+to comments by title, so one verdict cannot be attributed to one
+comment and would multiply into several data points. Then take the
+*unmatched* engine comments on the weak set
 (baseline: 95 — small enough to adjudicate exhaustively, so
 no sampling error) and judge each mechanically against the PR's code;
 the gates read only these verdicts — a stray verdict on a matched or
@@ -217,19 +225,24 @@ going quiet:
    n/a when no strong-set PR was scored under the version — a
    mid-protocol check must not read as a measured 0.000 regression.
 
-All five gate values are computed by one command — no hand arithmetic:
+Every gate value is computed by one command — no hand arithmetic:
 `python -m eval.store gates --version <tag>` (exit 0 = all pass; gates
 1–2 report n/a until the verdicts are ingested and gate 5 until the
 strong run is — n/a is itself the signal the standing protocol wasn't
-run).
+run). The header also reports the set-scoped weak-set recall
+(matched_gt/gt_issues over `eval/sets/weak.jsonl`), the Week-2
+go/no-go's first criterion below — a measured context number, not a
+gate row.
 
 **Week 2 — repo-context pilot (weak set).** Wire codebase-memory-mcp
-retrieval; re-run Week 1's best config with the same four gates.
+retrieval; re-run Week 1's best config with the same gates.
 Go/no-go — either, measured against the frozen baselines (weak-set
 recall 0.006 — of which stratum B contributes 0/777 = 0.000, the
 figure is entirely stratum A's; stratum-B yield is 0%):
 
-- weak-set recall ≥ 0.02 (≈ 3× baseline), or
+- weak-set recall ≥ 0.02 (≈ 3× baseline; reported in the gates header,
+  set-scoped over `eval/sets/weak.jsonl` — 0.006 at the frozen
+  baseline), or
 - blind-adjudicated noise at or under the live bar (gate 2's implied
   ceiling — 16.1% at the baseline mix) with the Week-1 volume floor
   held.

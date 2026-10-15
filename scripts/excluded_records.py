@@ -64,7 +64,11 @@ def _gated_comments(cache_file: Path, min_confidence: float) -> list[dict] | Non
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--results", default="data/results-final.jsonl")
+    ap.add_argument("--results", default="data/results-rescored.jsonl",
+                    help="results JSONL to audit (default: "
+                         "data/results-rescored.jsonl, the corrected "
+                         "scoring; results-final.jsonl is the pre-fix "
+                         "scoring kept for audit)")
     ap.add_argument("--window", type=int, default=0,
                     help="check only the last N records (0 = whole file)")
     args = ap.parse_args(argv)

@@ -7,7 +7,8 @@ results JSONL into `data/scores.db` under a *version* label (e.g.
 questions with SQL instead of ad-hoc scripts:
 
 - `ingest` — load a results file under a version (idempotent: re-running
-  replaces that version's rows)
+  replaces ALL that version's rows — scores, comments, ground truth and
+  the verdicts bound to them)
 - `report` — headline aggregate, per-repo, per-model, per-severity
   breakdowns for a version
 - `versions` — list what's stored
@@ -128,9 +129,14 @@ def ingest(results_path: str | Path, version: str,
            db_path: str | Path = DEFAULT_DB) -> int:
     """Load a results JSONL under `version`; returns the record count.
 
-    Idempotent: the version's rows are deleted and re-inserted inside
-    one transaction, so a re-ingest after a scoring fix replaces the
-    stale numbers instead of duplicating them.
+    Idempotent: the version's rows — scores, comments, ground truth
+    and the blind re-adjudication verdicts bound to them — are deleted
+    and re-inserted inside one transaction, so a re-ingest after a
+    scoring fix replaces the stale numbers instead of duplicating
+    them. Verdicts cascade because they are keyed to the run's
+    comment population: keeping them across a re-ingest would score
+    the new run with verdicts for comments it no longer posts (the
+    unscoped `adjudications` view would report a phantom 100% tp).
     """
     recs = [json.loads(line) for line in Path(results_path).read_text().splitlines()
             if line.strip()]
@@ -140,6 +146,7 @@ def ingest(results_path: str | Path, version: str,
             conn.execute("DELETE FROM prs WHERE version = ?", (version,))
             conn.execute("DELETE FROM engine_comments WHERE version = ?", (version,))
             conn.execute("DELETE FROM gt_issues WHERE version = ?", (version,))
+            conn.execute("DELETE FROM adjudications WHERE version = ?", (version,))
             for r in recs:
                 repo, number = r["repo"], r["number"]
                 m = r.get("metrics") or {}
@@ -274,12 +281,18 @@ def ingest_adjudications(verdicts_path: str | Path, version: str,
     was never posted is a typo or a fabrication and raises ValueError
     rather than silently adding a data point to the gate rate.
 
-    Known latent limit: comment titles are free text, so two comments
-    sharing a title on one PR collapse to one verdict row. Zero
-    duplicate titles exist in the current data (the record format
-    keys matches by title everywhere — adjudicate_sample.py,
-    benchmark.py — so title-keying is consistent); revisit if that
-    changes. verdict must be tp | hedge | noise.
+    Attribution integrity: a verdict must resolve to exactly one
+    UNMATCHED engine comment. Titles are free text, so a PR can post
+    two unmatched comments sharing a title, and the scoped gate rates
+    join verdicts to comments BY TITLE — one verdict would then count
+    once per matching row, manufacturing "full coverage" and inflating
+    the rate (reproduced: a single verdict on a duplicated title made
+    `gates` report adj == unmatched with noise 0.0 and precision 1.0).
+    Such a verdict cannot be attributed, so it is rejected here rather
+    than silently corrupting the rates. Zero duplicate titles exist in
+    the current data — this turns that invariant into a loud failure
+    instead of a silent one if it ever changes. verdict must be
+    tp | hedge | noise.
     """
     rows = [json.loads(line) for line in Path(verdicts_path).read_text().splitlines()
             if line.strip()]
@@ -296,6 +309,25 @@ def ingest_adjudications(verdicts_path: str | Path, version: str,
                 f"engine_comments for version {version!r}: "
                 + ", ".join(f"{r}#{n} {t!r}" for r, n, t in unknown[:5])
                 + (" …" if len(unknown) > 5 else ""))
+        # one verdict must map to one unmatched comment: the scoped
+        # gate rates join by title, so a duplicated unmatched title
+        # would multiply one verdict into several data points
+        unmatched_counts = {
+            (repo, number, title): n for repo, number, title, n in conn.execute(
+                "SELECT repo, number, title, COUNT(*) FROM engine_comments "
+                "WHERE version = ? AND matched = 0 "
+                "GROUP BY repo, number, title", (version,))}
+        ambiguous = sorted({(v["repo"], v["number"], v["title"]) for v in rows
+                            if unmatched_counts.get(
+                                (v["repo"], v["number"], v["title"]), 0) > 1})
+        if ambiguous:
+            raise ValueError(
+                f"{len(ambiguous)} verdict(s) reference a comment title "
+                f"shared by multiple unmatched comments for version "
+                f"{version!r} — one verdict cannot be attributed to one "
+                "comment: "
+                + ", ".join(f"{r}#{n} {t!r}" for r, n, t in ambiguous[:5])
+                + (" …" if len(ambiguous) > 5 else ""))
         with conn:  # transaction: delete + insert are atomic
             conn.execute("DELETE FROM adjudications WHERE version = ?", (version,))
             for v in rows:
@@ -405,7 +437,8 @@ def gates(db_path: str | Path, version: str,
     conn = connect(db_path)
     try:
         rows = conn.execute(
-            """SELECT repo, number, engine_comments, matched FROM prs
+            """SELECT repo, number, engine_comments, matched,
+                      gt_issues, matched_gt FROM prs
                WHERE version = ? AND status = 'ok'""", (version,)).fetchall()
     finally:
         conn.close()
@@ -424,6 +457,12 @@ def gates(db_path: str | Path, version: str,
     # version — a mid-protocol check must not read as a measured
     # 0.000 regression.
     strong_prec = strong_m / strong_e if strong_e else None
+    # Set-scoped recall — the Week-2 go/no-go's first bullet. Not a
+    # gate row: the gate exit code stays Week-1-only. It is a measured
+    # context number so the Week-2 criterion needs no hand arithmetic.
+    weak_gt = sum(r[4] or 0 for r in rows if (r[0], r[1]) in weak)
+    weak_matched_gt = sum(r[5] or 0 for r in rows if (r[0], r[1]) in weak)
+    weak_recall = weak_matched_gt / weak_gt if weak_gt else None
 
     # The gate rates are denominated in the weak set's *unmatched*
     # engine comments, adjudicated exhaustively (the standing
@@ -465,7 +504,7 @@ def gates(db_path: str | Path, version: str,
         "weak_posted": posted, "weak_matched": matched,
         "weak_unmatched": unmatched, "weaka_prs_posting": weaka_posted,
         "strong_precision": strong_prec, "strong_posted": strong_e,
-        "adjudicated": adj.get("total", 0),
+        "adjudicated": adj.get("total", 0), "weak_recall": weak_recall,
         "rows": [
             gate("noise <= live bar (implied by gate 2)", noise, noise_max,
                  gate1_ok),
@@ -557,11 +596,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "gates":
         g = gates(args.db, args.version, args.sets)
+        recall = (f"{g['weak_recall']:.3f}"
+                  if g["weak_recall"] is not None else "n/a")
         print(f"gates for '{args.version}' "
               f"(weak: {g['weak_posted']} posted / {g['weak_matched']} matched / "
               f"{g['weak_unmatched']} unmatched; strong: {g['strong_posted']} "
               f"posted; {g['adjudicated']} adjudicated; "
-              f"weak-A PRs posting: {g['weaka_prs_posting']})")
+              f"weak-A PRs posting: {g['weaka_prs_posting']}; "
+              f"weak-set recall: {recall})")
 
         def fmt(v):
             return (f"{v:.3f}" if isinstance(v, float)

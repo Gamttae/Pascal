@@ -6,8 +6,9 @@ in the manifest (ruff). Random selection across repos makes the rate
 representative. Prints comments with enough diff context to judge.
 
     unset PYTHONPATH && .venv/bin/python scripts/adjudicate_sample.py 25 99
-    # --results data/results-final.jsonl to sample the original
-    # (pre-re-scoring) run
+    # samples data/results-rescored.jsonl (the corrected scoring) by
+    # default; --results data/results-final.jsonl to sample the
+    # original (pre-re-scoring) run kept for audit
 """
 import argparse
 import json

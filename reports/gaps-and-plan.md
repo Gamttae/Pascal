@@ -52,7 +52,9 @@ Fix directions, in order of expected yield:
 4. **Gate recalibration** — the current conf 0–1 ladder does not
    separate TP from noise; recalibrate or replace it.
 
-Bar: weak-set blind-adjudicated noise < 10%, true precision ≥ 0.90.
+Bar (final state): blind-adjudicated noise < 10%, true precision
+≥ 0.90. Week 1's interim bar is ≥ 0.85 — the staged reading, stated
+so the two numbers don't read as a contradiction.
 
 ### P0-2 — Measurement integrity at scale
 
@@ -62,10 +64,16 @@ still false-matches (4 of 10 spot-checked matched pairs were
 unrelated). Scoring must not again produce a number that a mechanical
 check refutes.
 
-Fix: mechanical re-adjudication as the standing method (the seed-99
-protocol is now scripted via `scripts/adjudicate_sample.py`); verdicts
-stored as data in the score store; matcher false-match rate measured
-on a fixed sample each iteration.
+Fix (delivered): mechanical re-adjudication is the standing method
+(the seed-99 protocol, sampled via `scripts/adjudicate_sample.py`),
+and verdicts are stored as data — `eval/store.py` has an
+`adjudications` table (`ingest-adjudications` loads
+{repo, number, title, verdict, evidence} JSONL; `adjudications`
+reports the TP/hedge/noise rates the gates below are denominated in).
+The matcher's false-match rate is measurable via the same store: the
+`by_severity` slice's `matched` flag is the token/line matcher's, and
+its false-match rate stays on the audit record until re-measured on a
+fixed sample each iteration.
 
 ### P1-1 — Yield/recall: the engine is silent on 53% of PRs
 
@@ -79,7 +87,10 @@ optionally a second "breadth" pass for docs/test-gap findings; per-PR
 "reviewed, no findings" summary comments so silence is legible.
 
 Bar: on weak-set stratum B, > 50% of PRs receive at least one
-substantive comment; finding-class recall ≥ 0.15.
+substantive comment; finding-class recall ≥ 0.15 corpus-wide. (The
+original draft set the Week-2 gate as stratum-B recall ≥ 0.15 —
+unreachable: stratum-B recall is currently ≈ 0.006, a 25× jump. The
+go/no-go is restated below to be relative to that baseline.)
 
 ### P1-2 — Delivery layer (service plumbing, not research)
 
@@ -110,16 +121,60 @@ Sequenced so each week's result gates the next. Every iteration is
 scored on the fixed sets and recorded via `eval.store ingest
 --version <tag>`.
 
-**Week 1 — noise iteration (weak set).** Prompt v5: diff-anchored
-claims, no external-behavior assertions; add the verification pass if
-the cheap model holds precision. Bar: weak-set noise < 20%,
-true precision ≥ 0.85, and the strong set's human-matched precision
-≥ 0.579 (regression guard).
+**Standing protocol for every iteration (all weeks).** Score the run
+against the fixed sets; take the *unmatched* engine comments on the
+weak set (baseline: 95 — small enough to adjudicate exhaustively, so
+no sampling error) and judge each mechanically against the PR's code;
+store the verdicts with `eval.store ingest-adjudications` and read the
+rates with `eval.store adjudications`. (The seed-99 n=25 sample is
+superseded: at n=25 the Wilson half-width is ±19pp, so "noise < 10%"
+was not resolvable; the weak set's 95 unmatched comments close that
+gap at one script run.)
+
+**Week 1 — noise iteration (weak set).**
+
+```bash
+unset PYTHONPATH
+REVIEW_MODEL=z-ai/glm-5.3-flash \    # standard tier — NOT :floor
+                                      # (uncommitted engine/config.py
+                                      # defaults DEFAULT_MODEL to :floor,
+                                      # 0.375 precision vs 0.588)
+REVIEW_REASONING=medium REVIEW_MIN_CONFIDENCE=0.5 \
+REVIEW_BASE_URL=https://openrouter.ai/api/v1 \
+  .venv/bin/python -m eval.benchmark --manifest eval/sets/weak.jsonl \
+  --out data/iterations/<tag>-weak.jsonl --workers 8
+# same for eval/sets/strong.jsonl (the regression guard)
+```
+
+Prompt v5: diff-anchored claims, no external-behavior assertions; add
+the verification pass if the cheap model holds precision. Gates — all
+four must hold, because each of the first three is individually
+satisfiable by the engine going quiet:
+
+1. weak-set blind-adjudicated noise < 20% (interim; final bar < 10%),
+   over ALL ~95 baseline unmatched comments, not a sample;
+2. weak-set true precision ≥ 0.85 — `(matched + unmatched×tp_rate) /
+   posted`, with tp_rate from the stored verdicts;
+3. **volume floor (the anti-silence guard):** the engine must still
+   post on ≥ 25 of the 42 weak-A PRs that currently get comments, and
+   ≥ 60 of the baseline 102 weak-set comments total. The engine's
+   modal failure is silence — without this floor, "noise down" can be
+   bought by posting nothing;
+4. **regression guard:** strong-set human-matched precision ≥ its own
+   frozen baseline **0.809** (182/225 on the rescored set — not the
+   corpus-wide 0.579; a bar set at the corpus number would permit a
+   23-point regression on the very set designed to catch one).
 
 **Week 2 — repo-context pilot (weak set).** Wire codebase-memory-mcp
-retrieval; re-run Week 1's best config. Go/no-go: noise < 10% or
-finding-class recall ≥ 0.15. If neither moves, the product stays a
-price play on the safety net rather than a precision play.
+retrieval; re-run Week 1's best config with the same four gates.
+Go/no-go — either, measured against the frozen baselines (weak-set
+recall 0.006, stratum-B yield 0%):
+
+- weak-set recall ≥ 0.02 (≈ 3× baseline), or
+- blind-adjudicated noise < 10% with the Week-1 volume floor held.
+
+If neither moves, the product stays a price play on the safety net
+rather than a precision play.
 
 **Week 3 — delivery layer.** GitHub App, webhooks, inline comments,
 spend caps, per-review attestation. Plumbing; no model changes.
@@ -132,14 +187,28 @@ store-driven before/after report.
 
 - `eval/sets/weak.jsonl` — 100 PRs: 42 confident-wrong (stratum A;
   the pool caps there — posting-wrong is rare on well-reviewed PRs,
-  itself a finding) + 58 silent-where-humans-rich (stratum B).
-  Standard tier only; ≥ 2 (A) / ≥ 6 (B) human comments; repo-capped.
+  a hypothesis, not an established finding) + 58
+  silent-where-humans-rich (stratum B). Standard tier only; ≥ 2 (A) /
+  ≥ 6 (B) human comments; repo-capped.
 - `eval/sets/strong.jsonl` — 100 regression-guard PRs (≥ 50% of
   comments matched, ≥ 4 human comments, repo-capped at 15).
 - Disjoint, deterministic (seed 20261014); regenerate with
   `python -m eval.eval_sets data/results-rescored.jsonl --out eval/sets`.
+
+**Frozen baselines (rescored scoring, the numbers every gate is
+measured against):**
+
+| set | PRs | comments | matched | precision | recall | unmatched |
+|---|---|---|---|---|---|---|
+| weak | 100 | 102 | 7 | 0.069 | 0.006 | 95 |
+| strong | 100 | 225 | 182 | **0.809** | 0.120 | 43 |
+
 - `eval/store.py` — SQLite at `data/scores.db`; `ingest` (versioned,
   idempotent), `report` (aggregate, by repo, by model, by severity),
   `versions`. Both scoring versions are already loaded
   (`original`, `rescored`), so the scoring corrections are queryable,
   not just documented.
+- `eval/store.py ingest-adjudications` / `adjudications` — the blind
+  re-adjudication verdict table (tp/hedge/noise + evidence per
+  comment) and its rates; the standing iteration protocol stores
+  verdicts here so every gate is computable from the DB.

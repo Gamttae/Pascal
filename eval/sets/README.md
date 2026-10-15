@@ -19,23 +19,31 @@ confound a comparison.
 **Stratum A is pool-limited (42 of 60 targeted):** the
 confident-wrong signature (posted multiple comments, most unmatched)
 is rare on well-reviewed PRs — the engine usually posts nothing
-rather than posting wrong. That rarity is itself a finding: the
-noise problem concentrates where human review is thin, and
-stratum B carries the yield gap where review is rich.
+rather than posting wrong. A *hypothesis* worth testing on the full
+corpus (noise rate vs human-comment density), not an established
+finding: the strata were selected under asymmetric thresholds
+(gt ≥ 2 for A, ≥ 6 for B), so the apparent concentration is partly
+circular by construction — the selected A PRs' gt actually ranges
+2–28 (median 5), overlapping B's range.
 
 ## How to use
 
 1. Run the engine on every PR in `weak.jsonl` (and `strong.jsonl`
    as the regression guard) with the candidate configuration.
-2. Score with `eval.benchmark` semantics; track noise via a blind
-   mechanical re-adjudication of the unmatched comments (the
-   seed-99 method in the audit).
-3. Record the run in `data/scores.db` (`eval.store ingest`) so
-   versions are comparable over time.
+2. Score with `eval.benchmark` semantics.
+3. Adjudicate the *unmatched* engine comments on the weak set
+   mechanically against each PR's code (baseline: 95 comments —
+   exhaustive, not sampled), then store the verdicts:
+   `python -m eval.store ingest-adjudications verdicts.jsonl
+   --version <tag>` and read them with
+   `python -m eval.store adjudications --version <tag>`.
+4. Record the scored run in `data/scores.db` (`eval.store ingest`)
+   so versions are comparable over time.
 
 Acceptance bar for an iteration: weak-set blind-adjudicated noise
-rate down, true precision up, and strong-set human-matched
-precision not regressed.
+rate down, true precision up, weak-set posted volume held (the
+anti-silence floor), and strong-set human-matched precision not
+regressed below its frozen baseline of 0.809 (182/225).
 
 ## weak.jsonl — 100 PRs
 

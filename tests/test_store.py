@@ -106,3 +106,54 @@ def test_cli_report_and_versions(tmp_path, capsys):
     assert "o/r" in out and "blocker" in out
     assert store.main(["--db", str(db), "versions"]) == 0
     assert "v1" in capsys.readouterr().out
+
+
+def test_adjudication_ingest_and_summary(tmp_path):
+    db = tmp_path / "scores.db"
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text("".join(json.dumps(r) + "\n" for r in [
+        {"repo": "o/r", "number": 1, "title": "c0", "verdict": "tp",
+         "evidence": "diff line 42"},
+        {"repo": "o/r", "number": 1, "title": "c1", "verdict": "hedge",
+         "evidence": "unverifiable from diff"},
+        {"repo": "o/r", "number": 2, "title": "c0", "verdict": "noise",
+         "evidence": "refuted: base source uses compact separators"},
+    ]))
+    assert store.ingest_adjudications(v, "v1", db) == 3
+    s = store.adjudication_summary(db, "v1")
+    assert s["total"] == 3
+    assert (s["tp"], s["hedge"], s["noise"]) == (1, 1, 1)
+    assert abs(s["noise_rate"] - 1 / 3) < 1e-9
+    # idempotent: re-ingest replaces, not duplicates
+    store.ingest_adjudications(v, "v1", db)
+    assert store.adjudication_summary(db, "v1")["total"] == 3
+    # versions isolated
+    assert store.adjudication_summary(db, "other") == {}
+
+
+def test_adjudication_rejects_bad_verdict(tmp_path):
+    db = tmp_path / "scores.db"
+    v = tmp_path / "bad.jsonl"
+    v.write_text(json.dumps(
+        {"repo": "o/r", "number": 1, "title": "c0", "verdict": "maybe"}) + "\n")
+    try:
+        store.ingest_adjudications(v, "v1", db)
+    except ValueError as e:
+        assert "tp|hedge|noise" in str(e)
+    else:
+        raise AssertionError("bad verdict must be rejected")
+
+
+def test_cli_adjudications(tmp_path, capsys):
+    db = tmp_path / "scores.db"
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text("".join(json.dumps(r) + "\n" for r in [
+        {"repo": "o/r", "number": 1, "title": "c0", "verdict": "tp"},
+        {"repo": "o/r", "number": 1, "title": "c1", "verdict": "noise"},
+    ]))
+    assert store.main(["--db", str(db), "ingest-adjudications", str(v),
+                       "--version", "v1"]) == 0
+    capsys.readouterr()
+    assert store.main(["--db", str(db), "adjudications", "--version", "v1"]) == 0
+    out = capsys.readouterr().out
+    assert "2 verdicts" in out and "noise" in out and "50.0%" in out

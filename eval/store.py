@@ -23,9 +23,18 @@ make severity/category slicing possible):
         category, title, body, confidence, matched)
     gt_issues(version, repo, number, id, kind, severity, title,
         description, files, matched)
+    adjudications(version, repo, number, comment_title, verdict, evidence)
+
+`ingest` loads results JSONL; `ingest_adjudications` loads verdict
+JSONL ({repo, number, title, verdict, evidence}) so the blind
+re-adjudication protocol's output lives next to the scores it
+qualifies; `adjudication_summary` turns those verdicts into the
+noise/hedge/TP rates the gap plan's gates are denominated in.
 
     unset PYTHONPATH
     .venv/bin/python -m eval.store ingest data/results-rescored.jsonl --version rescored
+    .venv/bin/python -m eval.store ingest-adjudications verdicts.jsonl --version rescored
+    .venv/bin/python -m eval.store adjudications --version rescored
     .venv/bin/python -m eval.store report --version rescored
     .venv/bin/python -m eval.store versions
 """
@@ -89,9 +98,19 @@ CREATE TABLE IF NOT EXISTS gt_issues (
     files       TEXT,
     matched     INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS adjudications (
+    version       TEXT NOT NULL,
+    repo          TEXT NOT NULL,
+    number        INTEGER NOT NULL,
+    comment_title TEXT NOT NULL,
+    verdict       TEXT NOT NULL,   -- tp | hedge | noise
+    evidence      TEXT,
+    PRIMARY KEY (version, repo, number, comment_title)
+);
 CREATE INDEX IF NOT EXISTS idx_prs_version ON prs(version);
 CREATE INDEX IF NOT EXISTS idx_comments_version ON engine_comments(version, severity);
 CREATE INDEX IF NOT EXISTS idx_gt_version ON gt_issues(version, severity);
+CREATE INDEX IF NOT EXISTS idx_adjudications_version ON adjudications(version);
 """
 
 
@@ -223,7 +242,9 @@ def by_model(db_path: str | Path, version: str) -> list[tuple]:
 
 def by_severity(db_path: str | Path, version: str) -> list[tuple]:
     """Engine-comment severity mix with match rates — the slicing the
-    JSONL aggregate cannot do without a script."""
+    JSONL aggregate cannot do without a script. Caveat: `matched` here
+    is the token/line matcher's flag (false-match rate ~4/10 in the
+    audit's spot-check), not a verified same-finding rate."""
     conn = connect(db_path)
     try:
         return conn.execute(
@@ -233,6 +254,57 @@ def by_severity(db_path: str | Path, version: str) -> list[tuple]:
             (version,)).fetchall()
     finally:
         conn.close()
+
+
+def ingest_adjudications(verdicts_path: str | Path, version: str,
+                         db_path: str | Path = DEFAULT_DB) -> int:
+    """Load blind re-adjudication verdicts ({repo, number, title,
+    verdict, evidence}) under a version; returns the verdict count.
+
+    Idempotent per (version, comment): re-running replaces that
+    version's verdicts. verdict must be tp | hedge | noise.
+    """
+    rows = [json.loads(line) for line in Path(verdicts_path).read_text().splitlines()
+            if line.strip()]
+    conn = connect(db_path)
+    try:
+        with conn:
+            for v in rows:
+                verdict = v.get("verdict")
+                if verdict not in ("tp", "hedge", "noise"):
+                    raise ValueError(
+                        f"verdict must be tp|hedge|noise, got {verdict!r}")
+                conn.execute(
+                    "INSERT OR REPLACE INTO adjudications VALUES (?,?,?,?,?,?)",
+                    (version, v["repo"], v["number"], v["title"],
+                     verdict, v.get("evidence", "")))
+    finally:
+        conn.close()
+    return len(rows)
+
+
+def adjudication_summary(db_path: str | Path, version: str) -> dict:
+    """TP/hedge/noise rates over stored verdicts — the rates the gap
+    plan's gates are denominated in. Empty dict when no verdicts."""
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT verdict, COUNT(*) FROM adjudications "
+            "WHERE version = ? GROUP BY verdict", (version,)).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return {}
+    counts = dict(rows)
+    total = sum(counts.values())
+    return {
+        "total": total,
+        "tp": counts.get("tp", 0), "hedge": counts.get("hedge", 0),
+        "noise": counts.get("noise", 0),
+        "noise_rate": counts.get("noise", 0) / total,
+        "hedge_rate": counts.get("hedge", 0) / total,
+        "tp_rate": counts.get("tp", 0) / total,
+    }
 
 
 def versions(db_path: str | Path) -> list[tuple]:
@@ -266,6 +338,15 @@ def main(argv: list[str] | None = None) -> int:
     p_ing.add_argument("results")
     p_ing.add_argument("--version", required=True)
 
+    p_adj = sub.add_parser("ingest-adjudications",
+                           help="load blind re-adjudication verdicts JSONL")
+    p_adj.add_argument("verdicts")
+    p_adj.add_argument("--version", required=True)
+
+    p_sum = sub.add_parser("adjudications",
+                           help="TP/hedge/noise rates for a version")
+    p_sum.add_argument("--version", required=True)
+
     p_rep = sub.add_parser("report", help="aggregate report for a version")
     p_rep.add_argument("--version", required=True)
 
@@ -276,6 +357,21 @@ def main(argv: list[str] | None = None) -> int:
         n = ingest(args.results, args.version, args.db)
         print(f"ingested {n} records from {args.results} "
               f"as version '{args.version}' into {args.db}")
+        return 0
+    if args.cmd == "ingest-adjudications":
+        n = ingest_adjudications(args.verdicts, args.version, args.db)
+        print(f"ingested {n} verdicts from {args.verdicts} "
+              f"as version '{args.version}' into {args.db}")
+        return 0
+    if args.cmd == "adjudications":
+        summary = adjudication_summary(args.db, args.version)
+        if not summary:
+            print(f"no adjudication verdicts for version '{args.version}'")
+            return 1
+        print(f"adjudications for '{args.version}': {summary['total']} verdicts")
+        print(f"  tp    {summary['tp']:4d}  ({summary['tp_rate']:.1%})")
+        print(f"  hedge {summary['hedge']:4d}  ({summary['hedge_rate']:.1%})")
+        print(f"  noise {summary['noise']:4d}  ({summary['noise_rate']:.1%})")
         return 0
     if args.cmd == "versions":
         for v, source, at, n in versions(args.db):

@@ -261,21 +261,47 @@ def ingest_adjudications(verdicts_path: str | Path, version: str,
     """Load blind re-adjudication verdicts ({repo, number, title,
     verdict, evidence}) under a version; returns the verdict count.
 
-    Idempotent per (version, comment): re-running replaces that
-    version's verdicts. verdict must be tp | hedge | noise.
+    Idempotent: the version's rows are deleted and re-inserted inside
+    one transaction (mirroring `ingest`), so a corrected or retracted
+    verdict never persists from an earlier file — the noise rate every
+    gate is denominated in cannot be contaminated by stale rows.
+
+    Referential integrity: every (repo, number, title) must exist in
+    `engine_comments` for that version — a verdict for a comment that
+    was never posted is a typo or a fabrication and raises ValueError
+    rather than silently adding a data point to the gate rate.
+
+    Known latent limit: comment titles are free text, so two comments
+    sharing a title on one PR collapse to one verdict row. Zero
+    duplicate titles exist in the current data (the record format
+    keys matches by title everywhere — adjudicate_sample.py,
+    benchmark.py — so title-keying is consistent); revisit if that
+    changes. verdict must be tp | hedge | noise.
     """
     rows = [json.loads(line) for line in Path(verdicts_path).read_text().splitlines()
             if line.strip()]
     conn = connect(db_path)
     try:
-        with conn:
+        known = {(repo, number, title) for repo, number, title in conn.execute(
+            "SELECT repo, number, title FROM engine_comments WHERE version = ?",
+            (version,))}
+        unknown = [(v["repo"], v["number"], v["title"]) for v in rows
+                   if (v["repo"], v["number"], v["title"]) not in known]
+        if unknown:
+            raise ValueError(
+                f"{len(unknown)} verdict(s) reference comments not in "
+                f"engine_comments for version {version!r}: "
+                + ", ".join(f"{r}#{n} {t!r}" for r, n, t in unknown[:5])
+                + (" …" if len(unknown) > 5 else ""))
+        with conn:  # transaction: delete + insert are atomic
+            conn.execute("DELETE FROM adjudications WHERE version = ?", (version,))
             for v in rows:
                 verdict = v.get("verdict")
                 if verdict not in ("tp", "hedge", "noise"):
                     raise ValueError(
                         f"verdict must be tp|hedge|noise, got {verdict!r}")
                 conn.execute(
-                    "INSERT OR REPLACE INTO adjudications VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO adjudications VALUES (?,?,?,?,?,?)",
                     (version, v["repo"], v["number"], v["title"],
                      verdict, v.get("evidence", "")))
     finally:

@@ -110,6 +110,9 @@ def test_cli_report_and_versions(tmp_path, capsys):
 
 def test_adjudication_ingest_and_summary(tmp_path):
     db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path, [
+        _rec("o/r", 1, comments=2, matched=1, gt=5, matched_gt=1),
+        _rec("o/r", 2, comments=1, matched=0, gt=5, matched_gt=0)]), "v1", db)
     v = tmp_path / "verdicts.jsonl"
     v.write_text("".join(json.dumps(r) + "\n" for r in [
         {"repo": "o/r", "number": 1, "title": "c0", "verdict": "tp",
@@ -131,8 +134,57 @@ def test_adjudication_ingest_and_summary(tmp_path):
     assert store.adjudication_summary(db, "other") == {}
 
 
+def test_adjudication_reingest_of_smaller_file_removes_rows(tmp_path):
+    """Re-ingesting a strictly smaller verdict file must DELETE the
+    version's rows, not just upsert: a retracted verdict persisting
+    from an earlier file contaminates the noise rate every Week-1 gate
+    is denominated in."""
+    db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path, [
+        _rec("o/r", 1, comments=2, matched=1, gt=5, matched_gt=1)]), "v1", db)
+    two = tmp_path / "two.jsonl"
+    two.write_text("".join(json.dumps(r) + "\n" for r in [
+        {"repo": "o/r", "number": 1, "title": "c0", "verdict": "tp"},
+        {"repo": "o/r", "number": 1, "title": "c1", "verdict": "noise"},
+    ]))
+    one = tmp_path / "one.jsonl"
+    one.write_text(json.dumps(
+        {"repo": "o/r", "number": 1, "title": "c0", "verdict": "tp"}) + "\n")
+    store.ingest_adjudications(two, "v1", db)
+    store.ingest_adjudications(one, "v1", db)
+    s = store.adjudication_summary(db, "v1")
+    assert s["total"] == 1 and s["tp"] == 1 and s["noise"] == 0
+
+
+def test_adjudication_rejects_phantom_verdict(tmp_path):
+    """A verdict for a comment that was never posted is a typo or a
+    fabrication; it must raise, not silently add a data point to the
+    noise rate every gate is denominated in."""
+    db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path, [
+        _rec("o/r", 1, comments=2, matched=1, gt=4, matched_gt=1)]), "v1", db)
+    v = tmp_path / "phantom.jsonl"
+    v.write_text(json.dumps(
+        {"repo": "totally/fake", "number": 99999, "title": "does not exist",
+         "verdict": "noise"}) + "\n")
+    try:
+        store.ingest_adjudications(v, "v1", db)
+    except ValueError as e:
+        assert "not in engine_comments" in str(e)
+    else:
+        raise AssertionError("phantom verdict must be rejected")
+    # a real comment's verdict still ingests cleanly
+    good = tmp_path / "good.jsonl"
+    good.write_text(json.dumps(
+        {"repo": "o/r", "number": 1, "title": "c0", "verdict": "tp"}) + "\n")
+    assert store.ingest_adjudications(good, "v1", db) == 1
+    assert store.adjudication_summary(db, "v1")["tp"] == 1
+
+
 def test_adjudication_rejects_bad_verdict(tmp_path):
     db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path, [
+        _rec("o/r", 1, comments=2, matched=1, gt=5, matched_gt=1)]), "v1", db)
     v = tmp_path / "bad.jsonl"
     v.write_text(json.dumps(
         {"repo": "o/r", "number": 1, "title": "c0", "verdict": "maybe"}) + "\n")
@@ -146,6 +198,8 @@ def test_adjudication_rejects_bad_verdict(tmp_path):
 
 def test_cli_adjudications(tmp_path, capsys):
     db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path, [
+        _rec("o/r", 1, comments=2, matched=1, gt=5, matched_gt=1)]), "v1", db)
     v = tmp_path / "verdicts.jsonl"
     v.write_text("".join(json.dumps(r) + "\n" for r in [
         {"repo": "o/r", "number": 1, "title": "c0", "verdict": "tp"},

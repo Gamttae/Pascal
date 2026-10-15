@@ -133,6 +133,10 @@ def run(manifest_path: str, out_path: str, workers: int, limit: int | None) -> i
     settings = Settings.from_env()
     lock = threading.Lock()
     processed = 0
+    # Create the output directory: iteration runs write to fresh paths
+    # (data/iterations/<tag>.jsonl) and the plan's Week-1 command must
+    # not crash on a missing parent.
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     with Path(out_path).open("a") as fh, \
             ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(process_one, e, settings): e for e in todo}
@@ -158,8 +162,8 @@ def run(manifest_path: str, out_path: str, workers: int, limit: int | None) -> i
 
 
 def aggregate(results_path: str) -> int:
-    recs = [json.loads(l) for l in Path(results_path).read_text().splitlines()
-            if l.strip()]
+    recs = [json.loads(line) for line in Path(results_path).read_text().splitlines()
+            if line.strip()]
     ok = [r for r in recs if r.get("status") == "ok"]
     errs = [r for r in recs if r.get("status") == "error"]
     nogt = [r for r in recs if r.get("status") == "no-ground-truth"]

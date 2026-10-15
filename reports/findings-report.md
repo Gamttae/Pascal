@@ -219,7 +219,7 @@ TP-only (36%):  (467 matched + 339 × 0.36) / 806 ≈ 0.73
 TP + hedge (64%): (467 matched + 339 × 0.64) / 806 ≈ 0.85
 ```
 
-With n=25 and Wilson intervals of roughly ±15pp on the rates, the
+With n=25 and Wilson intervals of roughly ±17.6pp on the rates, the
 honest statement is a **range ≈0.73–0.85, not a point estimate**. The
 first adjudication's verdicts were judge-session output, never stored
 as data, and the sampler no longer reprints that sample (the dataset
@@ -483,7 +483,7 @@ the report's own formula `(matched + unmatched × rate) / total`:
 - TP-only (36%): (467 + 339×0.36) / 806 ≈ **0.73**
 - TP + hedge (64%): (467 + 339×0.64) / 806 ≈ **0.85**
 
-With n=25 and Wilson intervals of roughly ±15pp on the rates, the
+With n=25 and Wilson intervals of roughly ±17.6pp on the rates, the
 honest statement is a **range ≈0.7–0.85**, not a point estimate — and
 the dominant failure mode is confident-wrong claims about
 library/framework behavior, exactly what a diff-only reviewer without

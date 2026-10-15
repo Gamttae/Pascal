@@ -87,10 +87,11 @@ optionally a second "breadth" pass for docs/test-gap findings; per-PR
 "reviewed, no findings" summary comments so silence is legible.
 
 Bar: on weak-set stratum B, > 50% of PRs receive at least one
-substantive comment; finding-class recall ≥ 0.15 corpus-wide. (The
-original draft set the Week-2 gate as stratum-B recall ≥ 0.15 —
-unreachable: stratum-B recall is currently ≈ 0.006, a 25× jump. The
-go/no-go is restated below to be relative to that baseline.)
+substantive comment; corpus-wide finding-class recall ≥ 0.15 as the
+final-state bar. The Week-2 interim gate is restated relative to the
+frozen baseline below (weak-set recall ≥ 0.02): stratum-B recall is
+currently ≈ 0.006, so a 0.15 gate set on that quantity is a 25× jump
+the go/no-go would never fire on.
 
 ### P1-2 — Delivery layer (service plumbing, not research)
 
@@ -127,7 +128,7 @@ weak set (baseline: 95 — small enough to adjudicate exhaustively, so
 no sampling error) and judge each mechanically against the PR's code;
 store the verdicts with `eval.store ingest-adjudications` and read the
 rates with `eval.store adjudications`. (The seed-99 n=25 sample is
-superseded: at n=25 the Wilson half-width is ±19pp, so "noise < 10%"
+superseded: at n=25 the Wilson half-width is ±17.6pp, so "noise < 10%"
 was not resolvable; the weak set's 95 unmatched comments close that
 gap at one script run.)
 
@@ -154,7 +155,13 @@ satisfiable by the engine going quiet:
 1. weak-set blind-adjudicated noise < 20% (interim; final bar < 10%),
    over ALL ~95 baseline unmatched comments, not a sample;
 2. weak-set true precision ≥ 0.85 — `(matched + unmatched×tp_rate) /
-   posted`, with tp_rate from the stored verdicts;
+   posted`, with tp_rate from the stored verdicts. Caveat: the
+   `matched` term credits the token/line matcher, whose spot-checked
+   false-match rate is ~4/10 — the formula is ~3pp optimistic in the
+   pass direction (at tp_rate 0.839 as written vs 0.868 with matched
+   discounted), a systematic optimism in a document whose posture is
+   refusing exactly that. Stated, not corrected: the matched-term
+   discount awaits the per-iteration false-match re-measurement;
 3. **volume floor (the anti-silence guard):** the engine must still
    post on ≥ 25 of the 42 weak-A PRs that currently get comments, and
    ≥ 60 of the baseline 102 weak-set comments total. The engine's

@@ -29,7 +29,9 @@ make severity/category slicing possible):
 JSONL ({repo, number, title, verdict, evidence}) so the blind
 re-adjudication protocol's output lives next to the scores it
 qualifies; `adjudication_summary` turns those verdicts into the
-noise/hedge/TP rates the gap plan's gates are denominated in.
+noise/hedge/TP rates the gap plan's gates are denominated in (the
+gates scope them to the weak set's unmatched comments via
+`weak_keys`).
 
     unset PYTHONPATH
     .venv/bin/python -m eval.store ingest data/results-rescored.jsonl --version rescored
@@ -310,14 +312,39 @@ def ingest_adjudications(verdicts_path: str | Path, version: str,
     return len(rows)
 
 
-def adjudication_summary(db_path: str | Path, version: str) -> dict:
+def adjudication_summary(db_path: str | Path, version: str,
+                         weak_keys: set | None = None) -> dict:
     """TP/hedge/noise rates over stored verdicts — the rates the gap
-    plan's gates are denominated in. Empty dict when no verdicts."""
+    plan's gates are denominated in. Empty dict when no verdicts.
+
+    With `weak_keys` (a set of (repo, number)), the rates are scoped
+    to the weak set's *unmatched* engine comments — the population the
+    standing protocol adjudicates. Verdicts on matched or strong-set
+    comments exist in the store (the referential check accepts them,
+    since those comments exist), but they are not that population;
+    including them silently corrupts the gate rates.
+    """
     conn = connect(db_path)
     try:
-        rows = conn.execute(
-            "SELECT verdict, COUNT(*) FROM adjudications "
-            "WHERE version = ? GROUP BY verdict", (version,)).fetchall()
+        if weak_keys is None:
+            rows = conn.execute(
+                "SELECT verdict, COUNT(*) FROM adjudications "
+                "WHERE version = ? GROUP BY verdict", (version,)).fetchall()
+        else:
+            joined = conn.execute(
+                """SELECT a.repo, a.number, a.verdict
+                   FROM adjudications a
+                   JOIN engine_comments e
+                     ON e.version = a.version AND e.repo = a.repo
+                    AND e.number = a.number
+                    AND e.title = a.comment_title
+                   WHERE a.version = ? AND e.matched = 0""",
+                (version,)).fetchall()
+            counts: dict[str, int] = {}
+            for repo, number, verdict in joined:
+                if (repo, number) in weak_keys:
+                    counts[verdict] = counts.get(verdict, 0) + 1
+            rows = list(counts.items())
     finally:
         conn.close()
     if not rows:
@@ -361,11 +388,13 @@ def gates(db_path: str | Path, version: str,
     """Compute the Week-1 gates for a scored+adjudicated version.
 
     Returns per-gate measured/threshold/pass rows. pass=None means
-    unevaluable and is itself a signal: gates 1-2 need the stored
-    verdicts; gate 5 needs the strong-set run ingested under the same
-    version (reporting precision 0.000 there would claim a regression
-    that was never measured). The CLI exits non-zero while any gate is
-    None — an incomplete protocol is not a passing one.
+    unevaluable and is itself a signal: gates 1-2 need stored verdicts
+    covering *every* unmatched weak comment (the protocol's exhaustive
+    adjudication — a partial sample cannot manufacture a pass by
+    extrapolation), and gate 5 needs the strong-set run ingested under
+    the same version (reporting precision 0.000 there would claim a
+    regression that was never measured). The CLI exits non-zero while
+    any gate is None — an incomplete protocol is not a passing one.
     """
     weak_entries = _set_entries(sets_dir, "weak")
     weak = {(e["repo"], e["number"]) for e in weak_entries}
@@ -396,28 +425,37 @@ def gates(db_path: str | Path, version: str,
     # 0.000 regression.
     strong_prec = strong_m / strong_e if strong_e else None
 
-    adj = adjudication_summary(db_path, version)
-    tp_rate = adj.get("tp_rate")
-    noise = adj.get("noise_rate")
-    true_prec = ((matched + unmatched * tp_rate) / posted
-                 if tp_rate is not None and posted else None)
-
-    # Gate 1's bar is gate 2's requirement restated as a noise rate:
-    # gate 2 needs tp_rate >= (0.85*posted - matched)/unmatched, and
-    # tp + hedge + noise = 1 with hedge >= 0 forces
-    # noise <= 1 - that. Derived per-run because a hardcoded bar (the
-    # baseline's 0.1611) contradicts gate 2 at any other matched/posted
-    # mix — posted=60, matched=7 admits noise up to 16.98% while gate 2
-    # still passes, so a hardcoded bar fails runs gate 2 accepts. The
-    # 1e-9 absorbs the ulp difference between the rate-form gate-2
-    # check and this bar's arithmetic; the implication holds exactly
-    # under exhaustive adjudication (the standing protocol), where
-    # tp_rate * unmatched == the stored tp count.
-    if noise is None or not unmatched:
-        noise_max = None
+    # The gate rates are denominated in the weak set's *unmatched*
+    # engine comments, adjudicated exhaustively (the standing
+    # protocol). Scoped so a stray verdict on a matched or strong-set
+    # comment cannot move them, and gated on full coverage so a
+    # partial sample cannot manufacture a pass by extrapolation.
+    adj = adjudication_summary(db_path, version, weak_keys=weak)
+    adj_total = adj.get("total", 0)
+    tp_n, noise_n = adj.get("tp", 0), adj.get("noise", 0)
+    full_coverage = bool(adj) and unmatched > 0 and adj_total == unmatched
+    if full_coverage:
+        tp_rate = tp_n / adj_total
+        noise = noise_n / adj_total
+        true_prec = (matched + unmatched * tp_rate) / posted
+        # Gate 1's bar is gate 2's requirement restated as a noise
+        # rate: noise <= 1 - max(0, 0.85*posted - matched)/unmatched.
+        # Derived per-run because a hardcoded bar (the baseline's
+        # 0.1611) contradicts gate 2 at any other matched/posted mix —
+        # posted=60, matched=7 admits noise up to 16.98% while gate 2
+        # still passes, so a hardcoded bar fails runs gate 2 accepts.
+        r = max(0, 85 * posted - 100 * matched)
+        noise_max = (100 * unmatched - r) / (100 * unmatched)
+        # Exact integer comparisons: the float forms land one ulp low
+        # at exact boundaries — posted=300, matched=11, tp=244 of 289
+        # is exactly at the 0.85 bar but computes
+        # 0.8499999999999999 and would false-FAIL. In this form
+        # gate-2-pass implies gate-1-pass by construction.
+        gate1_ok = 100 * noise_n <= 100 * unmatched - r
+        gate2_ok = 100 * (matched + tp_n) >= 85 * posted
     else:
-        noise_max = min(1.0, 1.0 - max(
-            0.0, (GATE_TP_MIN * posted - matched) / unmatched))
+        tp_rate = noise = true_prec = noise_max = None
+        gate1_ok = gate2_ok = None
 
     def gate(name, measured, threshold, ok):
         return {"gate": name, "measured": measured,
@@ -430,10 +468,9 @@ def gates(db_path: str | Path, version: str,
         "adjudicated": adj.get("total", 0),
         "rows": [
             gate("noise <= live bar (implied by gate 2)", noise, noise_max,
-                 (noise <= noise_max + 1e-9)
-                 if noise is not None and noise_max is not None else None),
+                 gate1_ok),
             gate("true precision >= 0.85", true_prec, GATE_TP_MIN,
-                 (true_prec >= GATE_TP_MIN) if true_prec is not None else None),
+                 gate2_ok),
             gate("weak-A PRs posting >= 25", weaka_posted,
                  GATE_WEAKA_PRS_MIN, weaka_posted >= GATE_WEAKA_PRS_MIN),
             gate("weak-set comments >= 60", posted,

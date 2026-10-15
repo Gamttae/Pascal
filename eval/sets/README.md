@@ -28,19 +28,28 @@ circular by construction — the selected A PRs' gt actually ranges
 
 ## How to use
 
-1. Run the engine on every PR in `weak.jsonl` (and `strong.jsonl`
-   as the regression guard) with the candidate configuration.
-2. Score with `eval.benchmark` semantics, then **ingest the run
-   first**: `python -m eval.store ingest <run>.jsonl --version <tag>`
-   — adjudication verdicts are validated against the run's
-   engine comments, so the run must be in the store before the
-   verdicts, and the verdict `--version` must equal the run's tag.
+1. Run the engine on every PR in `weak.jsonl` and `strong.jsonl`
+   in **one** run over a combined manifest
+   (`cat eval/sets/weak.jsonl eval/sets/strong.jsonl`) with the
+   candidate configuration.
+2. Score with `eval.benchmark` semantics, then **ingest once**:
+   `python -m eval.store ingest <run>.jsonl --version <tag>` —
+   `ingest` replaces all rows for a version (delete-then-insert,
+   for idempotent re-ingest), so a second ingest under the same
+   tag would wipe the first set; never split the run across
+   ingests. Adjudication verdicts are validated against the
+   run's engine comments, so the run must be in the store before
+   the verdicts, and the verdict `--version` must equal the
+   run's tag.
 3. Adjudicate the *unmatched* engine comments on the weak set
    mechanically against each PR's code (baseline: 95 comments —
    exhaustive, not sampled), then store the verdicts:
    `python -m eval.store ingest-adjudications verdicts.jsonl
    --version <tag>` and read them with
    `python -m eval.store adjudications --version <tag>`.
+   The gates read only these verdicts (a stray verdict on a
+   matched or strong-set comment cannot move them) and report
+   n/a until every unmatched weak comment has one.
 4. Evaluate all Week-1 gates in one command — no hand arithmetic:
    `python -m eval.store gates --version <tag>` (exit 0 = all pass).
 

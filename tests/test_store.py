@@ -248,11 +248,12 @@ def test_gates_pass_scenario(tmp_path):
                               strong_e=10, strong_m=9)
     # weak: 1200 posted (40 A x 30), 80 matched -> volume floor passes
     # strong: 900/1000 = 0.9 -> regression guard passes
-    # verdicts: all 1120 unmatched... use a small verdict set on tp only
+    # verdicts: 1120 tp on the 1120 unmatched comments (c2..c29 —
+    # c0,c1 are matched, and the scoped rates must not see them)
     v = tmp_path / "verdicts.jsonl"
     v.write_text("".join(json.dumps(
         {"repo": "w/lib", "number": i, "title": f"c{j}", "verdict": "tp"})
-        + "\n" for i in range(40) for j in range(28)))
+        + "\n" for i in range(40) for j in range(2, 30)))
     store.ingest_adjudications(v, "v1", db)
     g = store.gates(db, "v1", sets)
     assert g["weak_posted"] == 1200 and g["weak_matched"] == 80
@@ -335,6 +336,117 @@ def test_gates_strong_not_ingested_is_na(tmp_path):
     assert g["strong_posted"] == 0
     assert rows["strong-set precision >= 0.809"]["measured"] is None
     assert rows["strong-set precision >= 0.809"]["pass"] is None
+
+
+def test_gates_exact_boundary_no_false_fail(tmp_path):
+    """Gate 2's float form lands one ulp low at exact boundaries —
+    posted=300, matched=11, tp=244 of 289 is exactly 0.85 but computes
+    0.8499999999999999 — so the pass checks use exact integer
+    arithmetic. Gate 1 sits exactly on its bar in the same mix."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "weak.jsonl").write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "stratum": "A"}) + "\n"
+        for i in range(30)))
+    (sets / "strong.jsonl").write_text("")
+    # 30 PRs x 10 comments = 300 posted; 11 matched (one each on the
+    # first 11 PRs) -> 289 unmatched
+    recs = [_rec("w/lib", i, comments=10,
+                 matched=1 if i < 11 else 0, gt=10,
+                 matched_gt=1 if i < 11 else 0) for i in range(30)]
+    store.ingest(_write(tmp_path, recs), "v1", db)
+    # 244 tp + 45 noise over the 289 unmatched comments: exactly at
+    # both bars — (11+244)/300 = 0.85 and noise = the implied ceiling
+    unmatched_titles = [(i, f"c{j}") for i in range(30)
+                        for j in range(1 if i < 11 else 0, 10)]
+    assert len(unmatched_titles) == 289
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": n, "title": t,
+         "verdict": "tp" if k < 244 else "noise"}) + "\n"
+        for k, (n, t) in enumerate(unmatched_titles)))
+    store.ingest_adjudications(v, "v1", db)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    tp_row = rows["true precision >= 0.85"]
+    assert tp_row["pass"] is True
+    assert tp_row["measured"] < 0.85  # the float trap this guards
+    noise_row = rows["noise <= live bar (implied by gate 2)"]
+    assert noise_row["pass"] is True
+    assert abs(noise_row["measured"] - 45 / 289) < 1e-9
+    assert abs(noise_row["threshold"] - 45 / 289) < 1e-9
+
+
+def test_gates_verdicts_scoped_to_weak_unmatched(tmp_path):
+    """A verdict on a matched comment or a strong-set comment passes
+    the referential check (those comments exist) but is not the
+    protocol's population — it must not move the gate rates."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "weak.jsonl").write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "stratum": "A"}) + "\n"
+        for i in range(20)))
+    (sets / "strong.jsonl").write_text("".join(json.dumps(
+        {"repo": "s/lib", "number": i}) + "\n" for i in range(100)))
+    recs = ([_rec("w/lib", i, comments=3,
+                  matched=1 if i < 15 else 0, gt=5,
+                  matched_gt=1 if i < 15 else 0) for i in range(20)]
+            + [_rec("s/lib", i, comments=10, matched=9, gt=6, matched_gt=9)
+               for i in range(100)])
+    store.ingest(_write(tmp_path, recs), "v1", db)
+    unmatched_titles = [(i, f"c{j}") for i in range(20)
+                        for j in range(1 if i < 15 else 0, 3)]
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": n, "title": t,
+         "verdict": "tp" if k < 37 else "noise"}) + "\n"
+        for k, (n, t) in enumerate(unmatched_titles)))
+    # strays: one verdict on a MATCHED weak comment, one on a
+    # strong-set comment — both accepted by the referential check
+    v.write_text(v.read_text() + json.dumps(
+        {"repo": "w/lib", "number": 0, "title": "c0",
+         "verdict": "noise"}) + "\n" + json.dumps(
+        {"repo": "s/lib", "number": 0, "title": "c0",
+         "verdict": "noise"}) + "\n")
+    store.ingest_adjudications(v, "v1", db)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert g["adjudicated"] == 45  # strays excluded from the gate rates
+    assert abs(rows["noise <= live bar (implied by gate 2)"]["measured"]
+               - 8 / 45) < 1e-9
+    assert rows["true precision >= 0.85"]["pass"] is True
+    assert store.adjudication_summary(db, "v1")["total"] == 47  # raw view
+
+
+def test_gates_partial_adjudication_is_na(tmp_path):
+    """Gates 1-2 extrapolate tp_rate over ALL unmatched comments —
+    adjudicating only part of them would manufacture a pass from a
+    sample, so they report n/a until coverage is complete."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "weak.jsonl").write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "stratum": "A"}) + "\n"
+        for i in range(20)))
+    (sets / "strong.jsonl").write_text("")
+    recs = [_rec("w/lib", i, comments=3,
+                 matched=1 if i < 15 else 0, gt=5,
+                 matched_gt=1 if i < 15 else 0) for i in range(20)]
+    store.ingest(_write(tmp_path, recs), "v1", db)
+    unmatched_titles = [(i, f"c{j}") for i in range(20)
+                        for j in range(1 if i < 15 else 0, 3)]
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": n, "title": t, "verdict": "tp"}) + "\n"
+        for n, t in unmatched_titles[:20]))  # 20 of 45 — all tp
+    store.ingest_adjudications(v, "v1", db)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert g["adjudicated"] == 20
+    assert rows["noise <= live bar (implied by gate 2)"]["pass"] is None
+    assert rows["true precision >= 0.85"]["pass"] is None
 
 
 def test_gates_strong_regression_detected(tmp_path):

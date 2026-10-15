@@ -123,20 +123,27 @@ Sequenced so each week's result gates the next. Every iteration is
 scored on the fixed sets and recorded via `eval.store ingest
 --version <tag>`.
 
-**Standing protocol for every iteration (all weeks).** Score the run
-against the fixed sets and **ingest the runs first** —
-`eval.store ingest <run>.jsonl --version <tag>` for both sets under one
-tag; the verdict validator checks every verdict against the run's
-`engine_comments`, so the runs must be in the store before the
+**Standing protocol for every iteration (all weeks).** Score both sets
+in **one** benchmark run over a combined manifest
+(`cat eval/sets/weak.jsonl eval/sets/strong.jsonl`), and **ingest
+once**: `eval.store ingest <run>.jsonl --version <tag>`. `ingest`
+replaces *all* rows for a version (delete-then-insert, so a re-ingest
+is idempotent) — which means a second ingest under the same tag would
+wipe the first set's rows, so never split the run across ingests. The
+verdict validator checks every verdict against the run's
+`engine_comments`, so the run must be in the store before the
 verdicts. Then take the *unmatched* engine comments on the weak set
 (baseline: 95 — small enough to adjudicate exhaustively, so
 no sampling error) and judge each mechanically against the PR's code;
-store the verdicts with `eval.store ingest-adjudications` (same
-`--version`) and read the rates with `eval.store adjudications`.
-Evaluate every gate with `eval.store gates --version <tag>`. (The
-seed-99 n=25 sample is superseded: at n=25 the Wilson half-width is
-±17.6pp, so "noise < 10%" was not resolvable; the weak set's 95
-unmatched comments close that gap at one script run.)
+the gates read only these verdicts — a stray verdict on a matched or
+strong-set comment cannot move them — and report n/a until *every*
+unmatched weak comment has one. Store the verdicts with
+`eval.store ingest-adjudications` (same `--version`) and read the
+rates with `eval.store adjudications`. Evaluate every gate with
+`eval.store gates --version <tag>`. (The seed-99 n=25 sample is
+superseded: at n=25 the Wilson half-width is ±17.6pp, so "noise < 10%"
+was not resolvable; the weak set's 95 unmatched comments close that
+gap at one script run.)
 
 **Week 1 — noise iteration (weak set).**
 
@@ -149,21 +156,22 @@ export REVIEW_MODEL=z-ai/glm-5.3-flash
 export REVIEW_REASONING=medium REVIEW_MIN_CONFIDENCE=0.5
 export REVIEW_BASE_URL=https://openrouter.ai/api/v1
 
-# 1. score both fixed sets under one version tag
-.venv/bin/python -m eval.benchmark --manifest eval/sets/weak.jsonl \
-  --out data/iterations/<tag>-weak.jsonl --workers 8
-.venv/bin/python -m eval.benchmark --manifest eval/sets/strong.jsonl \
-  --out data/iterations/<tag>-strong.jsonl --workers 8
+# 1. score BOTH sets in one run — one manifest, one results file
+mkdir -p data/iterations
+cat eval/sets/weak.jsonl eval/sets/strong.jsonl \
+  > data/iterations/<tag>-both.jsonl
+.venv/bin/python -m eval.benchmark --manifest data/iterations/<tag>-both.jsonl \
+  --out data/iterations/<tag>-results.jsonl --workers 8
 
-# 2. ingest the runs BEFORE the verdicts — the verdict validator
-#    checks every verdict against the run's engine_comments
-.venv/bin/python -m eval.store ingest data/iterations/<tag>-weak.jsonl \
-  --version <tag>
-.venv/bin/python -m eval.store ingest data/iterations/<tag>-strong.jsonl \
+# 2. ingest ONCE per version — `ingest` replaces ALL rows for a
+#    version (delete-then-insert, for idempotent re-ingest), so a
+#    second ingest under the same tag would wipe the first set
+.venv/bin/python -m eval.store ingest data/iterations/<tag>-results.jsonl \
   --version <tag>
 
-# 3. adjudicate the weak set's ~95 unmatched comments exhaustively,
-#    store the verdicts, then evaluate every gate in one command
+# 3. adjudicate the weak set's ~95 unmatched comments exhaustively —
+#    the gates go n/a until every one has a verdict — then store the
+#    verdicts and evaluate every gate in one command
 .venv/bin/python -m eval.store ingest-adjudications verdicts.jsonl \
   --version <tag>
 .venv/bin/python -m eval.store gates --version <tag> --sets eval/sets
@@ -184,7 +192,9 @@ going quiet:
    (tp=44 of 53 unmatched), and the hardcoded bar fails that run gate
    2 accepts. The gates are one constraint stated twice; the noise
    figure is the human-readable face of it. Measured over ALL ~95
-   baseline unmatched comments, not a sample.
+   baseline unmatched comments, not a sample — enforced: gates 1-2
+   report n/a until every unmatched weak comment has a verdict, and a
+   stray verdict on a matched or strong-set comment cannot move them.
 2. weak-set true precision ≥ 0.85 — `(matched + unmatched×tp_rate) /
    posted`, with tp_rate from the stored verdicts. Caveat: the
    `matched` term credits the token/line matcher, whose spot-checked

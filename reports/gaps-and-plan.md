@@ -1,0 +1,145 @@
+# Gaps to beat Macroscope, and the game plan
+
+Status date: 2026-10-15. All numbers from the re-scored benchmark
+(`data/results-rescored.jsonl`, version `rescored` in `data/scores.db`)
+and the independent blind audit (seed 99, mechanically verified).
+Iteration harness: the fixed sets in `eval/sets/` and the score store
+`eval/store.py`.
+
+## 1. Where we stand
+
+| | this engine | Macroscope (published) |
+|---|---|---|
+| human-matched precision | 0.579 | not published |
+| true precision (blind mechanical re-adjudication) | ≈0.73–0.85 | 91.7% (GPT-6-Astra-max, LLM-judged) |
+| tool-level detection (118 production bugs) | not measured | 48.31% |
+| recall vs human finding-class comments | 0.064 | n/a (different ground truth) |
+| comments/PR | 0.69 mean, 0 median | 2.55 |
+| cost/review | ~$0.0005 | ~$0.95 avg |
+
+Honest read: we are **below** Macroscope's best published precision,
+**within** their model-tier spread (GLM-5.3 max 78.4%, DeepSeek 63.5%),
+at ~1,500–2,000× lower cost and medium effort on a cheap model. The
+cost floor is not in doubt; precision is the gap. Note their precision
+is also LLM-judged on a diff-only read — the same class of judge our
+fresh audit showed accepts confident, checkable falsehoods — so both
+numbers carry that caveat.
+
+## 2. The gaps, prioritized
+
+### P0-1 — Noise: 36% of unmatched comments are wrong or fabricated
+
+The blind audit's headline: 9 of 25 fresh-sampled unmatched comments
+were noise (Wilson CI 20–55%). The dominant failure mode is
+**confident-wrong claims about library/framework behavior that a
+diff-only reviewer cannot verify** — a `send_json` separator claim
+refuted by the base source, an import-resolution claim refuted by the
+moved module's re-import, a pydantic `extra`-keys claim refuted by
+`extra="forbid"`. Worse, **confidence does not predict correctness**:
+refuted noise averaged conf 0.78, identical to confirmed true
+positives; at conf ≥ 0.85 noise outnumbers true positives. The
+confidence gate filters volume, not error.
+
+Fix directions, in order of expected yield:
+1. **Prompt discipline** — every claim must rest on a quoted diff line;
+   asserting external library/API behavior not visible in the diff is
+   forbidden (this is the noise class, verbatim).
+2. **Repo-context retrieval** (codebase-memory-mcp / KG pilot) — lets
+   the engine check library-behavior claims against the actual repo.
+   This is the make-or-break investment; it serves P0-1 and P1-1.
+3. **Verification pass** — a cheap second model checks each finding
+   against the diff before posting ("self-review before comment").
+4. **Gate recalibration** — the current conf 0–1 ladder does not
+   separate TP from noise; recalibrate or replace it.
+
+Bar: weak-set blind-adjudicated noise < 10%, true precision ≥ 0.90.
+
+### P0-2 — Measurement integrity at scale
+
+The first adjudication was an LLM judge reading only the diff; it
+counted a fabricated comment as a true positive. The token matcher
+still false-matches (4 of 10 spot-checked matched pairs were
+unrelated). Scoring must not again produce a number that a mechanical
+check refutes.
+
+Fix: mechanical re-adjudication as the standing method (the seed-99
+protocol is now scripted via `scripts/adjudicate_sample.py`); verdicts
+stored as data in the score store; matcher false-match rate measured
+on a fixed sample each iteration.
+
+### P1-1 — Yield/recall: the engine is silent on 53% of PRs
+
+On zero-comment PRs, humans left a median of 4 comments. Finding-class
+recall is 0.064 (194 of 3,014). The engine deliberately skips
+docs/process/style — by design — but the silence is not correlated
+with human silence; it is the modal output.
+
+Fix: the same repo-context retrieval (catches what diff-only misses);
+optionally a second "breadth" pass for docs/test-gap findings; per-PR
+"reviewed, no findings" summary comments so silence is legible.
+
+Bar: on weak-set stratum B, > 50% of PRs receive at least one
+substantive comment; finding-class recall ≥ 0.15.
+
+### P1-2 — Delivery layer (service plumbing, not research)
+
+No GitHub App, webhooks, inline comments, spend caps, or per-review
+attestation. The `:floor` tier's precision drop (0.375 vs 0.588
+standard) is exactly why per-review model/provider/quantization
+attestation matters.
+
+Bar: end-to-end review on a test repo with spend caps, and every
+posted review recording model + provider + quantization in the store.
+
+### P2-1 — Corpus scale
+
+1,237 of the 3,484-PR manifest. The eval sets keep comparisons fixed
+while the corpus grows for statistical power; resume is
+cache-idempotent.
+
+### P2-2 — Model tier management
+
+Cheapest-provider pinning is implemented (`engine/providers.py`).
+Next: pin quantizations alongside providers; monitor per-tier
+precision in the store so a cheap tier never silently degrades
+quality.
+
+## 3. The game plan
+
+Sequenced so each week's result gates the next. Every iteration is
+scored on the fixed sets and recorded via `eval.store ingest
+--version <tag>`.
+
+**Week 1 — noise iteration (weak set).** Prompt v5: diff-anchored
+claims, no external-behavior assertions; add the verification pass if
+the cheap model holds precision. Bar: weak-set noise < 20%,
+true precision ≥ 0.85, and the strong set's human-matched precision
+≥ 0.579 (regression guard).
+
+**Week 2 — repo-context pilot (weak set).** Wire codebase-memory-mcp
+retrieval; re-run Week 1's best config. Go/no-go: noise < 10% or
+finding-class recall ≥ 0.15. If neither moves, the product stays a
+price play on the safety net rather than a precision play.
+
+**Week 3 — delivery layer.** GitHub App, webhooks, inline comments,
+spend caps, per-review attestation. Plumbing; no model changes.
+
+**Week 4 — scale and lock in.** Resume the corpus (cache-idempotent),
+full re-benchmark, mechanical re-adjudication of the delta, and a
+store-driven before/after report.
+
+## 4. The iteration harness (already built)
+
+- `eval/sets/weak.jsonl` — 100 PRs: 42 confident-wrong (stratum A;
+  the pool caps there — posting-wrong is rare on well-reviewed PRs,
+  itself a finding) + 58 silent-where-humans-rich (stratum B).
+  Standard tier only; ≥ 2 (A) / ≥ 6 (B) human comments; repo-capped.
+- `eval/sets/strong.jsonl` — 100 regression-guard PRs (≥ 50% of
+  comments matched, ≥ 4 human comments, repo-capped at 15).
+- Disjoint, deterministic (seed 20261014); regenerate with
+  `python -m eval.eval_sets data/results-rescored.jsonl --out eval/sets`.
+- `eval/store.py` — SQLite at `data/scores.db`; `ingest` (versioned,
+  idempotent), `report` (aggregate, by repo, by model, by severity),
+  `versions`. Both scoring versions are already loaded
+  (`original`, `rescored`), so the scoring corrections are queryable,
+  not just documented.

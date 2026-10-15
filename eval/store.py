@@ -35,6 +35,7 @@ noise/hedge/TP rates the gap plan's gates are denominated in.
     .venv/bin/python -m eval.store ingest data/results-rescored.jsonl --version rescored
     .venv/bin/python -m eval.store ingest-adjudications verdicts.jsonl --version rescored
     .venv/bin/python -m eval.store adjudications --version rescored
+    .venv/bin/python -m eval.store gates --version <tag> --sets eval/sets
     .venv/bin/python -m eval.store report --version rescored
     .venv/bin/python -m eval.store versions
 """
@@ -333,6 +334,96 @@ def adjudication_summary(db_path: str | Path, version: str) -> dict:
     }
 
 
+# ── Week-1 gates (reports/gaps-and-plan.md — the spec) ────────────────
+#
+# Frozen baselines: the weak set posts 102 comments (42 PRs) and the
+# strong set's human-matched precision is 0.809. Gate 1's noise bar is
+# implied by gate 2: tp >= 0.8389 over the same verdicts forces
+# noise <= 16.1% (tp + hedge + noise = 1, hedge >= 0), so the gates
+# are one constraint, not two — stated once, not twice.
+GATE_TP_MIN = 0.85                    # true-precision bar (gate 2)
+GATE_NOISE_MAX = 1 - (0.85 * 102 - 7) / 95   # 0.1611, implied by gate 2
+GATE_WEAKA_PRS_MIN = 25               # of the 42 weak-A PRs that post
+GATE_WEAK_COMMENTS_MIN = 60           # of the baseline 102 weak-set comments
+GATE_STRONG_PRECISION_MIN = 182 / 225  # the strong set's own frozen
+                                       # baseline, exact (0.8089 — not
+                                       # the rounded 0.809, which would
+                                       # false-fail on float boundary)
+
+
+def _set_entries(sets_dir: str | Path, name: str) -> list[dict]:
+    return [json.loads(line) for line in
+            (Path(sets_dir) / f"{name}.jsonl").read_text().splitlines()
+            if line.strip()]
+
+
+def gates(db_path: str | Path, version: str,
+          sets_dir: str | Path = "eval/sets") -> dict:
+    """Compute the Week-1 gates for a scored+adjudicated version.
+
+    Returns per-gate measured/threshold/pass rows. Gate 2 needs the
+    stored verdicts; without them it reports pass=None (unevaluable),
+    which is itself the signal that the standing protocol wasn't run.
+    """
+    weak_entries = _set_entries(sets_dir, "weak")
+    weak = {(e["repo"], e["number"]) for e in weak_entries}
+    weaka = {(e["repo"], e["number"]) for e in weak_entries
+             if e.get("stratum", "").startswith("A")}
+    strong = {(e["repo"], e["number"])
+              for e in _set_entries(sets_dir, "strong")}
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            """SELECT repo, number, engine_comments, matched FROM prs
+               WHERE version = ? AND status = 'ok'""", (version,)).fetchall()
+    finally:
+        conn.close()
+
+    posted_by_pr = {(r[0], r[1]): (r[2] or 0, r[3] or 0) for r in rows}
+    weak_prs = [posted_by_pr.get(k, (0, 0)) for k in weak]
+    strong_prs = [posted_by_pr.get(k, (0, 0)) for k in strong]
+    posted = sum(e for e, _ in weak_prs)
+    matched = sum(m for _, m in weak_prs)
+    unmatched = posted - matched
+    weaka_posted = sum(1 for k in weaka
+                       if posted_by_pr.get(k, (0, 0))[0] > 0)
+    strong_e = sum(e for e, _ in strong_prs)
+    strong_m = sum(m for _, m in strong_prs)
+    strong_prec = strong_m / strong_e if strong_e else 0.0
+
+    adj = adjudication_summary(db_path, version)
+    tp_rate = adj.get("tp_rate")
+    noise = adj.get("noise_rate")
+    if tp_rate is None:
+        true_prec = None
+    else:
+        true_prec = (matched + unmatched * tp_rate) / posted if posted else None
+
+    def gate(name, measured, threshold, ok):
+        return {"gate": name, "measured": measured,
+                "threshold": threshold, "pass": ok}
+
+    return {
+        "weak_posted": posted, "weak_matched": matched,
+        "weak_unmatched": unmatched, "weaka_prs_posting": weaka_posted,
+        "strong_precision": strong_prec,
+        "adjudicated": adj.get("total", 0),
+        "rows": [
+            gate("noise < 16.1% (implied by gate 2)", noise, GATE_NOISE_MAX,
+                 (noise < GATE_NOISE_MAX) if noise is not None else None),
+            gate("true precision >= 0.85", true_prec, GATE_TP_MIN,
+                 (true_prec >= GATE_TP_MIN) if true_prec is not None else None),
+            gate("weak-A PRs posting >= 25", weaka_posted,
+                 GATE_WEAKA_PRS_MIN, weaka_posted >= GATE_WEAKA_PRS_MIN),
+            gate("weak-set comments >= 60", posted,
+                 GATE_WEAK_COMMENTS_MIN, posted >= GATE_WEAK_COMMENTS_MIN),
+            gate("strong-set precision >= 0.809", strong_prec,
+                 GATE_STRONG_PRECISION_MIN,
+                 strong_prec >= GATE_STRONG_PRECISION_MIN),
+        ],
+    }
+
+
 def versions(db_path: str | Path) -> list[tuple]:
     conn = connect(db_path)
     try:
@@ -373,6 +464,12 @@ def main(argv: list[str] | None = None) -> int:
                            help="TP/hedge/noise rates for a version")
     p_sum.add_argument("--version", required=True)
 
+    p_gate = sub.add_parser("gates",
+                            help="compute the Week-1 gates for a version")
+    p_gate.add_argument("--version", required=True)
+    p_gate.add_argument("--sets", default="eval/sets",
+                        help="iteration sets directory")
+
     p_rep = sub.add_parser("report", help="aggregate report for a version")
     p_rep.add_argument("--version", required=True)
 
@@ -399,6 +496,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  hedge {summary['hedge']:4d}  ({summary['hedge_rate']:.1%})")
         print(f"  noise {summary['noise']:4d}  ({summary['noise_rate']:.1%})")
         return 0
+    if args.cmd == "gates":
+        g = gates(args.db, args.version, args.sets)
+        print(f"gates for '{args.version}' "
+              f"(weak: {g['weak_posted']} posted / {g['weak_matched']} matched / "
+              f"{g['weak_unmatched']} unmatched; {g['adjudicated']} adjudicated; "
+              f"weak-A PRs posting: {g['weaka_prs_posting']})")
+        for row in g["rows"]:
+            m = (f"{row['measured']:.3f}" if isinstance(row["measured"], float)
+                 else str(row["measured"]))
+            mark = {True: "PASS", False: "FAIL", None: "n/a (no verdicts)"}[row["pass"]]
+            print(f"  [{mark:>4s}] {row['gate']}: {m} (bar {row['threshold']:.3f})"
+                  if isinstance(row["threshold"], float) else
+                  f"  [{mark:>4s}] {row['gate']}: {m} (bar {row['threshold']})")
+        return 0 if all(r["pass"] for r in g["rows"]) else 1
     if args.cmd == "versions":
         for v, source, at, n in versions(args.db):
             print(f"{v:12s} {n:5d} records  {source}  ({at})")

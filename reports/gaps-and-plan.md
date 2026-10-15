@@ -90,8 +90,9 @@ Bar: on weak-set stratum B, > 50% of PRs receive at least one
 substantive comment; corpus-wide finding-class recall ≥ 0.15 as the
 final-state bar. The Week-2 interim gate is restated relative to the
 frozen baseline below (weak-set recall ≥ 0.02): stratum-B recall is
-currently ≈ 0.006, so a 0.15 gate set on that quantity is a 25× jump
-the go/no-go would never fire on.
+currently 0/777 = 0.000 (the weak-set-wide 0.006 is entirely stratum
+A's), so a 0.15 gate set on that quantity is a jump the go/no-go
+would never fire on.
 
 ### P1-2 — Delivery layer (service plumbing, not research)
 
@@ -149,19 +150,26 @@ REVIEW_BASE_URL=https://openrouter.ai/api/v1 \
 
 Prompt v5: diff-anchored claims, no external-behavior assertions; add
 the verification pass if the cheap model holds precision. Gates — all
-four must hold, because each of the first three is individually
-satisfiable by the engine going quiet:
+must hold, because each is individually satisfiable by the engine
+going quiet:
 
-1. weak-set blind-adjudicated noise < 20% (interim; final bar < 10%),
-   over ALL ~95 baseline unmatched comments, not a sample;
+1. weak-set blind-adjudicated noise < 16.1% — **this bar is implied by
+   gate 2, not independent**: gate 2 requires tp_rate ≥ 0.8389 over the
+   same verdicts, and tp + hedge + noise = 1 with hedge ≥ 0 forces
+   noise ≤ 16.1%. The gates are one constraint stated twice; the noise
+   figure is the human-readable face of it. (An earlier draft set this
+   bar at < 20% — unreachable, since gate 2 caps noise at 16.1%.)
+   Measured over ALL ~95 baseline unmatched comments, not a sample.
 2. weak-set true precision ≥ 0.85 — `(matched + unmatched×tp_rate) /
    posted`, with tp_rate from the stored verdicts. Caveat: the
    `matched` term credits the token/line matcher, whose spot-checked
-   false-match rate is ~4/10 — the formula is ~3pp optimistic in the
-   pass direction (at tp_rate 0.839 as written vs 0.868 with matched
-   discounted), a systematic optimism in a document whose posture is
-   refusing exactly that. Stated, not corrected: the matched-term
-   discount awaits the per-iteration false-match re-measurement;
+   false-match rate is ~4/10 — the bar is easier to clear than it
+   should be: as written it needs tp_rate ≥ 0.839; discounting the
+   matched term by the false-match rate raises the requirement to
+   tp_rate ≥ 0.868 (≈3pp optimistic in the pass direction), a
+   systematic optimism in a document whose posture is refusing exactly
+   that. Stated, not corrected: the matched-term discount awaits the
+   per-iteration false-match re-measurement;
 3. **volume floor (the anti-silence guard):** the engine must still
    post on ≥ 25 of the 42 weak-A PRs that currently get comments, and
    ≥ 60 of the baseline 102 weak-set comments total. The engine's
@@ -172,13 +180,19 @@ satisfiable by the engine going quiet:
    corpus-wide 0.579; a bar set at the corpus number would permit a
    23-point regression on the very set designed to catch one).
 
+All five gate values are computed by one command — no hand arithmetic:
+`python -m eval.store gates --version <tag>` (exit 0 = all pass; gates
+1–2 report n/a until the verdicts are ingested, which is itself the
+signal the standing protocol wasn't run).
+
 **Week 2 — repo-context pilot (weak set).** Wire codebase-memory-mcp
 retrieval; re-run Week 1's best config with the same four gates.
 Go/no-go — either, measured against the frozen baselines (weak-set
-recall 0.006, stratum-B yield 0%):
+recall 0.006 — of which stratum B contributes 0/777 = 0.000, the
+figure is entirely stratum A's; stratum-B yield is 0%):
 
 - weak-set recall ≥ 0.02 (≈ 3× baseline), or
-- blind-adjudicated noise < 10% with the Week-1 volume floor held.
+- blind-adjudicated noise < 16.1% with the Week-1 volume floor held.
 
 If neither moves, the product stays a price play on the safety net
 rather than a precision play.

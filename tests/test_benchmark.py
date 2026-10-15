@@ -93,6 +93,25 @@ def test_run_resumes_and_isolates_errors(tmp_path, monkeypatch, capsys):
     assert "1 done, 2 to do" in capsys.readouterr().out
 
 
+def test_run_limit_zero_processes_nothing(tmp_path, monkeypatch, capsys):
+    """--limit 0 must process nothing. `if limit:` treats 0 as falsy and
+    runs the whole manifest — the footgun that once launched a real
+    3,484-PR run."""
+    monkeypatch.chdir(tmp_path)
+    for var in ("REVIEW_MODEL", "REVIEW_BASE_URL", "REVIEW_API_KEY",
+                "NOUS_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text("\n".join(json.dumps(e) for e in [
+        {"repo": "o/r", "number": 1}, {"repo": "o/r", "number": 2}]) + "\n")
+    out = tmp_path / "results.jsonl"
+    rc = bench.run(str(manifest), str(out), workers=1, limit=0)
+    assert rc == 0
+    assert not out.exists() or out.read_text().strip() == ""
+    assert "0 to do" in capsys.readouterr().out
+
+
 def test_aggregate_prints_totals(tmp_path, capsys):
     recs = tmp_path / "results.jsonl"
     for n in (1, 2):

@@ -211,3 +211,93 @@ def test_cli_adjudications(tmp_path, capsys):
     assert store.main(["--db", str(db), "adjudications", "--version", "v1"]) == 0
     out = capsys.readouterr().out
     assert "2 verdicts" in out and "noise" in out and "50.0%" in out
+
+
+def _gates_fixture(tmp_path, weak_e=30, weak_m=2, strong_e=10, strong_m=9):
+    """A DB + sets dir with controllable weak/strong numbers."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    weak_entries = [
+        {"repo": "w/lib", "number": i, "stratum": "A-confident-wrong",
+         "reason": "test"} for i in range(40)]
+    weak_entries += [
+        {"repo": "w/lib", "number": 100 + i, "stratum": "B-silent-where-humans-rich",
+         "reason": "test"} for i in range(60)]
+    (sets / "weak.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in weak_entries))
+    (sets / "strong.jsonl").write_text("".join(json.dumps(
+        {"repo": "s/lib", "number": i, "reason": "test"}) + "\n"
+        for i in range(100)))
+    recs = []
+    for i in range(40):
+        recs.append(_rec("w/lib", i, comments=weak_e, matched=weak_m,
+                         gt=5, matched_gt=weak_m))
+    for i in range(60):
+        recs.append(_rec("w/lib", 100 + i, comments=0, matched=0,
+                         gt=8, matched_gt=0))
+    for i in range(100):
+        recs.append(_rec("s/lib", i, comments=strong_e, matched=strong_m,
+                         gt=6, matched_gt=strong_m))
+    store.ingest(_write(tmp_path, recs), "v1", db)
+    return db, sets
+
+
+def test_gates_pass_scenario(tmp_path):
+    db, sets = _gates_fixture(tmp_path, weak_e=30, weak_m=2,
+                              strong_e=10, strong_m=9)
+    # weak: 1200 posted (40 A x 30), 80 matched -> volume floor passes
+    # strong: 900/1000 = 0.9 -> regression guard passes
+    # verdicts: all 1120 unmatched... use a small verdict set on tp only
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "title": f"c{j}", "verdict": "tp"})
+        + "\n" for i in range(40) for j in range(28)))
+    store.ingest_adjudications(v, "v1", db)
+    g = store.gates(db, "v1", sets)
+    assert g["weak_posted"] == 1200 and g["weak_matched"] == 80
+    assert g["weaka_prs_posting"] == 40
+    assert g["strong_precision"] == 0.9
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert rows["strong-set precision >= 0.809"]["pass"] is True
+    assert rows["weak-set comments >= 60"]["pass"] is True
+    assert rows["weak-A PRs posting >= 25"]["pass"] is True
+    # 1120 unmatched, 1120 tp verdicts -> noise 0, tp_rate 1
+    assert rows["noise < 16.1% (implied by gate 2)"]["pass"] is True
+    assert rows["true precision >= 0.85"]["pass"] is True
+
+
+def test_gates_unevaluable_without_verdicts(tmp_path):
+    db, sets = _gates_fixture(tmp_path)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert rows["noise < 16.1% (implied by gate 2)"]["pass"] is None
+    assert rows["true precision >= 0.85"]["pass"] is None
+    # the volume/regression gates still evaluate
+    assert rows["strong-set precision >= 0.809"]["pass"] is True
+
+
+def test_gates_strong_regression_detected(tmp_path):
+    db, sets = _gates_fixture(tmp_path, strong_e=10, strong_m=5)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert rows["strong-set precision >= 0.809"]["pass"] is False
+    assert abs(g["strong_precision"] - 0.5) < 1e-9
+
+
+def test_gates_silence_fails_volume_floor(tmp_path):
+    db, sets = _gates_fixture(tmp_path, weak_e=0, weak_m=0)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert rows["weak-set comments >= 60"]["pass"] is False
+    assert rows["weak-A PRs posting >= 25"]["pass"] is False
+
+
+def test_cli_gates(tmp_path, capsys):
+    db, sets = _gates_fixture(tmp_path, weak_e=30, weak_m=2,
+                              strong_e=10, strong_m=9)
+    rc = store.main(["--db", str(db), "gates", "--version", "v1",
+                     "--sets", str(sets)])
+    out = capsys.readouterr().out
+    assert rc == 1  # gates 1-2 unevaluable (no verdicts) -> not all pass
+    assert "gates for 'v1'" in out and "n/a (no verdicts)" in out

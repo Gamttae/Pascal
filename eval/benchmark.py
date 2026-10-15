@@ -126,7 +126,7 @@ def run(manifest_path: str, out_path: str, workers: int, limit: int | None) -> i
     manifest = load_manifest(Path(manifest_path))
     done = load_done(Path(out_path))
     todo = [e for e in manifest if (e["repo"], e["number"]) not in done]
-    if limit:
+    if limit is not None:  # `if limit:` would treat --limit 0 as no limit
         todo = todo[:limit]
     print(f"{len(manifest)} in manifest, {len(done)} done, {len(todo)} to do",
           flush=True)

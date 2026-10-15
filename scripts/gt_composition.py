@@ -25,7 +25,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-RESULTS = Path("data/results-final.jsonl")
+RESULTS = Path("data/results-rescored.jsonl")  # the corrected scoring;
+# results-final.jsonl is the pre-fix scoring kept for audit
 
 SUGGESTION_RE = re.compile(r"```suggestion", re.I)
 BUG_WORDS_RE = re.compile(
@@ -55,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--results", default=str(RESULTS),
                     help="results JSONL to classify (default: data/results-final.jsonl)")
     args = ap.parse_args(argv)
-    recs = [json.loads(l) for l in Path(args.results).read_text().splitlines() if l.strip()]
+    recs = [json.loads(line) for line in Path(args.results).read_text().splitlines() if line.strip()]
     ok = [r for r in recs if r.get("status") == "ok"]
     counts: Counter[str] = Counter()
     matched: Counter[str] = Counter()

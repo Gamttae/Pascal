@@ -263,7 +263,7 @@ def test_gates_pass_scenario(tmp_path):
     assert rows["weak-set comments >= 60"]["pass"] is True
     assert rows["weak-A PRs posting >= 25"]["pass"] is True
     # 1120 unmatched, 1120 tp verdicts -> noise 0, tp_rate 1
-    assert rows["noise < 16.1% (implied by gate 2)"]["pass"] is True
+    assert rows["noise <= live bar (implied by gate 2)"]["pass"] is True
     assert rows["true precision >= 0.85"]["pass"] is True
 
 
@@ -271,10 +271,70 @@ def test_gates_unevaluable_without_verdicts(tmp_path):
     db, sets = _gates_fixture(tmp_path)
     g = store.gates(db, "v1", sets)
     rows = {r["gate"]: r for r in g["rows"]}
-    assert rows["noise < 16.1% (implied by gate 2)"]["pass"] is None
+    assert rows["noise <= live bar (implied by gate 2)"]["pass"] is None
     assert rows["true precision >= 0.85"]["pass"] is None
     # the volume/regression gates still evaluate
     assert rows["strong-set precision >= 0.809"]["pass"] is True
+
+
+def test_gates_noise_bar_is_live_derived(tmp_path):
+    """Gate 1's bar is gate 2's requirement on this run's own
+    matched/posted mix, not a hardcoded constant. A hardcoded 0.1611
+    (derived at the baseline's 102/7 mix) contradicts gate 2 at other
+    mixes: here posted=60/matched=15, gate 2's bar admits noise up to
+    20%, and the hardcoded bar would fail this run gate 2 accepts."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "weak.jsonl").write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "stratum": "A"}) + "\n"
+        for i in range(20)))
+    (sets / "strong.jsonl").write_text("")
+    # 20 PRs x 3 comments = 60 posted; 15 matched -> 45 unmatched
+    recs = [_rec("w/lib", i, comments=3,
+                 matched=1 if i < 15 else 0, gt=5,
+                 matched_gt=1 if i < 15 else 0) for i in range(20)]
+    store.ingest(_write(tmp_path, recs), "v1", db)
+    # 37 tp + 8 noise over the 45 unmatched comments
+    unmatched_titles = [(i, f"c{j}") for i in range(20)
+                        for j in range(1 if i < 15 else 0, 3)]
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": n, "title": t,
+         "verdict": "tp" if k < 37 else "noise"}) + "\n"
+        for k, (n, t) in enumerate(unmatched_titles)))
+    store.ingest_adjudications(v, "v1", db)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert rows["true precision >= 0.85"]["pass"] is True
+    noise_row = rows["noise <= live bar (implied by gate 2)"]
+    assert abs(noise_row["measured"] - 8 / 45) < 1e-9
+    assert abs(noise_row["threshold"] - 0.2) < 1e-9
+    assert noise_row["pass"] is True
+    # the hardcoded baseline bar would have failed this run
+    assert 8 / 45 > 1 - (0.85 * 102 - 7) / 95
+
+
+def test_gates_strong_not_ingested_is_na(tmp_path):
+    """A mid-protocol check (only the weak run ingested under the
+    version) must report n/a, not a measured 0.000 — the strong-set
+    gate must not claim a regression that was never measured."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "weak.jsonl").write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "stratum": "A"}) + "\n"
+        for i in range(20)))
+    (sets / "strong.jsonl").write_text("".join(json.dumps(
+        {"repo": "s/lib", "number": i}) + "\n" for i in range(100)))
+    recs = [_rec("w/lib", i, comments=3, matched=1, gt=5, matched_gt=1)
+            for i in range(20)]
+    store.ingest(_write(tmp_path, recs), "v1", db)
+    g = store.gates(db, "v1", sets)
+    rows = {r["gate"]: r for r in g["rows"]}
+    assert g["strong_posted"] == 0
+    assert rows["strong-set precision >= 0.809"]["measured"] is None
+    assert rows["strong-set precision >= 0.809"]["pass"] is None
 
 
 def test_gates_strong_regression_detected(tmp_path):
@@ -300,4 +360,5 @@ def test_cli_gates(tmp_path, capsys):
                      "--sets", str(sets)])
     out = capsys.readouterr().out
     assert rc == 1  # gates 1-2 unevaluable (no verdicts) -> not all pass
-    assert "gates for 'v1'" in out and "n/a (no verdicts)" in out
+    assert "gates for 'v1'" in out and "[ n/a]" in out
+    assert "strong: 1000 posted" in out  # strong run ingested, gate 5 live

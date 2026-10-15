@@ -124,28 +124,49 @@ scored on the fixed sets and recorded via `eval.store ingest
 --version <tag>`.
 
 **Standing protocol for every iteration (all weeks).** Score the run
-against the fixed sets; take the *unmatched* engine comments on the
-weak set (baseline: 95 — small enough to adjudicate exhaustively, so
+against the fixed sets and **ingest the runs first** —
+`eval.store ingest <run>.jsonl --version <tag>` for both sets under one
+tag; the verdict validator checks every verdict against the run's
+`engine_comments`, so the runs must be in the store before the
+verdicts. Then take the *unmatched* engine comments on the weak set
+(baseline: 95 — small enough to adjudicate exhaustively, so
 no sampling error) and judge each mechanically against the PR's code;
-store the verdicts with `eval.store ingest-adjudications` and read the
-rates with `eval.store adjudications`. (The seed-99 n=25 sample is
-superseded: at n=25 the Wilson half-width is ±17.6pp, so "noise < 10%"
-was not resolvable; the weak set's 95 unmatched comments close that
-gap at one script run.)
+store the verdicts with `eval.store ingest-adjudications` (same
+`--version`) and read the rates with `eval.store adjudications`.
+Evaluate every gate with `eval.store gates --version <tag>`. (The
+seed-99 n=25 sample is superseded: at n=25 the Wilson half-width is
+±17.6pp, so "noise < 10%" was not resolvable; the weak set's 95
+unmatched comments close that gap at one script run.)
 
 **Week 1 — noise iteration (weak set).**
 
 ```bash
 unset PYTHONPATH
-REVIEW_MODEL=z-ai/glm-5.3-flash \    # standard tier — NOT :floor
-                                      # (uncommitted engine/config.py
-                                      # defaults DEFAULT_MODEL to :floor,
-                                      # 0.375 precision vs 0.588)
-REVIEW_REASONING=medium REVIEW_MIN_CONFIDENCE=0.5 \
-REVIEW_BASE_URL=https://openrouter.ai/api/v1 \
-  .venv/bin/python -m eval.benchmark --manifest eval/sets/weak.jsonl \
+# Standard tier — NOT :floor (engine/config.py still defaults
+# DEFAULT_MODEL to :floor, 0.375 precision vs 0.588).
+# Substitute <tag> (e.g. v5-prompt) everywhere below.
+export REVIEW_MODEL=z-ai/glm-5.3-flash
+export REVIEW_REASONING=medium REVIEW_MIN_CONFIDENCE=0.5
+export REVIEW_BASE_URL=https://openrouter.ai/api/v1
+
+# 1. score both fixed sets under one version tag
+.venv/bin/python -m eval.benchmark --manifest eval/sets/weak.jsonl \
   --out data/iterations/<tag>-weak.jsonl --workers 8
-# same for eval/sets/strong.jsonl (the regression guard)
+.venv/bin/python -m eval.benchmark --manifest eval/sets/strong.jsonl \
+  --out data/iterations/<tag>-strong.jsonl --workers 8
+
+# 2. ingest the runs BEFORE the verdicts — the verdict validator
+#    checks every verdict against the run's engine_comments
+.venv/bin/python -m eval.store ingest data/iterations/<tag>-weak.jsonl \
+  --version <tag>
+.venv/bin/python -m eval.store ingest data/iterations/<tag>-strong.jsonl \
+  --version <tag>
+
+# 3. adjudicate the weak set's ~95 unmatched comments exhaustively,
+#    store the verdicts, then evaluate every gate in one command
+.venv/bin/python -m eval.store ingest-adjudications verdicts.jsonl \
+  --version <tag>
+.venv/bin/python -m eval.store gates --version <tag> --sets eval/sets
 ```
 
 Prompt v5: diff-anchored claims, no external-behavior assertions; add
@@ -153,13 +174,17 @@ the verification pass if the cheap model holds precision. Gates — all
 must hold, because each is individually satisfiable by the engine
 going quiet:
 
-1. weak-set blind-adjudicated noise < 16.1% — **this bar is implied by
-   gate 2, not independent**: gate 2 requires tp_rate ≥ 0.8389 over the
-   same verdicts, and tp + hedge + noise = 1 with hedge ≥ 0 forces
-   noise ≤ 16.1%. The gates are one constraint stated twice; the noise
-   figure is the human-readable face of it. (An earlier draft set this
-   bar at < 20% — unreachable, since gate 2 caps noise at 16.1%.)
-   Measured over ALL ~95 baseline unmatched comments, not a sample.
+1. weak-set blind-adjudicated noise ≤ the live bar — **implied by
+   gate 2, not independent**: gate 2 requires tp_rate ≥ (0.85×posted
+   − matched)/unmatched over the same verdicts, and tp + hedge + noise
+   = 1 with hedge ≥ 0 forces noise ≤ 1 − that. `eval.store gates`
+   derives the bar per-run — 16.1% at the frozen baseline's 102/7 mix
+   — so the two gates cannot contradict. A hardcoded 16.1% does: at
+   posted=60, matched=7, gate 2's bar admits noise up to 16.98%
+   (tp=44 of 53 unmatched), and the hardcoded bar fails that run gate
+   2 accepts. The gates are one constraint stated twice; the noise
+   figure is the human-readable face of it. Measured over ALL ~95
+   baseline unmatched comments, not a sample.
 2. weak-set true precision ≥ 0.85 — `(matched + unmatched×tp_rate) /
    posted`, with tp_rate from the stored verdicts. Caveat: the
    `matched` term credits the token/line matcher, whose spot-checked
@@ -178,12 +203,15 @@ going quiet:
 4. **regression guard:** strong-set human-matched precision ≥ its own
    frozen baseline **0.809** (182/225 on the rescored set — not the
    corpus-wide 0.579; a bar set at the corpus number would permit a
-   23-point regression on the very set designed to catch one).
+   23-point regression on the very set designed to catch one). Reports
+   n/a when no strong-set PR was scored under the version — a
+   mid-protocol check must not read as a measured 0.000 regression.
 
 All five gate values are computed by one command — no hand arithmetic:
 `python -m eval.store gates --version <tag>` (exit 0 = all pass; gates
-1–2 report n/a until the verdicts are ingested, which is itself the
-signal the standing protocol wasn't run).
+1–2 report n/a until the verdicts are ingested and gate 5 until the
+strong run is — n/a is itself the signal the standing protocol wasn't
+run).
 
 **Week 2 — repo-context pilot (weak set).** Wire codebase-memory-mcp
 retrieval; re-run Week 1's best config with the same four gates.
@@ -192,7 +220,9 @@ recall 0.006 — of which stratum B contributes 0/777 = 0.000, the
 figure is entirely stratum A's; stratum-B yield is 0%):
 
 - weak-set recall ≥ 0.02 (≈ 3× baseline), or
-- blind-adjudicated noise < 16.1% with the Week-1 volume floor held.
+- blind-adjudicated noise at or under the live bar (gate 2's implied
+  ceiling — 16.1% at the baseline mix) with the Week-1 volume floor
+  held.
 
 If neither moves, the product stays a price play on the safety net
 rather than a precision play.

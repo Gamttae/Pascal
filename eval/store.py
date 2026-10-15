@@ -338,11 +338,10 @@ def adjudication_summary(db_path: str | Path, version: str) -> dict:
 #
 # Frozen baselines: the weak set posts 102 comments (42 PRs) and the
 # strong set's human-matched precision is 0.809. Gate 1's noise bar is
-# implied by gate 2: tp >= 0.8389 over the same verdicts forces
-# noise <= 16.1% (tp + hedge + noise = 1, hedge >= 0), so the gates
-# are one constraint, not two — stated once, not twice.
+# not a constant: it is gate 2's requirement restated on the run's own
+# matched/posted mix (see gates() below), so the two gates cannot
+# contradict.
 GATE_TP_MIN = 0.85                    # true-precision bar (gate 2)
-GATE_NOISE_MAX = 1 - (0.85 * 102 - 7) / 95   # 0.1611, implied by gate 2
 GATE_WEAKA_PRS_MIN = 25               # of the 42 weak-A PRs that post
 GATE_WEAK_COMMENTS_MIN = 60           # of the baseline 102 weak-set comments
 GATE_STRONG_PRECISION_MIN = 182 / 225  # the strong set's own frozen
@@ -361,9 +360,12 @@ def gates(db_path: str | Path, version: str,
           sets_dir: str | Path = "eval/sets") -> dict:
     """Compute the Week-1 gates for a scored+adjudicated version.
 
-    Returns per-gate measured/threshold/pass rows. Gate 2 needs the
-    stored verdicts; without them it reports pass=None (unevaluable),
-    which is itself the signal that the standing protocol wasn't run.
+    Returns per-gate measured/threshold/pass rows. pass=None means
+    unevaluable and is itself a signal: gates 1-2 need the stored
+    verdicts; gate 5 needs the strong-set run ingested under the same
+    version (reporting precision 0.000 there would claim a regression
+    that was never measured). The CLI exits non-zero while any gate is
+    None — an incomplete protocol is not a passing one.
     """
     weak_entries = _set_entries(sets_dir, "weak")
     weak = {(e["repo"], e["number"]) for e in weak_entries}
@@ -389,15 +391,33 @@ def gates(db_path: str | Path, version: str,
                        if posted_by_pr.get(k, (0, 0))[0] > 0)
     strong_e = sum(e for e, _ in strong_prs)
     strong_m = sum(m for _, m in strong_prs)
-    strong_prec = strong_m / strong_e if strong_e else 0.0
+    # None, not 0.0, when no strong-set PR was scored under this
+    # version — a mid-protocol check must not read as a measured
+    # 0.000 regression.
+    strong_prec = strong_m / strong_e if strong_e else None
 
     adj = adjudication_summary(db_path, version)
     tp_rate = adj.get("tp_rate")
     noise = adj.get("noise_rate")
-    if tp_rate is None:
-        true_prec = None
+    true_prec = ((matched + unmatched * tp_rate) / posted
+                 if tp_rate is not None and posted else None)
+
+    # Gate 1's bar is gate 2's requirement restated as a noise rate:
+    # gate 2 needs tp_rate >= (0.85*posted - matched)/unmatched, and
+    # tp + hedge + noise = 1 with hedge >= 0 forces
+    # noise <= 1 - that. Derived per-run because a hardcoded bar (the
+    # baseline's 0.1611) contradicts gate 2 at any other matched/posted
+    # mix — posted=60, matched=7 admits noise up to 16.98% while gate 2
+    # still passes, so a hardcoded bar fails runs gate 2 accepts. The
+    # 1e-9 absorbs the ulp difference between the rate-form gate-2
+    # check and this bar's arithmetic; the implication holds exactly
+    # under exhaustive adjudication (the standing protocol), where
+    # tp_rate * unmatched == the stored tp count.
+    if noise is None or not unmatched:
+        noise_max = None
     else:
-        true_prec = (matched + unmatched * tp_rate) / posted if posted else None
+        noise_max = min(1.0, 1.0 - max(
+            0.0, (GATE_TP_MIN * posted - matched) / unmatched))
 
     def gate(name, measured, threshold, ok):
         return {"gate": name, "measured": measured,
@@ -406,11 +426,12 @@ def gates(db_path: str | Path, version: str,
     return {
         "weak_posted": posted, "weak_matched": matched,
         "weak_unmatched": unmatched, "weaka_prs_posting": weaka_posted,
-        "strong_precision": strong_prec,
+        "strong_precision": strong_prec, "strong_posted": strong_e,
         "adjudicated": adj.get("total", 0),
         "rows": [
-            gate("noise < 16.1% (implied by gate 2)", noise, GATE_NOISE_MAX,
-                 (noise < GATE_NOISE_MAX) if noise is not None else None),
+            gate("noise <= live bar (implied by gate 2)", noise, noise_max,
+                 (noise <= noise_max + 1e-9)
+                 if noise is not None and noise_max is not None else None),
             gate("true precision >= 0.85", true_prec, GATE_TP_MIN,
                  (true_prec >= GATE_TP_MIN) if true_prec is not None else None),
             gate("weak-A PRs posting >= 25", weaka_posted,
@@ -419,7 +440,8 @@ def gates(db_path: str | Path, version: str,
                  GATE_WEAK_COMMENTS_MIN, posted >= GATE_WEAK_COMMENTS_MIN),
             gate("strong-set precision >= 0.809", strong_prec,
                  GATE_STRONG_PRECISION_MIN,
-                 strong_prec >= GATE_STRONG_PRECISION_MIN),
+                 (strong_prec >= GATE_STRONG_PRECISION_MIN)
+                 if strong_prec is not None else None),
         ],
     }
 
@@ -500,15 +522,18 @@ def main(argv: list[str] | None = None) -> int:
         g = gates(args.db, args.version, args.sets)
         print(f"gates for '{args.version}' "
               f"(weak: {g['weak_posted']} posted / {g['weak_matched']} matched / "
-              f"{g['weak_unmatched']} unmatched; {g['adjudicated']} adjudicated; "
+              f"{g['weak_unmatched']} unmatched; strong: {g['strong_posted']} "
+              f"posted; {g['adjudicated']} adjudicated; "
               f"weak-A PRs posting: {g['weaka_prs_posting']})")
+
+        def fmt(v):
+            return (f"{v:.3f}" if isinstance(v, float)
+                    else "n/a" if v is None else str(v))
+
         for row in g["rows"]:
-            m = (f"{row['measured']:.3f}" if isinstance(row["measured"], float)
-                 else str(row["measured"]))
-            mark = {True: "PASS", False: "FAIL", None: "n/a (no verdicts)"}[row["pass"]]
-            print(f"  [{mark:>4s}] {row['gate']}: {m} (bar {row['threshold']:.3f})"
-                  if isinstance(row["threshold"], float) else
-                  f"  [{mark:>4s}] {row['gate']}: {m} (bar {row['threshold']})")
+            mark = {True: "PASS", False: "FAIL", None: "n/a"}[row["pass"]]
+            print(f"  [{mark:>4s}] {row['gate']}: "
+                  f"{fmt(row['measured'])} (bar {fmt(row['threshold'])})")
         return 0 if all(r["pass"] for r in g["rows"]) else 1
     if args.cmd == "versions":
         for v, source, at, n in versions(args.db):

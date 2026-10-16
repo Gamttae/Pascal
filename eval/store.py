@@ -438,7 +438,7 @@ def gates(db_path: str | Path, version: str,
     Returns per-gate measured/threshold/pass rows. pass=None means
     unevaluable and is itself a signal: gates 1-2 need stored verdicts
     covering *every* unmatched weak comment (the protocol's exhaustive
-    exhaustive adjudication — a partial sample cannot manufacture a
+    adjudication — a partial sample cannot manufacture a
     pass by extrapolation), and gate 5 needs the strong-set run
     ingested under the same version (reporting precision 0.000 there
     would claim a regression that was never measured). The set-scoped

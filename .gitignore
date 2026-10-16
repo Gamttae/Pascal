@@ -3,4 +3,5 @@
 data/
 __pycache__/
 .pytest_cache/
-.hermes/
+.hermes/*
+!.hermes/plans/

@@ -409,7 +409,7 @@ def adjudication_summary(db_path: str | Path, version: str,
     }
 
 
-# ── Week-1 gates (reports/gaps-and-plan.md — the spec) ────────────────
+# ── Week-1 gates (.hermes/plans/gaps-and-plan.md — the spec) ──────────
 #
 # Frozen baselines: the weak set posts 102 comments (42 PRs) and the
 # strong set's human-matched precision is 0.809. Gate 1's noise bar is

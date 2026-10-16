@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PLAN = REPO / "reports" / "gaps-and-plan.md"
+PLAN = REPO / ".hermes" / "plans" / "gaps-and-plan.md"
 
 STUB = '''#!/usr/bin/env python3
 """Stand-in for the review engine: fabricate results-shaped records

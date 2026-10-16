@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -293,11 +294,26 @@ def ingest_adjudications(verdicts_path: str | Path, version: str,
     the current data — this turns that invariant into a loud failure
     instead of a silent one if it ever changes. verdict must be
     tp | hedge | noise.
+
+    One verdict per comment: a file carrying two verdicts for the
+    same (repo, number, title) — even with different verdicts — is one
+    comment judged twice, and is rejected with the same ValueError
+    (previously this surfaced as a raw sqlite3 IntegrityError from the
+    table's primary key).
     """
     rows = [json.loads(line) for line in Path(verdicts_path).read_text().splitlines()
             if line.strip()]
     conn = connect(db_path)
     try:
+        keys = [(v["repo"], v["number"], v["title"]) for v in rows]
+        dupes = sorted(k for k, n in Counter(keys).items() if n > 1)
+        if dupes:
+            raise ValueError(
+                f"{len(dupes)} comment(s) have more than one verdict in "
+                f"this file for version {version!r} — a comment is judged "
+                "once: "
+                + ", ".join(f"{r}#{n} {t!r}" for r, n, t in dupes[:5])
+                + (" …" if len(dupes) > 5 else ""))
         known = {(repo, number, title) for repo, number, title in conn.execute(
             "SELECT repo, number, title FROM engine_comments WHERE version = ?",
             (version,))}
@@ -422,11 +438,16 @@ def gates(db_path: str | Path, version: str,
     Returns per-gate measured/threshold/pass rows. pass=None means
     unevaluable and is itself a signal: gates 1-2 need stored verdicts
     covering *every* unmatched weak comment (the protocol's exhaustive
-    adjudication — a partial sample cannot manufacture a pass by
-    extrapolation), and gate 5 needs the strong-set run ingested under
-    the same version (reporting precision 0.000 there would claim a
-    regression that was never measured). The CLI exits non-zero while
-    any gate is None — an incomplete protocol is not a passing one.
+    exhaustive adjudication — a partial sample cannot manufacture a
+    pass by extrapolation), and gate 5 needs the strong-set run
+    ingested under the same version (reporting precision 0.000 there
+    would claim a regression that was never measured). The set-scoped
+    weak_recall context number follows the same rule: n/a until every
+    weak-set PR has a scored record, because a run missing stratum B
+    (whose PRs contribute only zeros) would otherwise inflate it
+    across the Week-2 bar indistinguishably from every other gate.
+    The CLI exits non-zero while any gate is None — an incomplete
+    protocol is not a passing one.
     """
     weak_entries = _set_entries(sets_dir, "weak")
     weak = {(e["repo"], e["number"]) for e in weak_entries}
@@ -440,6 +461,12 @@ def gates(db_path: str | Path, version: str,
             """SELECT repo, number, engine_comments, matched,
                       gt_issues, matched_gt FROM prs
                WHERE version = ? AND status = 'ok'""", (version,)).fetchall()
+        # weak PRs with a completed record — 'ok' or 'no-ground-truth'
+        # are finished measurements; 'error' is not
+        scored_keys = {(r[0], r[1]) for r in conn.execute(
+            """SELECT repo, number FROM prs WHERE version = ?
+               AND status IN ('ok', 'no-ground-truth')""",
+            (version,))}
     finally:
         conn.close()
 
@@ -460,9 +487,16 @@ def gates(db_path: str | Path, version: str,
     # Set-scoped recall — the Week-2 go/no-go's first bullet. Not a
     # gate row: the gate exit code stays Week-1-only. It is a measured
     # context number so the Week-2 criterion needs no hand arithmetic.
+    # n/a unless EVERY weak PR has a scored record: stratum-B PRs
+    # contribute only zeros, so a run missing them is indistinguishable
+    # in every other gate yet would shrink the denominator and inflate
+    # the figure across the Week-2 bar (7/1097 -> 7/320 at the frozen
+    # baseline) — the round-5 split-run class, unique to this field.
+    weak_scored = len(weak & scored_keys)
     weak_gt = sum(r[4] or 0 for r in rows if (r[0], r[1]) in weak)
     weak_matched_gt = sum(r[5] or 0 for r in rows if (r[0], r[1]) in weak)
-    weak_recall = weak_matched_gt / weak_gt if weak_gt else None
+    weak_recall = (weak_matched_gt / weak_gt
+                   if weak_gt and weak_scored == len(weak) else None)
 
     # The gate rates are denominated in the weak set's *unmatched*
     # engine comments, adjudicated exhaustively (the standing
@@ -505,6 +539,7 @@ def gates(db_path: str | Path, version: str,
         "weak_unmatched": unmatched, "weaka_prs_posting": weaka_posted,
         "strong_precision": strong_prec, "strong_posted": strong_e,
         "adjudicated": adj.get("total", 0), "weak_recall": weak_recall,
+        "weak_scored": weak_scored, "weak_total": len(weak),
         "rows": [
             gate("noise <= live bar (implied by gate 2)", noise, noise_max,
                  gate1_ok),
@@ -597,7 +632,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "gates":
         g = gates(args.db, args.version, args.sets)
         recall = (f"{g['weak_recall']:.3f}"
-                  if g["weak_recall"] is not None else "n/a")
+                  if g["weak_recall"] is not None
+                  else f"n/a ({g['weak_scored']}/{g['weak_total']} "
+                       "weak PRs scored)")
         print(f"gates for '{args.version}' "
               f"(weak: {g['weak_posted']} posted / {g['weak_matched']} matched / "
               f"{g['weak_unmatched']} unmatched; strong: {g['strong_posted']} "

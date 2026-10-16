@@ -133,8 +133,10 @@ once**: `eval.store ingest <run>.jsonl --version <tag>`. `ingest`
 replaces *all* rows for a version (delete-then-insert, so a re-ingest
 is idempotent) — which means a second ingest under the same tag would
 wipe the first set's rows, so never split the run across ingests; a
-re-ingest also drops that version's verdicts, so re-run the verdict
-ingest after any re-run. The verdict validator checks every verdict
+re-ingest also drops that version's verdicts, so after any re-run,
+adjudicate the new run's unmatched comments afresh — never re-load
+the old verdicts file, which may judge comments the new run no longer
+posts (or posts differently). The verdict validator checks every verdict
 against the run's `engine_comments`, so the run must be in the store
 before the verdicts, and rejects a verdict whose title is shared by
 several unmatched comments on one PR — the gate rates join verdicts
@@ -157,8 +159,9 @@ gap at one script run.)
 
 ```bash
 unset PYTHONPATH
-# Standard tier — NOT :floor (engine/config.py still defaults
-# DEFAULT_MODEL to :floor, 0.375 precision vs 0.588).
+# Standard tier — NOT :floor (0.375 precision vs 0.588; the explicit
+# REVIEW_MODEL export below pins the run whatever engine/config.py's
+# DEFAULT_MODEL is currently set to).
 # Substitute <tag> (e.g. v5-prompt) everywhere below.
 export REVIEW_MODEL=z-ai/glm-5.3-flash
 export REVIEW_REASONING=medium REVIEW_MIN_CONFIDENCE=0.5
@@ -232,7 +235,10 @@ strong run is — n/a is itself the signal the standing protocol wasn't
 run). The header also reports the set-scoped weak-set recall
 (matched_gt/gt_issues over `eval/sets/weak.jsonl`), the Week-2
 go/no-go's first criterion below — a measured context number, not a
-gate row.
+gate row, and n/a until every weak-set PR has a scored record: a
+split run scoring only stratum A is indistinguishable in every other
+gate (B contributes only zeros) yet would shrink the denominator and
+read 0.022 across the Week-2 bar from the same 7 matched findings.
 
 **Week 2 — repo-context pilot (weak set).** Wire codebase-memory-mcp
 retrieval; re-run Week 1's best config with the same gates.

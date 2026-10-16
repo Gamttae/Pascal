@@ -514,21 +514,74 @@ def test_gates_reports_weak_set_recall(tmp_path):
     """The Week-2 go/no-go's first criterion (weak-set recall >= 0.02)
     is reported in the gates header — set-scoped over eval/sets, so the
     criterion needs no hand arithmetic. Deliberately not a gate row:
-    the exit code stays Week-1-only, and the bar is a go/no-go on the
-    repo-context pilot, not a Week-1 pass condition."""
+    the exit code stays Week-1-only. n/a unless EVERY weak PR has a
+    scored record: stratum-B PRs contribute only zeros, so a run
+    missing them is indistinguishable in every other gate yet would
+    shrink the denominator and inflate the figure across the Week-2
+    bar (the round-5 split-run class, unique to this field)."""
     db = tmp_path / "scores.db"
     sets = tmp_path / "sets"
     sets.mkdir()
     (sets / "weak.jsonl").write_text("".join(json.dumps(
         {"repo": "w/lib", "number": i, "stratum": "A"}) + "\n"
-        for i in range(20)))
+        for i in range(25)))
     (sets / "strong.jsonl").write_text("")
+    # 20 of the 25 weak PRs scored, plus a non-weak PR whose recall is
+    # deliberately different — pinning the scoping the old fixture
+    # (all-weak rows) left unguarded
     recs = [_rec("w/lib", i, comments=3, matched=1, gt=5, matched_gt=2)
             for i in range(20)]
+    recs.append(_rec("s/lib", 1, comments=2, matched=0, gt=5, matched_gt=4))
     store.ingest(_write(tmp_path, recs), "v1", db)
     g = store.gates(db, "v1", sets)
-    # 20 PRs x (2 matched of 5 gt) — and ONLY the weak set's PRs
-    assert g["weak_recall"] == 40 / 100
+    assert g["weak_scored"] == 20 and g["weak_total"] == 25
+    assert g["weak_recall"] is None    # incomplete run — n/a, not inflated
+    # score the missing 5: complete run, and s/lib's 4/5 must not leak
+    # into the weak-set figure
+    recs += [_rec("w/lib", i, comments=3, matched=1, gt=5, matched_gt=2)
+             for i in range(20, 25)]
+    store.ingest(_write(tmp_path, recs, name="run2.jsonl"), "v1", db)
+    g = store.gates(db, "v1", sets)
+    assert g["weak_recall"] == 50 / 125  # 25 PRs x (2 of 5), weak set only
+
+
+def test_gates_cli_recall_na_on_partial_run(tmp_path, capsys):
+    """The header's n/a branch names the gap, so a split run reads as
+    incomplete rather than as a (inflated) measured recall."""
+    db = tmp_path / "scores.db"
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "weak.jsonl").write_text("".join(json.dumps(
+        {"repo": "w/lib", "number": i, "stratum": "A" if i == 0 else "B"})
+        + "\n" for i in range(2)))
+    (sets / "strong.jsonl").write_text("")
+    # only PR 0 scored — PR 1 (stratum B) missing from the run
+    store.ingest(_write(tmp_path, [
+        _rec("w/lib", 0, comments=1, matched=0, gt=2, matched_gt=1)]),
+        "v1", db)
+    rc = store.main(["--db", str(db), "gates", "--version", "v1",
+                     "--sets", str(sets)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "weak-set recall: n/a (1/2 weak PRs scored)" in out
+
+
+def test_duplicate_verdict_rejected(tmp_path):
+    """A file carrying two verdicts for the same comment — even with
+    different verdicts — is one comment judged twice. The table PK
+    would catch it as a raw IntegrityError; the trust boundary
+    reports its own violations uniformly instead, and stores nothing."""
+    db = tmp_path / "scores.db"
+    store.ingest(_write(tmp_path, [_titled_rec(["c0", "c1"])], "run.jsonl"),
+                 "v1", db)
+    v = tmp_path / "verdicts.jsonl"
+    v.write_text(json.dumps({"repo": "o/r", "number": 1, "title": "c0",
+                             "verdict": "tp"}) + "\n"
+                 + json.dumps({"repo": "o/r", "number": 1, "title": "c0",
+                               "verdict": "noise"}) + "\n")
+    with pytest.raises(ValueError, match="judged once"):
+        store.ingest_adjudications(v, "v1", db)
+    assert store.adjudication_summary(db, "v1") == {}  # nothing stored
 
 
 def test_gates_strong_regression_detected(tmp_path):

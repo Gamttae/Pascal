@@ -8,7 +8,13 @@ billing the default route. The supported mechanism is the top-level
 ``provider`` body field: ``{"only": [slug], "allow_fallbacks": false}``.
 
 The catalog is ``GET {base_url}/models/{model}/endpoints`` — every
-provider serving the model with its own per-token pricing. The pin picks
+provider serving the model with its own per-token pricing. It keys on
+the FULL model ref: variant suffixes own their endpoint lists
+(``:free``, ``:floor`` and ``:batch`` each serve a different — for
+:batch, half-price — provider set; verified live), and a variant with
+an empty catalog simply does not rank rather than inheriting the base
+id's prices (the incident where a free variant priced at the paid
+base's $1.08/Mtok). The pin picks
 the cheapest by blended rate: equal weight on prompt and completion
 price. Equal weights match the measured workload: the largest real
 prompts were 14.2K tokens in / 15.4K out (reasoning is billed as
@@ -134,21 +140,12 @@ def is_openrouter(base_url: str) -> bool:
     return "openrouter.ai" in base_url
 
 
-def _catalog_model_id(model: str) -> str:
-    """The catalog key for a model ref.
-
-    ``:floor``-style suffixes are routing hints, not catalog keys — but
-    ``:free`` is a distinct zero-priced variant with its OWN endpoint list
-    (the base id's catalog reports the paid endpoints' prices, which would
-    misrank a free model and could even cap-refuse it).
-    """
-    if model.endswith(":free"):
-        return model
-    return model.split(":", 1)[0]
-
-
 def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
     """Every OpenRouter provider serving ``model``, or [] if unknown.
+
+    ``model`` is used verbatim as the catalog key: variants own their
+    endpoint lists (``:free``, ``:floor``, ``:batch``), so stripping a
+    suffix would read the base id's catalog and misprice the variant.
 
     ANY failure — network, parse, or an unexpected payload shape (valid
     JSON that is not an object, a ``data`` field that is not a dict) —
@@ -159,7 +156,7 @@ def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
     price refusing the route — is raised anywhere in this module, and it
     never originates here.
     """
-    url = f"{base_url.rstrip('/')}/models/{_catalog_model_id(model)}/endpoints"
+    url = f"{base_url.rstrip('/')}/models/{model}/endpoints"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
     try:
         with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:

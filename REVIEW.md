@@ -95,6 +95,12 @@ finding regardless of what else it improves:
   false against everything and would silently win `min()`.
 - **A hard per-request timeout is mandatory.** Without it a
   provider-side queue wedge presents as a live run making zero progress.
+- **Never two batch submissions for one review request.** The batch
+  ledger (engine/batch.py) claims each response-cache key once with an
+  atomic O_EXCL create; an open claim is adopted and polled, never
+  resubmitted; a claim whose submission's fate is unknown (crash
+  window) blocks batch for that one key permanently — the money risk of
+  a repeat outweighs one key's batch availability.
 - **The ROUTES table mirrors `~/.hermes/config.yaml`.** A new provider
   or model is a reviewed decision: edit the table AND the config
   together, never one.

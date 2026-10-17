@@ -55,6 +55,29 @@ under any member bills $0 and is served as-is, so a price flip reuses it
 instead of re-billing the corpus, and an over-cap winner never strands a
 free cached answer behind it.
 
+A **`:batch` ref** (e.g. `anthropic/claude-haiku-5.5:batch`) is served by
+OpenRouter's asynchronous Batch API at ~50% of the per-token rate — the
+sync endpoint 404s those refs (verified live). When a `:batch` ref wins
+the price ranking, the engine submits it as a one-request batch, polls
+until it completes or `REVIEW_BATCH_WAIT_S` (default 1800s) expires, and
+files the answer into the same response cache — the transition is purely
+price-driven per call: standard winner → sync RPC, batch winner → batch
+pipeline. An expired batch behaves like a slow route (the chain answers
+with the next standard route) and its claim is kept; reconcile at the
+next `chat()` entry — or `python -m engine.batch`, cron-able — files the
+answer when it lands, and the member sweep serves it at $0 ever after.
+**Never two submissions for one request**: the batch ledger
+(`data/batch/`) claims each cache key once with an atomic O_EXCL create;
+an open claim is adopted and polled, never resubmitted; a claim whose
+submission's fate is unknown (crash window — the batch list API cannot
+find it) permanently blocks batch for that one key rather than risking a
+repeat, and the error names the claim file for a deliberate operator
+reset. A failed batch or per-request failure clears the claim (one retry
+allowed); purged results (410) keep it (the batch billed). The cap
+gates submissions identically — an over-cap batch is never submitted.
+Typical batch latency is minutes (a one-request haiku batch completed in
+~4.7 min live); OpenRouter's window is 24h.
+
 `REVIEW_MAX_BLENDED_RATE` (default `0.3`, in **$ per million tokens**,
 blended 50/50 prompt/completion) is the cost guardrail: when the catalog
 is readable and even the cheapest eligible candidate is priced above the

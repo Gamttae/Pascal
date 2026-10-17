@@ -1,11 +1,12 @@
 """TDD for engine.client: caching, lazy SDK import, and route fallthrough."""
-import hashlib
 import json
 import sys
 import types
 
 import pytest
 
+from engine import batch
+from engine import cache
 from engine import client as client_mod
 from engine import providers
 from engine.config import Route, Settings
@@ -297,10 +298,8 @@ def test_group_selects_cheapest_pins_provider_and_caches_under_it(
     assert seen["model"] == "pricey-model"
     assert seen["extra_body"]["provider"] == {"only": ["Cheap"],
                                               "allow_fallbacks": False}
-    key = hashlib.sha1(
-        ("pricey-model::v1::None::"
-         + json.dumps([{"role": "user", "content": "hi"}], sort_keys=True)).encode()
-    ).hexdigest()
+    key = cache.cache_key("pricey-model", "v1", None,
+                          [{"role": "user", "content": "hi"}])
     assert (tmp_path / "data" / "cache" / f"{key}.json").exists()
 
 
@@ -407,7 +406,7 @@ def test_single_model_openrouter_over_cap_raises(tmp_path, monkeypatch):
 
 
 def _seed_cache(tmp_path, model, prompt_version, reasoning, messages, content):
-    key = client_mod._cache_key(model, prompt_version, reasoning, messages)
+    key = cache.cache_key(model, prompt_version, reasoning, messages)
     d = tmp_path / "data" / "cache"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{key}.json").write_text(json.dumps({"content": content}))
@@ -471,3 +470,127 @@ def test_group_survives_raising_catalog_unpinned(tmp_path, monkeypatch):
     assert out == "[]"                       # answered
     assert seen.get("n") == 1                 # one unpinned RPC on the first member
     assert "provider" not in seen.get("extra_body", {})   # unpinned, no pin attempted
+
+
+# ── batch winners (engine/batch.py) ───────────────────────────────────
+
+def test_batch_winner_goes_through_the_batch_api(tmp_path, monkeypatch):
+    """A :batch ref that wins the price ranking rides the Batch API, not
+    the sync endpoint — the transition is price-driven per call."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    calls = {}
+
+    def fake_batch_call(**kw):
+        calls.update(kw)
+        return "batch-answer"
+    monkeypatch.setattr(client_mod.batch, "call", fake_batch_call)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("m/x:batch", "Anthropic", 0.00000015))
+
+    msgs = [{"role": "user", "content": "hi"}]
+    out = client_mod.chat(msgs,
+                          _settings(routes=(_group_route(["m/x", "m/x:batch"]),)),
+                          "v1")
+
+    assert out == "batch-answer"
+    assert seen.get("n", 0) == 0                # zero sync RPCs
+    assert calls["model"] == "m/x:batch"
+    assert calls["provider_only"] == ["Anthropic"]        # pin from ranking
+    assert calls["wait_s"] == 1800.0                      # default budget
+    assert calls["custom_id"] == cache.cache_key("m/x:batch", "v1", None, msgs)
+    assert cache.read(calls["custom_id"]) == "batch-answer"  # filed + cached
+
+
+def test_batch_pending_falls_through_to_next_route(tmp_path, monkeypatch):
+    """A batch still open when the wait budget expires behaves like a slow
+    route: the chain answers with the next standard route."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+
+    def pending(**kw):
+        raise batch.BatchPendingError("still open")
+    monkeypatch.setattr(client_mod.batch, "call", pending)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("m/x:batch", "Anthropic", 0.00000015))
+    routes = (_group_route(["m/x:batch", "m/x"]),
+              _group_route(["fallback-model"], provider="nvidia",
+                           base_url="https://integrate.api.nvidia.com/v1"))
+
+    out = client_mod.chat([{"role": "user", "content": "hi"}],
+                          _settings(routes=routes), "v1")
+
+    assert out == "[]" and seen["model"] == "fallback-model"
+
+
+def test_batch_winner_over_cap_never_submits(tmp_path, monkeypatch):
+    """The cap gate runs BEFORE the batch branch — an over-cap batch is
+    never submitted."""
+    monkeypatch.chdir(tmp_path)
+
+    def fail(**kw):
+        raise AssertionError("over-cap batch must never be submitted")
+    monkeypatch.setattr(client_mod.batch, "call", fail)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("m/x:batch", "Anthropic", 0.0000005))
+
+    with pytest.raises(providers.OverBudgetError):
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}],
+            _settings(routes=(_group_route(["m/x", "m/x:batch"]),),
+                      max_rate=0.3), "v1")
+
+
+def test_single_model_batch_route_uses_the_batch_api(tmp_path, monkeypatch):
+    """A lone :batch route also flows through the batch path — the sync
+    endpoint 404s those refs; the pin re-resolves from the batch catalog
+    (which also cap-checks it)."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    calls = {}
+
+    def fake_batch_call(**kw):
+        calls.update(kw)
+        return "batch-answer"
+    monkeypatch.setattr(client_mod.batch, "call", fake_batch_call)
+    monkeypatch.setattr(client_mod.providers, "provider_pin",
+                        lambda *a, **kw: {"provider": {"only": ["Anthropic"],
+                                                        "allow_fallbacks": False}})
+
+    routes = (Route(provider="openrouter", base_url="https://openrouter.ai/api/v1",
+                   api_key="k", models=("m/x:batch",)),)
+    out = client_mod.chat([{"role": "user", "content": "hi"}],
+                          _settings(routes=routes), "v1")
+
+    assert out == "batch-answer"
+    assert calls["provider_only"] == ["Anthropic"]    # pin re-resolved
+    assert seen.get("n", 0) == 0
+
+
+def test_chat_reconciles_open_batches(tmp_path, monkeypatch):
+    """chat() entry reconciles the ledger (with the first OpenRouter
+    route's credentials) so answers that landed are filed before the
+    sweep — and never when no OpenRouter route exists."""
+    monkeypatch.chdir(tmp_path)
+    _install_fake_openai(monkeypatch, {})
+    n = {"calls": 0}
+
+    def fake_reconcile(base_url, api_key):
+        n["calls"] += 1
+        assert base_url == "https://openrouter.ai/api/v1"
+        return []
+    monkeypatch.setattr(client_mod.batch, "reconcile", fake_reconcile)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("m/b", "B", 0.0000001))
+
+    client_mod.chat([{"role": "user", "content": "hi"}],
+                    _settings(routes=(_group_route(["m/a", "m/b"]),)), "v1")
+    assert n["calls"] == 1
+
+    nv = (Route(provider="nvidia", base_url="https://integrate.api.nvidia.com/v1",
+                api_key="k", models=("m/nv",)),)
+    client_mod.chat([{"role": "user", "content": "hi"}], _settings(routes=nv), "v2")
+    assert n["calls"] == 1                    # unchanged — no OpenRouter route

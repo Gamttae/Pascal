@@ -213,18 +213,33 @@ def test_provider_pin_none_when_catalog_empty(monkeypatch):
     assert providers.provider_pin("https://openrouter.ai/api/v1", "m/x", "k") is None
 
 
-def test_catalog_model_id_strips_suffix():
-    assert providers._catalog_model_id("z-ai/glm-5.3-flash:floor") == "z-ai/glm-5.3-flash"
-    assert providers._catalog_model_id("z-ai/glm-5.3-flash") == "z-ai/glm-5.3-flash"
+def test_catalog_keys_on_the_full_model_ref(monkeypatch):
+    """Variants own their endpoint lists (:free/:floor/:batch verified
+    live; a suffix must never be stripped or the variant would inherit
+    the base id's prices)."""
+    seen = {}
 
+    class _Resp:
+        def __init__(self):
+            self._b = b'{"data": {"endpoints": []}}'
 
-def test_catalog_model_id_keeps_free_variant():
-    """``:free`` is a distinct zero-priced variant with its own endpoint
-    list — the base id's catalog reports the PAID endpoints' prices, which
-    misranked a free candidate (found live: the free variant priced at the
-    base model's $1.08/Mtok)."""
-    assert providers._catalog_model_id("nvidia/nemotron-3-ultra-550b-a55b:free") \
-        == "nvidia/nemotron-3-ultra-550b-a55b:free"
+        def read(self):
+            return self._b
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        return _Resp()
+    monkeypatch.setattr(providers.urllib.request, "urlopen", fake_urlopen)
+    providers.fetch_endpoints(
+        "https://openrouter.ai/api/v1", "nvidia/nemotron-3-ultra-550b-a55b:free", "k")
+    assert seen["url"].endswith(
+        "/models/nvidia/nemotron-3-ultra-550b-a55b:free/endpoints")
 
 
 def test_select_target_prices_free_variant_from_its_own_catalog(monkeypatch):

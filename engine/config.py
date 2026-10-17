@@ -49,7 +49,6 @@ ROUTES: list[RouteSpec] = [
     # RouteSpec(provider, base_url, model(s), key_env, allowed_providers=())
     RouteSpec("nous", "https://inference-api.nousresearch.com/v1", "stepfun/step-5-preview:free", "NOUS_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "stepfun-ai/step-5-preview", "NVIDIA_API_KEY"),
-    RouteSpec("nous", "https://inference-api.nousresearch.com/v1", "stealth/space-bunny-alpha", "NOUS_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "moonshotai/kimi-k3", "NVIDIA_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3", "NVIDIA_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "deepseek-ai/deepseek-v4.1-flash", "NVIDIA_API_KEY"),
@@ -58,6 +57,9 @@ ROUTES: list[RouteSpec] = [
     RouteSpec("openrouter", "https://openrouter.ai/api/v1", "nvidia/nemotron-3-ultra-550b-a55b:free", "OPENROUTER_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA_API_KEY"),
     RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "muse-spark-open", "EXPERIENTIAL_API_KEY"),
+    RouteSpec("openrouter", "https://openrouter.ai/api/v1",
+          ["z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash", "anthropic/claude-haiku-5.5:batch"],
+          "OPENROUTER_API_KEY", ()),
 ]
 
 # Legacy single-route knobs (kept working: they pin the chain to one entry).
@@ -229,6 +231,11 @@ class Settings:
     timeout_s: float = 1200.0  # per-request LLM timeout; see client.py
     routes: tuple[Route, ...] = ()
     max_blended_rate: float = DEFAULT_MAX_BLENDED_RATE  # $/Mtok; see client.py
+    # How long a :batch winner may hold the call while its batch runs
+    # (minutes typically; OpenRouter's window is 24h). Expired → the
+    # route falls through to the next standard route; the claim is kept
+    # and the answer is filed by a later reconcile.
+    batch_wait_s: float = 1800.0
 
     @classmethod
     def from_env(
@@ -239,6 +246,7 @@ class Settings:
         reasoning: str | None = None,
         timeout_s: float | None = None,
         max_blended_rate: float | None = None,
+        batch_wait_s: float | None = None,
     ) -> "Settings":
         load_dotenv()
         routes = _resolve_routes(
@@ -272,6 +280,11 @@ class Settings:
                 max_blended_rate
                 if max_blended_rate is not None
                 else float(os.environ.get("REVIEW_MAX_BLENDED_RATE",
-                                          str(DEFAULT_MAX_BLENDED_RATE)))
+                                         str(DEFAULT_MAX_BLENDED_RATE)))
+            ),
+            batch_wait_s=(
+                batch_wait_s
+                if batch_wait_s is not None
+                else float(os.environ.get("REVIEW_BATCH_WAIT_S", "1800"))
             ),
         )

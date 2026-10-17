@@ -1,7 +1,8 @@
 """LLM call with an on-disk response cache and rate-limit retry.
 
-Cache key = sha1(model + prompt_version + reasoning + messages). Iterating on
-the gate (min_confidence, allow_nits) or dedupe needs zero new API calls;
+The cache (engine/cache.py) keys answers by
+sha1(model + prompt_version + reasoning + messages). Iterating on the
+gate (min_confidence, allow_nits) or dedupe needs zero new API calls;
 bumping PROMPT_VERSION or changing the model invalidates the cache
 automatically. The key carries the model id, so a route that answered is
 cached under its own model and a fallback answer is never filed under the
@@ -24,6 +25,17 @@ selects its concrete model per call the same way: the cheapest eligible
 endpoint across all candidates carries the RPC, with the answer cached
 under that model.
 
+Batch: a ``:batch`` ref that wins the price ranking rides the
+asynchronous Batch API (engine/batch.py) at ~50% per-token cost instead
+of the synchronous endpoint, which 404s those refs. The transition is
+per-call and price-driven — standard winner → sync RPC, batch winner →
+submit/poll/file — with the same cap gate in front of both (an over-cap
+batch is never submitted) and the same response cache behind both (a
+retrieved batch answer is served at $0 by the member sweep ever after).
+A batch still open when the wait budget expires falls through to the
+next route like any other slow route; its claim is kept and the answer is
+filed by reconcile() at the next chat() entry or ``python -m engine.batch``.
+
 Cost cap: the blended rate of a priced candidate is checked against
 Settings.max_blended_rate only when an RPC would actually be sent — after
 the cache is consulted across EVERY group member (an already-paid answer
@@ -38,7 +50,9 @@ Retry: free-tier providers rate-limit aggressively and queue concurrent
 requests by holding the connection open. The benchmark runs thousands of
 calls, so transient failures (429/5xx/timeouts) are retried with
 exponential backoff. Only successful responses are cached, so a retry
-is never billed twice.
+is never billed twice. Batch submissions are exempt from this retry
+loop by design — a resubmit after an ambiguous failure is exactly the
+duplicate the batch ledger exists to prevent (engine/batch.py).
 
 A hard request timeout is mandatory, not defensive:
 without it, a provider-side queue wedge blocks every worker thread in an
@@ -53,34 +67,16 @@ converts every long request into timeout-retry churn.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import random
 import time
-from pathlib import Path
 
-from . import providers
+from . import batch, cache, providers
 from .config import Route, Settings
 
 logger = logging.getLogger(__name__)
 
-CACHE_DIR = Path("data/cache")
 MAX_ATTEMPTS = 6
-
-
-def _cache_key(model: str, prompt_version: str, reasoning: str | None,
-               messages: list[dict]) -> str:
-    payload = json.dumps(messages, sort_keys=True)
-    return hashlib.sha1(
-        f"{model}::{prompt_version}::{reasoning}::{payload}".encode()).hexdigest()
-
-
-def _cached(key: str) -> str | None:
-    cache_file = CACHE_DIR / f"{key}.json"
-    if cache_file.exists():
-        return json.loads(cache_file.read_text())["content"]
-    return None
 
 
 def _resolve_target(route: Route, messages: list[dict],
@@ -115,13 +111,41 @@ def _resolve_target(route: Route, messages: list[dict],
 
 
 def _call_route(route: Route, messages: list[dict], settings: Settings,
-                model: str, slug: str | None, rate: float | None) -> str:
+                model: str, slug: str | None, rate: float | None,
+                prompt_version: str) -> str:
     """One route, full retry policy. Raises the last error if exhausted."""
     from openai import OpenAI  # lazy: unit tests never need the SDK installed
 
     # Cap gate: after the cache check in chat(), so a cached answer is
-    # never discarded for today's price. Known over-cap rate → refuse.
+    # never discarded for today's price. Known over-cap rate → refuse —
+    # for batch targets this runs BEFORE any submission.
     providers.check_rate(rate, settings.max_blended_rate / 1_000_000)
+
+    if model.endswith(":batch"):
+        # A ``:batch`` ref cannot ride the sync endpoint (404 — verified
+        # live); it goes through the Batch API at ~50% per-token cost.
+        # The winner's slug pins the provider it was priced on; a target
+        # without a slug re-resolves the pin from the batch catalog,
+        # which also cap-checks it (OverBudgetError refuses).
+        only = [slug] if slug is not None else None
+        if only is None:
+            pin = providers.provider_pin(
+                route.base_url, model, route.api_key or "",
+                providers.estimate_prompt_tokens(messages),
+                allowed_providers=route.allowed_providers,
+                max_rate=settings.max_blended_rate / 1_000_000)
+            if pin is not None:
+                only = pin["provider"]["only"]
+        request_body: dict = {"messages": messages, "temperature": 0}
+        if settings.reasoning:
+            # OpenRouter unified reasoning param; unsupported models drop it.
+            request_body["reasoning"] = {"effort": settings.reasoning}
+        return batch.call(
+            base_url=route.base_url, api_key=route.api_key or "", model=model,
+            custom_id=cache.cache_key(model, prompt_version,
+                                      settings.reasoning, messages),
+            request_body=request_body, provider_only=only,
+            wait_s=settings.batch_wait_s)
 
     client = OpenAI(base_url=route.base_url, api_key=route.api_key or "missing-key")
     kwargs = {"model": model, "messages": messages, "temperature": 0}
@@ -169,29 +193,38 @@ def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
     member's cached answer is served before ranking: it bills $0 and
     dominates any priced RPC, so a price flip reuses the already-paid
     answer instead of re-billing, and an over-cap winner never strands
-    a free cached answer behind it.
+    a free cached answer behind it. Open batch answers are reconciled
+    on entry, so an answer that landed since the last call is filed (and
+    served by this call's sweep) before anything new is billed.
     """
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     routes = settings.routes or (
         Route(provider="legacy", base_url=settings.base_url,
               models=(settings.model,), api_key=settings.api_key),
     )
+    or_route = next((r for r in routes
+                     if providers.is_openrouter(r.base_url)), None)
+    if or_route is not None:
+        try:
+            batch.reconcile(or_route.base_url, or_route.api_key)
+        except Exception as e:  # noqa: BLE001 — ledger housekeeping never blocks
+            logger.warning("batch reconcile failed (%s) — continuing", e)
     last_err: Exception | None = None
     for route in routes:
         for member in route.models:
-            hit = _cached(_cache_key(member, prompt_version,
-                                     settings.reasoning, messages))
+            hit = cache.read(cache.cache_key(member, prompt_version,
+                                             settings.reasoning, messages))
             if hit is not None:
                 return hit
         try:
             model, slug, rate = _resolve_target(route, messages)
-            content = _call_route(route, messages, settings, model, slug, rate)
+            content = _call_route(route, messages, settings, model, slug, rate,
+                                  prompt_version)
         except Exception as e:  # noqa: BLE001 — try the next route in the chain
             last_err = e
             logger.warning("route %s@%s failed (%s) — trying next route",
                            route.model, route.provider, e)
             continue
-        key = _cache_key(model, prompt_version, settings.reasoning, messages)
-        (CACHE_DIR / f"{key}.json").write_text(json.dumps({"content": content}))
+        cache.write(cache.cache_key(model, prompt_version,
+                                    settings.reasoning, messages), content)
         return content
     raise last_err if last_err else RuntimeError("no routes configured")

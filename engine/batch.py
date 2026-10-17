@@ -1,0 +1,351 @@
+"""OpenRouter Batch API: half-price inference for the cheap-slow tier.
+
+A ``:batch`` model ref (e.g. ``anthropic/claude-haiku-5.5:batch``) cannot
+be served by the synchronous chat/completions endpoint — OpenRouter 404s
+it (verified live) — it is served by the asynchronous Batch API instead:
+``POST /batches`` with a ``requests`` array returns ``202`` and a batch
+id, results are polled via ``GET /batches/{id}`` and come back inline
+keyed by ``custom_id`` — typically minutes, 24h at the latest, billed at
+~50% of the per-token rate. The engine treats a ``:batch`` ref that wins
+a group's price ranking exactly like a standard winner: client.chat
+resolves targets identically and only branches here AFTER the cost cap,
+so an over-cap batch is never submitted.
+
+Never two submissions for one review request — the hard invariant:
+
+- ``custom_id`` IS the response-cache key (engine.cache.cache_key), so
+  request identity is the same string the cache already uses.
+- Before submitting, a claim file (``data/batch/<key>.json``) is created
+  atomically with O_EXCL — cross-process mutual exclusion. A claim with
+  a recorded batch_id is adopted (polled), never resubmitted.
+- The claim is written BEFORE the POST, recording ``batch_id: null``. If
+  the process dies between the POST and recording the id, the batch is
+  unfindable (the list endpoint does not expose custom_id — verified
+  live), so an unresolved claim is NEVER auto-resubmitted: that one key
+  permanently loses batch eligibility (the standard route chain still
+  answers it; the orphaned batch, if any, was one tiny inference). The
+  error message names the claim file so an operator who knows the POST
+  failed can delete it deliberately.
+- Definitive synchronous rejections (400/404/422 — nothing was
+  persisted) clear the claim and allow a later resubmit; ambiguous
+  failures (transport errors, 5xx) keep it. A batch whose inference
+  failed (per-request error, failed/cancelled/expired status) also
+  clears — it produced no answer, so a retry is not a repeat. A batch
+  whose results were purged (410) keeps the claim: it billed, so
+  submitting again WOULD be a repeat.
+
+Completed answers are filed into the response cache under the same key,
+so client.chat's member sweep serves them at $0 ever after — including
+answers retrieved here after chat() had already fallen through to a
+standard route. reconcile() runs at chat() entry and via
+``python -m engine.batch`` (cron-able), so a paid answer never rots.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from . import cache, providers
+from .config import Settings
+
+logger = logging.getLogger(__name__)
+
+LEDGER_DIR = Path("data/batch")
+POLL_INTERVAL_S = 15.0
+_TIMEOUT_S = 30.0
+
+# Batch statuses that mean the request will never produce an answer.
+_FINAL_DEAD = ("failed", "cancelled", "expired")
+
+
+class BatchError(Exception):
+    """The batch route cannot answer this request — fall through the chain."""
+
+
+class BatchPendingError(Exception):
+    """The wait budget expired with the batch still open; the claim is kept."""
+
+
+class BatchRequestError(BatchError):
+    """The batch's inference for this request failed (no answer was
+    produced) — the claim is cleared, so one later retry is allowed."""
+
+
+def _http(method: str, base_url: str, api_key: str, path: str,
+          body: dict | None = None) -> tuple[int, dict | None]:
+    """One Batch API call → (status, parsed body or None).
+
+    Transport failures (URLError, OSError, timeouts) propagate to the
+    caller — submit treats them as ambiguous (fate unknown), poll treats
+    them as transient blips.
+    """
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}{path}",
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={"Authorization": f"Bearer {api_key}",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+            raw = resp.read()
+            return resp.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read())
+        except Exception:  # noqa: BLE001 — unreadable error body
+            return e.code, None
+
+
+def _batch_of(body) -> dict:
+    """The batch object, whether wrapped in ``data`` or at the top level."""
+    if isinstance(body, dict):
+        inner = body.get("data")
+        if isinstance(inner, dict):
+            return inner
+    return body if isinstance(body, dict) else {}
+
+
+def _status_of(status: int, body) -> str | None:
+    """The batch's status string, or None when unreadable/not-yet-ready.
+
+    None covers the observed transient right after submit (an error body
+    before the batch is readable) and any unexpected shape — the poller
+    retries until the deadline; only statuses are definitive.
+    """
+    s = _batch_of(body).get("status")
+    return s if isinstance(s, str) else None
+
+
+def _claim_path(key: str) -> Path:
+    return LEDGER_DIR / f"{key}.json"
+
+
+def _read_claim(key: str) -> dict | None:
+    try:
+        return json.loads(_claim_path(key).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _create_claim(key: str) -> bool:
+    """Atomically claim the key for a submission. False if already claimed.
+
+    O_EXCL makes the create cross-process safe: exactly one caller ever
+    submits for a key; every other caller adopts or stands down.
+    """
+    LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(_claim_path(key), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(
+            {"custom_id": key, "batch_id": None, "created_at": time.time()}))
+    return True
+
+
+def _record(key: str, batch_id: str) -> None:
+    """Record the batch id on OUR claim (atomic replace; the claimant is
+    the only writer, and only between create and submit)."""
+    tmp = _claim_path(key).with_suffix(".tmp")
+    tmp.write_text(json.dumps(
+        {"custom_id": key, "batch_id": batch_id, "created_at": time.time()}))
+    os.replace(tmp, _claim_path(key))
+
+
+def _clear(key: str) -> None:
+    try:
+        _claim_path(key).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _extract(body, batch_id: str, custom_id: str) -> str:
+    """The assistant content for ``custom_id`` from a completed batch.
+
+    BatchRequestError → the request ran and failed (claim clears, one
+    retry allowed); plain BatchError → the completed batch has no result
+    for us at all, a state that must not trigger a resubmit (claim kept).
+    """
+    for r in _batch_of(body).get("results") or []:
+        if not isinstance(r, dict) or r.get("custom_id") != custom_id:
+            continue
+        if r.get("error"):
+            raise BatchRequestError(
+                f"batch {batch_id} request failed: {r['error']}")
+        inner = (r.get("response") or {}).get("body") or {}
+        choices = inner.get("choices") or []
+        if not choices:
+            raise BatchRequestError(
+                f"batch {batch_id} returned no choices for {custom_id}")
+        content = (choices[0].get("message") or {}).get("content") or ""
+        return content
+    raise BatchError(f"completed batch {batch_id} has no result for {custom_id}")
+
+
+def call(base_url: str, api_key: str, model: str, custom_id: str,
+         request_body: dict, provider_only: list[str] | None = None,
+         wait_s: float = 1800.0) -> str:
+    """Answer one request through the Batch API, durably and idempotently.
+
+    Adopts an open claim for ``custom_id`` (never resubmits one), submits
+    with the claim recorded first, polls until the batch is final or the
+    wait budget expires, files the answer into the response cache, and
+    returns it. BatchPendingError keeps the claim — a later reconcile()
+    files the answer — while BatchError means this route should fall
+    through to the next standard route.
+
+    The batch-level model is the BASE slug (the ``:batch`` suffix selects
+    the endpoint variant; verified live). ``request_body`` follows the
+    chat-completions shape; it must NOT set ``model`` (it inherits the
+    batch-level value) or ``stream`` (rejected in batch).
+    """
+    claim = _read_claim(custom_id)
+    if claim is not None and not claim.get("batch_id"):
+        # Unresolved crash window (or a concurrent claimant mid-submit):
+        # the fate of a previous POST may be unknown, and the list
+        # endpoint cannot find it — never resubmit. The chain answers.
+        raise BatchError(
+            f"unresolved batch claim for {custom_id} — a previous submit's "
+            f"fate is unknown; refusing to resubmit. Delete "
+            f"{_claim_path(custom_id)} to reset if you know it failed.")
+    batch_id = (claim or {}).get("batch_id")
+    if batch_id is None:
+        if not _create_claim(custom_id):
+            raise BatchError(
+                f"another process just claimed {custom_id} — standing down")
+        # Field order is load-bearing: the API stream-parses and rejects
+        # a body whose `requests` array appears before endpoint/model.
+        payload: dict = {"endpoint": "/v1/chat/completions",
+                         "model": model.split(":", 1)[0]}
+        if provider_only:
+            payload["provider"] = {"only": list(provider_only)}
+        payload["requests"] = [{"custom_id": custom_id, "body": request_body}]
+        try:
+            status, body = _http("POST", base_url, api_key, "/batches", payload)
+        except Exception as e:  # noqa: BLE001 — ambiguous fate: claim kept
+            raise BatchError(f"batch submit failed ambiguously: {e}") from e
+        if status in (400, 404, 422):
+            # Definitive synchronous rejection — nothing was persisted.
+            _clear(custom_id)
+            raise BatchError(f"batch submit rejected (HTTP {status}): "
+                             f"{json.dumps(body)[:200]}")
+        batch_id = _batch_of(body).get("id") if body else None
+        if status != 202 or not batch_id:
+            # 5xx or a body without an id: the batch may exist — keep the
+            # claim and let the chain answer this request.
+            raise BatchError(f"batch submit returned HTTP {status} "
+                             f"without a usable id")
+        _record(custom_id, batch_id)
+        logger.info("batch %s submitted for %s via %s", batch_id, custom_id, model)
+
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            status, body = _http(
+                "GET", base_url, api_key, f"/batches/{batch_id}")
+        except Exception as e:  # noqa: BLE001 — poll blips are transient
+            logger.warning("batch %s poll failed (%s) — retrying", batch_id, e)
+            status, body = 0, None          # 0 is never a real status
+        if status == 410:
+            # Results purged after retention: the batch billed, so a
+            # resubmit would be a repeat — keep the claim forever.
+            raise BatchError(f"batch {batch_id} results are gone (410)")
+        s = _status_of(status, body)
+        if s == "completed":
+            try:
+                content = _extract(body, batch_id, custom_id)
+            except BatchRequestError:
+                _clear(custom_id)          # no answer produced — retry ok
+                raise
+            _clear(custom_id)
+            cache.write(custom_id, content)
+            return content
+        if s in _FINAL_DEAD:
+            _clear(custom_id)              # no answer will ever come
+            raise BatchError(f"batch {batch_id} {s}")
+        if time.monotonic() >= deadline:
+            raise BatchPendingError(
+                f"batch {batch_id} still open after {wait_s}s — claim kept; "
+                f"a later reconcile files the answer when it lands")
+        time.sleep(POLL_INTERVAL_S)
+
+
+def reconcile(base_url: str, api_key: str) -> list[str]:
+    """Poll every open claim once; file completed answers into the cache.
+
+    Returns the custom_ids filed this pass. Unresolved claims (no batch
+    id) are skipped — never resubmitted. A claim whose answer is already
+    cached is dropped. Runs at chat() entry (answers land before the
+    member sweep can use them) and via ``python -m engine.batch``.
+    """
+    filed = []
+    LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+    for p in sorted(LEDGER_DIR.glob("*.json")):
+        if p.suffix == ".tmp":
+            continue
+        try:
+            claim = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        key, batch_id = claim.get("custom_id"), claim.get("batch_id")
+        if not key or not batch_id:
+            continue
+        if cache.read(key) is not None:
+            _clear(key)                    # already filed — drop the claim
+            continue
+        try:
+            status, body = _http(
+                "GET", base_url, api_key, f"/batches/{batch_id}")
+        except Exception as e:  # noqa: BLE001 — next pass retries
+            logger.warning("batch reconcile poll failed for %s (%s)", batch_id, e)
+            continue
+        if status == 410:
+            logger.warning("batch %s results are gone (410) — claim kept", batch_id)
+            continue
+        s = _status_of(status, body)
+        if s in _FINAL_DEAD:
+            logger.warning("batch %s %s — claim cleared", batch_id, s)
+            _clear(key)
+            continue
+        if s != "completed":
+            continue
+        try:
+            content = _extract(body, batch_id, key)
+        except BatchRequestError as e:
+            logger.warning("batch %s: %s — claim cleared", batch_id, e)
+            _clear(key)
+            continue
+        except BatchError as e:
+            logger.warning("batch %s: %s — claim kept", batch_id, e)
+            continue
+        cache.write(key, content)
+        _clear(key)
+        filed.append(key)
+        logger.info("batch %s answered %s — filed into the response cache",
+                    batch_id, key)
+    return filed
+
+
+def main() -> int:
+    """``python -m engine.batch`` — reconcile every open claim once."""
+    settings = Settings.from_env()
+    route = next((r for r in settings.routes
+                  if providers.is_openrouter(r.base_url) and r.api_key), None)
+    if route is None:
+        print("no keyed OpenRouter route — nothing to reconcile")
+        return 0
+    filed = reconcile(route.base_url, route.api_key)
+    print(f"reconciled: {len(filed)} answer(s) filed into the response cache")
+    for k in filed:
+        print(f"  filed {k}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

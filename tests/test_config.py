@@ -49,7 +49,11 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
         ("nvidia", "z-ai/glm-5.3-flash"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
+        # the OpenRouter route group — one chain position, mirror = first candidate
+        ("openrouter", "z-ai/glm-5.3"),
     ]
+    assert s.routes[-1].models == ("z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash",
+                                   "anthropic/claude-haiku-5.5:batch")
     # the unkeyed nous/experiential routes are skipped, not invented
     assert all(r.provider not in ("nous", "experiential") for r in s.routes)
     assert (s.model, s.base_url, s.api_key) == (
@@ -137,7 +141,8 @@ def test_non_openrouter_list_expands_to_ordered_fallbacks(tmp_path, monkeypatch)
     _clear_route_env(monkeypatch)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(config, "ROUTES", [
-        RouteSpec("nvidia", _NV, ["moonshotai/kimi-k3", "z-ai/glm-5.3"], "NVIDIA_API_KEY"),
+        RouteSpec("nvidia", _NV,
+                  ["moonshotai/kimi-k3", "z-ai/glm-5.3"], "NVIDIA_API_KEY"),
     ])
     monkeypatch.setenv("NVIDIA_API_KEY", "nv")
     s = Settings.from_env()
@@ -195,7 +200,7 @@ def test_empty_model_list_is_refused(tmp_path, monkeypatch):
         Settings.from_env()
 
 
-# ── max blended rate ──────────────────────────────────────────────────
+# ── max blended rate / batch wait ─────────────────────────────────────
 
 def test_max_blended_rate_default_env_and_arg(tmp_path, monkeypatch):
     _clear_route_env(monkeypatch)
@@ -205,3 +210,13 @@ def test_max_blended_rate_default_env_and_arg(tmp_path, monkeypatch):
     monkeypatch.setenv("REVIEW_MAX_BLENDED_RATE", "0.5")
     assert Settings.from_env().max_blended_rate == 0.5
     assert Settings.from_env(max_blended_rate=0.1).max_blended_rate == 0.1  # arg wins
+
+
+def test_batch_wait_s_default_env_and_arg(tmp_path, monkeypatch):
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    assert Settings.from_env().batch_wait_s == 1800.0
+    monkeypatch.setenv("REVIEW_BATCH_WAIT_S", "60")
+    assert Settings.from_env().batch_wait_s == 60.0
+    assert Settings.from_env(batch_wait_s=5).batch_wait_s == 5.0  # arg wins

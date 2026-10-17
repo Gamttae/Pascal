@@ -1,20 +1,23 @@
 """TDD for engine.client: caching, lazy SDK import, and route fallthrough."""
+import hashlib
+import json
 import sys
 import types
 
 import pytest
 
 from engine import client as client_mod
+from engine import providers
 from engine.config import Route, Settings
 
 
-def _settings(reasoning=None, routes=None):
+def _settings(reasoning=None, routes=None, max_rate=0.3):
     if routes is None:
         routes = (Route(provider="t", base_url="https://example.invalid/v1",
-                        api_key="k", model="m"),)
+                        api_key="k", models=("m",)),)
     return Settings(base_url=routes[0].base_url, api_key=routes[0].api_key,
                     model=routes[0].model, min_confidence=0.7, allow_nits=False,
-                    reasoning=reasoning, routes=routes)
+                    reasoning=reasoning, routes=routes, max_blended_rate=max_rate)
 
 
 class _FakeCompletions:
@@ -150,9 +153,9 @@ def test_route_failure_falls_through_to_next_route(tmp_path, monkeypatch):
     calls = {"n": 0}
     routes = (
         Route(provider="dead", base_url="https://dead.invalid/v1",
-              api_key="k1", model="dead-model"),
+              api_key="k1", models=("dead-model",)),
         Route(provider="live", base_url="https://live.invalid/v1",
-              api_key="k2", model="live-model"),
+              api_key="k2", models=("live-model",)),
     )
     # fail_n=6 exhausts the dead route's MAX_ATTEMPTS; call 7 hits the live route
     _install_failing_openai(monkeypatch, calls, fail_n=6)
@@ -172,9 +175,9 @@ def test_all_routes_failing_raises(tmp_path, monkeypatch):
     calls = {"n": 0}
     routes = (
         Route(provider="dead", base_url="https://dead.invalid/v1",
-              api_key="k1", model="dead-model"),
+              api_key="k1", models=("dead-model",)),
         Route(provider="dead2", base_url="https://dead2.invalid/v1",
-              api_key="k2", model="dead2-model"),
+              api_key="k2", models=("dead2-model",)),
     )
     _install_failing_openai(monkeypatch, calls, fail_n=10**9)
     with pytest.raises(RuntimeError, match="boom"):
@@ -190,8 +193,8 @@ def test_cached_route_skips_api_without_falling_through(tmp_path, monkeypatch):
     _install_fake_openai(monkeypatch, calls)
     msgs = [{"role": "user", "content": "hi"}]
     routes = (
-        Route(provider="a", base_url="https://a.invalid/v1", api_key="k", model="m"),
-        Route(provider="b", base_url="https://b.invalid/v1", api_key="k", model="m2"),
+        Route(provider="a", base_url="https://a.invalid/v1", api_key="k", models=("m",)),
+        Route(provider="b", base_url="https://b.invalid/v1", api_key="k", models=("m2",)),
     )
     client_mod.chat(msgs, _settings(routes=routes), "v1")
     n_after_first = calls["n"]
@@ -203,7 +206,7 @@ def test_cached_route_skips_api_without_falling_through(tmp_path, monkeypatch):
 
 def _or_route():
     return (Route(provider="openrouter", base_url="https://openrouter.ai/api/v1",
-                  api_key="k", model="m"),)
+                  api_key="k", models=("m",)),)
 
 
 def test_pin_travels_in_extra_body_not_top_level(tmp_path, monkeypatch):
@@ -264,6 +267,140 @@ def test_non_openrouter_route_never_queries_catalog(tmp_path, monkeypatch):
     monkeypatch.setattr(client_mod.providers, "provider_pin", fail)
 
     routes = (Route(provider="nvidia", base_url="https://integrate.api.nvidia.com/v1",
-                    api_key="k", model="m"),)
+                    api_key="k", models=("m",)),)
     client_mod.chat([{"role": "user", "content": "hi"}], _settings(routes=routes), "v1")
     assert calls["n"] == 1
+
+
+# ── route groups (lists of models/providers) ──────────────────────────
+
+def _group_route(models, provider="openrouter",
+                 base_url="https://openrouter.ai/api/v1"):
+    return Route(provider=provider, base_url=base_url, api_key="k",
+                 models=tuple(models))
+
+
+def test_group_selects_cheapest_pins_provider_and_caches_under_it(
+        tmp_path, monkeypatch):
+    """The group answer must be cached under the member that answered —
+    never under the group's first entry."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("pricey-model", "Cheap", 0.0000001))
+
+    client_mod.chat([{"role": "user", "content": "hi"}],
+                    _settings(routes=(_group_route(["cheap-model", "pricey-model"]),)),
+                    "v1")
+
+    assert seen["model"] == "pricey-model"
+    assert seen["extra_body"]["provider"] == {"only": ["Cheap"],
+                                              "allow_fallbacks": False}
+    key = hashlib.sha1(
+        ("pricey-model::v1::None::"
+         + json.dumps([{"role": "user", "content": "hi"}], sort_keys=True)).encode()
+    ).hexdigest()
+    assert (tmp_path / "data" / "cache" / f"{key}.json").exists()
+
+
+def test_group_free_winner_stays_unpinned(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("free-model:free", "Whatever", 0.0))
+
+    client_mod.chat([{"role": "user", "content": "hi"}],
+                    _settings(routes=(_group_route(["free-model:free"]),)), "v1")
+
+    assert seen["model"] == "free-model:free"
+    assert "provider" not in seen.get("extra_body", {})
+
+
+def test_group_over_budget_falls_through_to_next_route(tmp_path, monkeypatch):
+    """A known over-cap rate refuses the route — it never bills — and the
+    chain continues with the next route."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("pricey-model", "P", 0.0000005))  # $0.50/M
+    routes = (_group_route(["cheap-model", "pricey-model"]),
+              _group_route(["fallback-model"], provider="nvidia",
+                           base_url="https://integrate.api.nvidia.com/v1"))
+
+    out = client_mod.chat([{"role": "user", "content": "hi"}],
+                          _settings(routes=routes, max_rate=0.3), "v1")
+
+    assert out == "[]"
+    assert seen["model"] == "fallback-model"
+
+
+def test_group_all_over_budget_raises(tmp_path, monkeypatch):
+    """Every route above the cap: the run fails loudly instead of silently
+    overbilling (mirrors the keyless-run refusal)."""
+    monkeypatch.chdir(tmp_path)
+    calls = {"n": 0}
+    _install_fake_openai(monkeypatch, calls)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("pricey-model", "P", 0.0000005))
+
+    with pytest.raises(providers.OverBudgetError):
+        client_mod.chat([{"role": "user", "content": "hi"}],
+                        _settings(routes=(_group_route(["m/a", "pricey-model"],),
+                                          ), max_rate=0.3), "v1")
+    assert calls["n"] == 0  # refused before any RPC
+
+
+def test_group_without_eligible_endpoint_degrades_to_first_model(
+        tmp_path, monkeypatch):
+    """Selection needs a readable catalog; when nothing ranks, the group's
+    first model runs unpinned — availability beats optimality, same as the
+    single-model unpinned degradation."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: None)
+
+    client_mod.chat([{"role": "user", "content": "hi"}],
+                    _settings(routes=(_group_route(["first-model", "second-model"]),)),
+                    "v1")
+
+    assert seen["model"] == "first-model"
+    assert "provider" not in seen.get("extra_body", {})
+
+
+def test_group_on_non_openrouter_never_ranks(tmp_path, monkeypatch):
+    """Config expands non-OpenRouter lists; a hand-built one degrades to
+    its first model without any catalog traffic."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+
+    def fail(*a, **kw):
+        raise AssertionError("catalog queried for a non-OpenRouter group")
+    monkeypatch.setattr(client_mod.providers, "select_target", fail)
+
+    routes = (_group_route(["first-model", "second-model"], provider="nvidia",
+                           base_url="https://integrate.api.nvidia.com/v1"),)
+    client_mod.chat([{"role": "user", "content": "hi"}], _settings(routes=routes), "v1")
+    assert seen["model"] == "first-model"
+
+
+def test_single_model_openrouter_over_cap_raises(tmp_path, monkeypatch):
+    """The cap also gates the plain single-model pin path (call time, after
+    the cache check)."""
+    monkeypatch.chdir(tmp_path)
+    calls = {"n": 0}
+    _install_fake_openai(monkeypatch, calls)
+
+    def over(*a, **kw):
+        raise providers.OverBudgetError("cheapest blended rate exceeds cap")
+    monkeypatch.setattr(client_mod.providers, "provider_pin", over)
+
+    with pytest.raises(providers.OverBudgetError):
+        client_mod.chat([{"role": "user", "content": "hi"}],
+                        _settings(routes=_or_route(), max_rate=0.3), "v1")
+    assert calls["n"] == 0

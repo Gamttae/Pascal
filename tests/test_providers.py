@@ -218,6 +218,227 @@ def test_catalog_model_id_strips_suffix():
     assert providers._catalog_model_id("z-ai/glm-5.3-flash") == "z-ai/glm-5.3-flash"
 
 
+def test_catalog_model_id_keeps_free_variant():
+    """``:free`` is a distinct zero-priced variant with its own endpoint
+    list — the base id's catalog reports the PAID endpoints' prices, which
+    misranked a free candidate (found live: the free variant priced at the
+    base model's $1.08/Mtok)."""
+    assert providers._catalog_model_id("nvidia/nemotron-3-ultra-550b-a55b:free") \
+        == "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+
+def test_select_target_prices_free_variant_from_its_own_catalog(monkeypatch):
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({
+        "m/paid": [_ep("P", "0.000001", "0.000001")],
+        "m/free:free": [_ep("F", "0", "0")],     # the variant's OWN endpoints
+    }))
+    picked = providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/paid", "m/free:free"], "k")
+    assert picked == ("m/free:free", "F", 0.0)
+
+
+def test_select_target_free_variant_with_no_catalog_does_not_rank(monkeypatch):
+    """A ``:free`` ref with no endpoint list of its own is skipped — it
+    must not inherit the base model's paid prices."""
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({
+        "m/paid": [_ep("P", "0.000001", "0.000001")],
+        "m/ghost:free": [],                      # no free variant served
+    }))
+    picked = providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/paid", "m/ghost:free"], "k")
+    assert picked == ("m/paid", "P", 0.000001)
+
+
 def test_is_openrouter():
     assert providers.is_openrouter("https://openrouter.ai/api/v1")
     assert not providers.is_openrouter("https://integrate.api.nvidia.com/v1")
+
+
+# ── latency/throughput metadata ───────────────────────────────────────
+
+@pytest.mark.parametrize("value,expected", [
+    ("12.5", 12.5), (12, 12.0), (0, 0.0),
+    (None, None), ("x", None), ("NaN", None), ("-1", None),
+    (float("inf"), None), (float("-inf"), None), (10**400, None),
+])
+def test_meta_float_coercion(value, expected):
+    """Garbage metadata is treated as absent so it can never win a
+    tie-break it should not even enter."""
+    assert providers._meta_float(value) == expected
+
+
+# ── upstream allowlist ────────────────────────────────────────────────
+
+def test_allowlist_restricts_candidates_case_insensitively():
+    eps = [_ep("StreamLake", "0.0000001", "0.0000001"),
+           _ep("Other", "0.00000001", "0.00000001")]
+    assert providers.cheapest_provider_slug(
+        eps, allowed_providers=("streamlake",)) == "StreamLake"
+    assert providers.cheapest_provider_slug(eps, allowed_providers=("Nobody",)) is None
+
+
+def test_allowlist_blank_entries_mean_no_restriction():
+    eps = [_ep("A", "0.0000001", "0.0000001")]
+    assert providers.cheapest_provider_slug(eps, allowed_providers=("", "  ")) == "A"
+
+
+# ── price cap ─────────────────────────────────────────────────────────
+
+def test_cap_boundary_equal_passes_above_raises():
+    eps = [_ep("A", "0.0000003", "0.0000003")]      # blended $0.30/Mtok
+    assert providers.cheapest_provider_slug(eps, max_rate=0.3e-6) == "A"
+    with pytest.raises(providers.OverBudgetError):
+        providers.cheapest_provider_slug(eps, max_rate=0.29e-6)
+
+
+def test_cap_with_no_eligible_candidate_degrades_not_raises():
+    """A catalog with nothing eligible is today's unpinned degradation —
+    only a KNOWN over-cap price refuses the route."""
+    eps = [_ep("A", "0.00000001", "0.00000001", status=-2)]
+    assert providers.cheapest_provider_slug(eps, max_rate=0.0) is None
+
+
+def test_provider_pin_honors_cap(monkeypatch):
+    monkeypatch.setattr(providers, "fetch_endpoints",
+                        lambda *a: ENDPOINTS["data"]["endpoints"])
+    # cheapest blend in ENDPOINTS is $0.08/Mtok
+    assert providers.provider_pin("https://openrouter.ai/api/v1", "m/x", "k",
+                                  max_rate=0.08e-6) is not None
+    with pytest.raises(providers.OverBudgetError):
+        providers.provider_pin("https://openrouter.ai/api/v1", "m/x", "k",
+                               max_rate=0.05e-6)
+
+
+def test_provider_pin_honors_allowlist(monkeypatch):
+    monkeypatch.setattr(providers, "fetch_endpoints",
+                        lambda *a: ENDPOINTS["data"]["endpoints"])
+    pin = providers.provider_pin("https://openrouter.ai/api/v1", "m/x", "k",
+                                 allowed_providers=("PricyPrompt",))
+    assert pin == {"provider": {"only": ["PricyPrompt"], "allow_fallbacks": False}}
+
+
+# ── equal-price tie-break: latency, then throughput ───────────────────
+
+def test_equal_price_breaks_on_lower_latency():
+    eps = [_ep("Slow", "0.0000001", "0.0000001", latency=2.0, throughput=100.0),
+           _ep("Fast", "0.0000001", "0.0000001", latency=0.5, throughput=100.0)]
+    assert providers.cheapest_provider_slug(eps) == "Fast"
+
+
+def test_equal_price_and_latency_breaks_on_higher_throughput():
+    eps = [_ep("Slower", "0.0000001", "0.0000001", latency=1.0, throughput=50.0),
+           _ep("Faster", "0.0000001", "0.0000001", latency=1.0, throughput=80.0)]
+    assert providers.cheapest_provider_slug(eps) == "Faster"
+
+
+def test_unreported_metadata_ranks_last():
+    eps = [_ep("NoMeta", "0.0000001", "0.0000001"),
+           _ep("WithMeta", "0.0000001", "0.0000001", latency=5.0, throughput=1.0)]
+    assert providers.cheapest_provider_slug(eps) == "WithMeta"
+
+
+def test_tie_break_reads_live_percentile_stats():
+    """The live payload reports latency/throughput as last-30m percentile
+    objects, not flat numbers — the p50s decide the tie."""
+    eps = [{"name": "Morph | m", "provider_name": "Morph", "status": 0,
+            "pricing": {"prompt": "0.0000001", "completion": "0.0000001"},
+            "latency_last_30m": {"p50": 2344, "p99": 28707},
+            "throughput_last_30m": {"p50": 10, "p99": 2}},
+           {"name": "Reka | m", "provider_name": "Reka", "status": 0,
+            "pricing": {"prompt": "0.0000001", "completion": "0.0000001"},
+            "latency_last_30m": {"p50": 1202, "p99": 8087},
+            "throughput_last_30m": {"p50": 31, "p99": 5}}]
+    assert providers.cheapest_provider_slug(eps) == "Reka"   # lower p50 latency
+
+
+def test_full_tie_keeps_catalog_order():
+    eps = [_ep("First", "0.0000001", "0.0000001", latency=1.0, throughput=10.0),
+           _ep("Second", "0.0000001", "0.0000001", latency=1.0, throughput=10.0)]
+    assert providers.cheapest_provider_slug(eps) == "First"
+
+
+# ── select_target: route groups ───────────────────────────────────────
+
+def _catalog(model_endpoints):
+    def fake_fetch(base_url, model, api_key):
+        return model_endpoints[model]
+    return fake_fetch
+
+
+def test_select_target_picks_cheapest_across_models(monkeypatch):
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({
+        "m/pricey": [_ep("P", "0.000001", "0.000001")],
+        "m/cheap": [_ep("C", "0.0000001", "0.0000001")],
+    }))
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/pricey", "m/cheap"], "k") \
+        == ("m/cheap", "C", 0.0000001)
+
+
+def test_select_target_free_wins_by_reported_price(monkeypatch):
+    """A quietly-free model wins by its reported 0 price, never by slug."""
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({
+        "m/free": [_ep("F", "0", "0")],
+        "m/paid": [_ep("P", "0.0000001", "0.0000001")],
+    }))
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/paid", "m/free"], "k") \
+        == ("m/free", "F", 0.0)
+
+
+def test_select_target_tie_breaks_on_speed_then_order(monkeypatch):
+    eps = {"m/a": [_ep("A", "0.0000001", "0.0000001", latency=1.0)],
+           "m/b": [_ep("B", "0.0000001", "0.0000001", latency=0.5)]}
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog(eps))
+    faster = providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/a", "m/b"], "k")
+    assert faster is not None and faster[0] == "m/b"
+    # full tie → the configured order decides (fresh cache: the catalogs
+    # above were frozen into the TTL cache by the first selection)
+    eps["m/b"] = [_ep("B", "0.0000001", "0.0000001", latency=1.0)]
+    providers._catalog_cache.clear()
+    tied = providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/a", "m/b"], "k")
+    assert tied is not None and tied[0] == "m/a"
+
+
+def test_select_target_skips_unrankable_models(monkeypatch):
+    """A failed fetch or a model with no eligible endpoint just doesn't
+    rank; the group still resolves from the survivors."""
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({
+        "m/dead": [],                                     # fetch failed / unknown
+        "m/disrupted": [_ep("D", "0", "0", status=-2)],   # nothing eligible
+        "m/live": [_ep("L", "0.0000001", "0.0000001")],
+    }))
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1",
+        ["m/dead", "m/disrupted", "m/live"], "k") == ("m/live", "L", 0.0000001)
+
+
+def test_select_target_none_when_nothing_eligible(monkeypatch):
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({"m/x": []}))
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/x"], "k") is None
+    assert providers.select_target("https://openrouter.ai/api/v1", [], "k") is None
+
+
+def test_select_target_caches_one_fetch_per_model(monkeypatch):
+    calls = []
+    def fake_fetch(base_url, model, api_key):
+        calls.append(model)
+        return [_ep("A", "0.0000001", "0.0000001")]
+    monkeypatch.setattr(providers, "fetch_endpoints", fake_fetch)
+    for _ in range(3):
+        providers.select_target(
+            "https://openrouter.ai/api/v1", ["m/a", "m/a", "m/b"], "k")
+    assert calls == ["m/a", "m/b"]      # deduped, one fetch per TTL window
+
+
+def test_select_target_respects_allowlist(monkeypatch):
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({
+        "m/x": [_ep("Sneaky", "0.00000001", "0.00000001"),
+                _ep("Approved", "0.0000001", "0.0000001")],
+    }))
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/x"], "k",
+        allowed_providers=("Approved",)) == ("m/x", "Approved", 0.0000001)

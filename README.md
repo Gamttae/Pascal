@@ -26,6 +26,38 @@ the keyed chain stays behind it as fallback, tried in order on failure, each
 answer cached under its own model. `REVIEW_BASE_URL` + `REVIEW_API_KEY` is
 the explicit single-route escape hatch for one-off experiments.
 
+A route may instead carry a **list of models — and, for OpenRouter, a
+restricted list of upstream providers — as one chain position**:
+
+```python
+RouteSpec("openrouter", "https://openrouter.ai/api/v1",
+          ["z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash"],
+          "OPENROUTER_API_KEY", ("StreamLake", "Sail Research")),
+```
+
+Per call, the engine prices every candidate from the live endpoints
+catalog (each model's cheapest eligible endpoint) and sends the RPC to
+the **cheapest** model+provider pair — equal prices break on the
+endpoint's reported latency (lower wins), then throughput (higher wins);
+unreported metadata ranks last, and a full tie keeps the configured
+order. The answer is cached under the model that produced it. The
+provider allowlist binds both the ranking and the per-RPC pin, so a run
+never rides an upstream the route did not name. Lists on routers without
+a pricing catalog (NVIDIA, Nous, …) resolve to ordered single-model
+fallbacks. A failed or empty catalog degrades to the group's first
+model, unpinned — availability beats optimality.
+
+`REVIEW_MAX_BLENDED_RATE` (default `0.3`, in **$ per million tokens**,
+blended 50/50 prompt/completion) is the cost guardrail: when the catalog
+is readable and even the cheapest eligible candidate is priced above the
+cap, the route refuses (`OverBudgetError`) and the chain falls through —
+a known over-cap price is never billed, mirroring the keyless-run
+refusal. An unmeasurable price (unreachable catalog, no eligible
+endpoint) never blocks a call. Only routes with a pricing catalog
+(OpenRouter) can be checked; the others are never consulted. Cache hits
+are exempt: serving an already-paid answer bills nothing and is not
+discarded for today's price.
+
 OpenRouter routes are additionally pinned to the **cheapest provider**
 for the model, chosen from the live catalog
 (`GET /models/{id}/endpoints`, blended 50/50 prompt/completion rate,

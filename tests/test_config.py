@@ -1,10 +1,11 @@
-"""TDD for engine.config: .env loading, the Hermes-conformant route chain, and
-explicit-arg override."""
+"""TDD for engine.config: .env loading, the Hermes-conformant route chain
+(including route groups), and explicit-arg override."""
 import os
 
 import pytest
 
-from engine.config import Settings, load_dotenv
+from engine import config
+from engine.config import RouteSpec, Settings, load_dotenv
 
 
 def test_load_dotenv_reads_file_without_overriding_env(tmp_path, monkeypatch):
@@ -28,6 +29,7 @@ def test_load_dotenv_missing_file_is_noop(tmp_path, monkeypatch):
 def _clear_route_env(monkeypatch):
     for var in ("REVIEW_BASE_URL", "REVIEW_API_KEY", "REVIEW_MODEL",
                 "REVIEW_MIN_CONFIDENCE", "REVIEW_ALLOW_NITS",
+                "REVIEW_MAX_BLENDED_RATE",
                 "NOUS_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.delenv(var, raising=False)
 
@@ -40,16 +42,18 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
     monkeypatch.setenv("OPENROUTER_API_KEY", "or")
     s = Settings.from_env()
     assert [(r.provider, r.model) for r in s.routes] == [
+        ("nvidia", "stepfun-ai/step-5-preview"),
         ("nvidia", "moonshotai/kimi-k3"),
         ("nvidia", "z-ai/glm-5.3"),
+        ("nvidia", "deepseek-ai/deepseek-v4.1-flash"),
         ("nvidia", "z-ai/glm-5.3-flash"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
     ]
-    # the unkeyed nous routes are skipped, not invented
-    assert all(r.provider != "nous" for r in s.routes)
+    # the unkeyed nous/experiential routes are skipped, not invented
+    assert all(r.provider not in ("nous", "experiential") for r in s.routes)
     assert (s.model, s.base_url, s.api_key) == (
-        "moonshotai/kimi-k3", "https://integrate.api.nvidia.com/v1", "nv")
+        "stepfun-ai/step-5-preview", "https://integrate.api.nvidia.com/v1", "nv")
 
 
 def test_review_model_pin_selects_in_set_route(tmp_path, monkeypatch):
@@ -99,3 +103,105 @@ def test_settings_scalar_overrides(tmp_path, monkeypatch):
     assert s.allow_nits is False
     s2 = Settings.from_env(min_confidence=0.9, allow_nits=True)
     assert (s2.min_confidence, s2.allow_nits) == (0.9, True)
+
+
+# ── route groups (lists of models / providers) ────────────────────────
+
+_OR = "https://openrouter.ai/api/v1"
+_NV = "https://integrate.api.nvidia.com/v1"
+
+
+def test_openrouter_group_stays_one_route(tmp_path, monkeypatch):
+    """A model list on OpenRouter is one chain position, priced per call;
+    the provider allowlist rides along and the mirror fields keep pointing
+    at the group's first candidate."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "ROUTES", [
+        RouteSpec("openrouter", _OR,
+                  ["z-ai/glm-5.3", " deepseek-ai/deepseek-v4.1-flash ", "z-ai/glm-5.3"],
+                  "OPENROUTER_API_KEY", ("StreamLake", "Sail Research")),
+    ])
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or")
+    s = Settings.from_env()
+    assert len(s.routes) == 1
+    # stripped, de-duplicated, order kept
+    assert s.routes[0].models == ("z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash")
+    assert s.routes[0].allowed_providers == ("StreamLake", "Sail Research")
+    assert (s.model, s.base_url, s.api_key) == ("z-ai/glm-5.3", _OR, "or")
+
+
+def test_non_openrouter_list_expands_to_ordered_fallbacks(tmp_path, monkeypatch):
+    """No pricing catalog to rank by → the list resolves to one single-model
+    route per entry, in order."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "ROUTES", [
+        RouteSpec("nvidia", _NV, ["moonshotai/kimi-k3", "z-ai/glm-5.3"], "NVIDIA_API_KEY"),
+    ])
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    s = Settings.from_env()
+    assert [(r.models, r.base_url) for r in s.routes] == [
+        (("moonshotai/kimi-k3",), _NV), (("z-ai/glm-5.3",), _NV)]
+    assert s.model == "moonshotai/kimi-k3"
+
+
+def test_review_model_inside_group_selects_whole_route(tmp_path, monkeypatch):
+    """REVIEW_MODEL promotes the route containing it to primary; the group
+    stays whole (its members are the candidates it was defined to optimize
+    over) and is not duplicated behind itself."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "ROUTES", [
+        RouteSpec("openrouter", _OR, ["m/one", "m/two"], "OPENROUTER_API_KEY"),
+        RouteSpec("nvidia", _NV, "m/three", "NVIDIA_API_KEY"),
+    ])
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    s = Settings.from_env(model="m/two")
+    assert [r.models for r in s.routes] == [("m/one", "m/two"), ("m/three",)]
+
+
+def test_review_model_outside_group_members_is_refused(tmp_path, monkeypatch):
+    """The refusal set is the flattened model list — group members count."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "ROUTES", [
+        RouteSpec("openrouter", _OR, ["m/one", "m/two"], "OPENROUTER_API_KEY"),
+    ])
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or")
+    with pytest.raises(ValueError, match="m/one.*m/two"):
+        Settings.from_env(model="m/other")
+
+
+def test_review_model_in_unkeyed_group_refuses_keyless(tmp_path, monkeypatch):
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "ROUTES", [
+        RouteSpec("openrouter", _OR, ["m/one", "m/two"], "OPENROUTER_API_KEY"),
+    ])
+    with pytest.raises(ValueError, match="refusing to run keyless"):
+        Settings.from_env(model="m/two")
+
+
+def test_empty_model_list_is_refused(tmp_path, monkeypatch):
+    """A route that names no models is a config error, not a skip."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "ROUTES", [
+        RouteSpec("openrouter", _OR, [], "OPENROUTER_API_KEY"),
+    ])
+    with pytest.raises(ValueError, match="lists no models"):
+        Settings.from_env()
+
+
+# ── max blended rate ──────────────────────────────────────────────────
+
+def test_max_blended_rate_default_env_and_arg(tmp_path, monkeypatch):
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    assert Settings.from_env().max_blended_rate == 0.3       # $0.30/Mtok default
+    monkeypatch.setenv("REVIEW_MAX_BLENDED_RATE", "0.5")
+    assert Settings.from_env().max_blended_rate == 0.5
+    assert Settings.from_env(max_blended_rate=0.1).max_blended_rate == 0.1  # arg wins

@@ -5,7 +5,7 @@ the gate (min_confidence, allow_nits) or dedupe needs zero new API calls;
 bumping PROMPT_VERSION or changing the model invalidates the cache
 automatically. The key carries the model id, so a route that answered is
 cached under its own model and a fallback answer is never filed under the
-primary's id.
+primary's id — for a route group, under the member that actually answered.
 
 Fallback: settings.routes is the Hermes-conformant chain (engine.config.ROUTES
 mirrors ~/.hermes/config.yaml). Routes are tried in order with the same retry
@@ -18,7 +18,19 @@ different prices, and its default routing does not pick the cheapest.
 OpenRouter routes are therefore pinned to the cheapest provider from the
 live catalog (engine/providers.py) via the request's ``provider`` field;
 a pin that cannot be served fails the request and the route chain — not
-an unpriced substitute provider — handles it.
+an unpriced substitute provider — handles it. A route group (a route
+listing several models and, optionally, restricted upstream providers)
+selects its concrete model per call the same way: the cheapest eligible
+endpoint across all candidates carries the RPC, with the answer cached
+under that model.
+
+Cost cap: the blended rate of a priced candidate is checked against
+Settings.max_blended_rate only when an RPC would actually be sent — after
+the cache is consulted, because serving a cached answer bills nothing and
+must never be discarded for today's price. A known over-cap rate raises
+providers.OverBudgetError and the route falls through; an unmeasurable
+price (catalog unreachable, no eligible endpoint) degrades to an unpinned
+call — cost control is best-effort where it cannot measure.
 
 Retry: free-tier providers rate-limit aggressively and queue concurrent
 requests by holding the connection open. The benchmark runs thousands of
@@ -69,22 +81,65 @@ def _cached(key: str) -> str | None:
     return None
 
 
-def _call_route(route: Route, messages: list[dict], settings: Settings) -> str:
+def _resolve_target(route: Route, messages: list[dict],
+                    ) -> tuple[str, str | None, float | None]:
+    """The (model, provider_slug, blended_rate) this route attempt targets.
+
+    Group routes (several configured models) price every candidate from
+    the live catalog and pick the cheapest; a group with no eligible
+    endpoint degrades to its first model, unpinned — a failed review
+    costs more than an unoptimized one. Single-model routes resolve
+    trivially and are pinned (and cap-checked) at call time.
+    """
+    if len(route.models) == 1 or not providers.is_openrouter(route.base_url):
+        return route.model, None, None
+    try:
+        picked = providers.select_target(
+            route.base_url, route.models, route.api_key or "",
+            providers.estimate_prompt_tokens(messages), route.allowed_providers)
+    except Exception as e:  # noqa: BLE001 — selection failure degrades, never aborts
+        logger.warning("route group on %s failed to rank (%s) — running %s unpinned",
+                       route.base_url, e, route.model)
+        return route.model, None, None
+    if picked is None:
+        logger.warning(
+            "route group on %s has no eligible endpoint — running %s unpinned",
+            route.base_url, route.model)
+        return route.model, None, None
+    model, slug, rate = picked
+    logger.info("route group on %s selected %s via %s ($%.2f/Mtok)",
+                route.base_url, model, slug, rate * 1e6)
+    return model, slug, rate
+
+
+def _call_route(route: Route, messages: list[dict], settings: Settings,
+                model: str, slug: str | None, rate: float | None) -> str:
     """One route, full retry policy. Raises the last error if exhausted."""
     from openai import OpenAI  # lazy: unit tests never need the SDK installed
 
+    # Cap gate: after the cache check in chat(), so a cached answer is
+    # never discarded for today's price. Known over-cap rate → refuse.
+    providers.check_rate(rate, settings.max_blended_rate / 1_000_000)
+
     client = OpenAI(base_url=route.base_url, api_key=route.api_key or "missing-key")
-    kwargs = {"model": route.model, "messages": messages, "temperature": 0}
+    kwargs = {"model": model, "messages": messages, "temperature": 0}
     extra_body: dict = {}
     if settings.reasoning:
         # OpenRouter unified reasoning param; unsupported models ignore it.
         extra_body["reasoning"] = {"effort": settings.reasoning}
-    if providers.is_openrouter(route.base_url):
+    if slug is not None and not model.endswith(":free"):
+        # Group winner: pin the provider it was priced on. ``:free``
+        # winners stay unpinned — already zero-rated, and a pin would
+        # strand the request if that provider drops the model.
+        extra_body["provider"] = {"only": [slug], "allow_fallbacks": False}
+    elif providers.is_openrouter(route.base_url):
         # Pin the cheapest provider from the live catalog; None = run
         # unpinned (see providers.provider_pin failure policy).
         pin = providers.provider_pin(
-            route.base_url, route.model, route.api_key or "",
-            providers.estimate_prompt_tokens(messages))
+            route.base_url, model, route.api_key or "",
+            providers.estimate_prompt_tokens(messages),
+            allowed_providers=route.allowed_providers,
+            max_rate=settings.max_blended_rate / 1_000_000)
         if pin is not None:
             extra_body.update(pin)
     if extra_body:
@@ -113,20 +168,21 @@ def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     routes = settings.routes or (
         Route(provider="legacy", base_url=settings.base_url,
-              model=settings.model, api_key=settings.api_key),
+              models=(settings.model,), api_key=settings.api_key),
     )
     last_err: Exception | None = None
     for route in routes:
-        key = _cache_key(route.model, prompt_version, settings.reasoning, messages)
+        model, slug, rate = _resolve_target(route, messages)
+        key = _cache_key(model, prompt_version, settings.reasoning, messages)
         hit = _cached(key)
         if hit is not None:
             return hit
         try:
-            content = _call_route(route, messages, settings)
+            content = _call_route(route, messages, settings, model, slug, rate)
         except Exception as e:  # noqa: BLE001 — try the next route in the chain
             last_err = e
             logger.warning("route %s@%s failed (%s) — trying next route",
-                           route.model, route.provider, e)
+                           model, route.provider, e)
             continue
         (CACHE_DIR / f"{key}.json").write_text(json.dumps({"content": content}))
         return content

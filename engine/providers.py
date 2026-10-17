@@ -74,7 +74,6 @@ import json
 import logging
 import math
 import time
-import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
@@ -149,18 +148,28 @@ def _catalog_model_id(model: str) -> str:
 
 
 def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
-    """Every OpenRouter provider serving ``model``, or [] if unknown."""
+    """Every OpenRouter provider serving ``model``, or [] if unknown.
+
+    ANY failure — network, parse, or an unexpected payload shape (valid
+    JSON that is not an object, a ``data`` field that is not a dict) —
+    degrades to [] with a warning, enforcing the documented policy ("a
+    catalog fetch that fails degrades to an unpinned call") at the one
+    place every caller goes through. The catalog is best-effort
+    metadata; it must never abort a run. Only OverBudgetError — a KNOWN
+    price refusing the route — is raised anywhere in this module, and it
+    never originates here.
+    """
     url = f"{base_url.rstrip('/')}/models/{_catalog_model_id(model)}/endpoints"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
     try:
         with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:
             data = json.loads(resp.read())
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        endpoints = data.get("data", {}).get("endpoints", [])
+        return endpoints if isinstance(endpoints, list) else []
+    except Exception as e:  # noqa: BLE001 — any fetch failure degrades to unpinned
         logger.warning(
             "provider catalog fetch failed for %s (%s) — routing unpinned", url, e)
         return []
-    endpoints = data.get("data", {}).get("endpoints", [])
-    return endpoints if isinstance(endpoints, list) else []
 
 
 def blended_rate(pricing: dict) -> float | None:

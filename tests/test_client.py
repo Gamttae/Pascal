@@ -450,3 +450,24 @@ def test_group_cached_member_beats_over_cap_winner(tmp_path, monkeypatch):
 
     assert out == "cached-from-a"
     assert seen.get("n", 0) == 0
+
+
+def test_group_survives_raising_catalog_unpinned(tmp_path, monkeypatch):
+    """Round-1 finding 2 (executed): a catalog read that raises — not just
+    one that returns [] — must degrade to an unpinned call, never abort
+    the run. The stub sits at the network layer (urlopen), so the real
+    fetch_endpoints — where the degrade policy is enforced — runs."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+
+    def boom(*a, **kw):
+        raise RuntimeError("simulated catalog infrastructure failure")
+    monkeypatch.setattr(client_mod.providers.urllib.request, "urlopen", boom)
+
+    out = client_mod.chat([{"role": "user", "content": "hi"}],
+                          _settings(routes=(_group_route(["m/a", "m/b"]),)), "v1")
+
+    assert out == "[]"                       # answered
+    assert seen.get("n") == 1                 # one unpinned RPC on the first member
+    assert "provider" not in seen.get("extra_body", {})   # unpinned, no pin attempted

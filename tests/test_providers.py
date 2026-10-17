@@ -357,6 +357,40 @@ def test_full_tie_keeps_catalog_order():
     assert providers.cheapest_provider_slug(eps) == "First"
 
 
+# ── fetch failure policy ──────────────────────────────────────────────
+
+class _FakeResp:
+    def __init__(self, body):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_fetch_endpoints_empty_on_valid_json_non_object(monkeypatch):
+    """Round-1 finding 2 (executed): a 200 body that is valid JSON but not
+    an object escaped the except-tuple as AttributeError and aborted runs;
+    the documented policy degrades ANY fetch failure to [] (unpinned)."""
+    monkeypatch.setattr(providers.urllib.request, "urlopen",
+                        lambda *a, **kw: _FakeResp(b'["unexpected","shape"]'))
+    assert providers.fetch_endpoints(
+        "https://openrouter.ai/api/v1", "m/x", "k") == []
+
+
+def test_fetch_endpoints_empty_on_raising_urlopen(monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("simulated catalog infrastructure failure")
+    monkeypatch.setattr(providers.urllib.request, "urlopen", boom)
+    assert providers.fetch_endpoints(
+        "https://openrouter.ai/api/v1", "m/x", "k") == []
+
+
 # ── select_target: route groups ───────────────────────────────────────
 
 def _catalog(model_endpoints):

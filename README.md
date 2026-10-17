@@ -41,11 +41,15 @@ the **cheapest** model+provider pair — equal prices break on the
 endpoint's reported latency (lower wins), then throughput (higher wins);
 unreported metadata ranks last, and a full tie keeps the configured
 order. The answer is cached under the model that produced it. The
-provider allowlist binds both the ranking and the per-RPC pin, so a run
-never rides an upstream the route did not name. Lists on routers without
-a pricing catalog (NVIDIA, Nous, …) resolve to ordered single-model
-fallbacks. A failed or empty catalog degrades to the group's first
-model, unpinned — availability beats optimality. Before any ranking, the
+provider allowlist binds both the ranking and the per-RPC pin —
+best-effort, like every other catalog-dependent policy: a call that
+runs unpinned (an unreachable or empty catalog, a group with no
+eligible endpoint, or a `:free` winner, which is never pinned) rides
+OpenRouter's default routing and can land on an upstream the route did
+not name. Lists on routers without a pricing catalog (NVIDIA, Nous, …)
+resolve to ordered single-model fallbacks. A failed or empty catalog
+degrades to the group's first model, unpinned — availability beats
+optimality. Before any ranking, the
 response cache is swept across the whole group: an already-paid answer
 under any member bills $0 and is served as-is, so a price flip reuses it
 instead of re-billing the corpus, and an over-cap winner never strands a

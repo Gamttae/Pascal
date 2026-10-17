@@ -404,3 +404,49 @@ def test_single_model_openrouter_over_cap_raises(tmp_path, monkeypatch):
         client_mod.chat([{"role": "user", "content": "hi"}],
                         _settings(routes=_or_route(), max_rate=0.3), "v1")
     assert calls["n"] == 0
+
+
+def _seed_cache(tmp_path, model, prompt_version, reasoning, messages, content):
+    key = client_mod._cache_key(model, prompt_version, reasoning, messages)
+    d = tmp_path / "data" / "cache"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{key}.json").write_text(json.dumps({"content": content}))
+
+
+def test_group_serves_any_members_cached_answer_on_price_flip(tmp_path, monkeypatch):
+    """Round-1 finding 1 (leg a): the cache is consulted across EVERY
+    group member before ranking — a price flip reuses the already-paid
+    answer instead of re-billing the corpus under the new winner."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("m/b", "Beta", 0.00000005))  # today's winner
+    msgs = [{"role": "user", "content": "hi"}]
+    _seed_cache(tmp_path, "m/a", "v1", None, msgs, "cached-from-a")
+
+    out = client_mod.chat(msgs,
+                          _settings(routes=(_group_route(["m/a", "m/b"]),)), "v1")
+
+    assert out == "cached-from-a"           # the cached member, not a new RPC
+    assert seen.get("n", 0) == 0             # $0 reuse — no billed call
+
+
+def test_group_cached_member_beats_over_cap_winner(tmp_path, monkeypatch):
+    """Round-1 finding 1 (leg b): an over-cap winner must never strand a
+    free cached answer behind it — the cached member serves and the route
+    never refuses."""
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    monkeypatch.setattr(client_mod.providers, "select_target",
+                        lambda *a, **kw: ("pricey", "P", 0.0000005))  # $0.50/M > cap
+    msgs = [{"role": "user", "content": "hi"}]
+    _seed_cache(tmp_path, "m/a", "v1", None, msgs, "cached-from-a")
+
+    out = client_mod.chat(
+        msgs, _settings(routes=(_group_route(["m/a", "pricey"]),), max_rate=0.3),
+        "v1")
+
+    assert out == "cached-from-a"
+    assert seen.get("n", 0) == 0

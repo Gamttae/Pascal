@@ -26,11 +26,13 @@ under that model.
 
 Cost cap: the blended rate of a priced candidate is checked against
 Settings.max_blended_rate only when an RPC would actually be sent — after
-the cache is consulted, because serving a cached answer bills nothing and
-must never be discarded for today's price. A known over-cap rate raises
-providers.OverBudgetError and the route falls through; an unmeasurable
-price (catalog unreachable, no eligible endpoint) degrades to an unpinned
-call — cost control is best-effort where it cannot measure.
+the cache is consulted across EVERY group member (an already-paid answer
+under any member bills $0 and dominates any priced RPC), because serving
+a cached answer bills nothing and must never be discarded for today's
+price. A known over-cap rate raises providers.OverBudgetError and the
+route falls through; an unmeasurable price (catalog unreachable, no
+eligible endpoint) degrades to an unpinned call — cost control is
+best-effort where it cannot measure.
 
 Retry: free-tier providers rate-limit aggressively and queue concurrent
 requests by holding the connection open. The benchmark runs thousands of
@@ -163,7 +165,11 @@ def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
 
     Tries each route in settings.routes in order; the first to answer wins and
     is cached under its own model id. Falls through to the next route only on
-    failure — a successful answer is never re-routed.
+    failure — a successful answer is never re-routed. For a group, any
+    member's cached answer is served before ranking: it bills $0 and
+    dominates any priced RPC, so a price flip reuses the already-paid
+    answer instead of re-billing, and an over-cap winner never strands
+    a free cached answer behind it.
     """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     routes = settings.routes or (
@@ -172,18 +178,20 @@ def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
     )
     last_err: Exception | None = None
     for route in routes:
-        model, slug, rate = _resolve_target(route, messages)
-        key = _cache_key(model, prompt_version, settings.reasoning, messages)
-        hit = _cached(key)
-        if hit is not None:
-            return hit
+        for member in route.models:
+            hit = _cached(_cache_key(member, prompt_version,
+                                     settings.reasoning, messages))
+            if hit is not None:
+                return hit
         try:
+            model, slug, rate = _resolve_target(route, messages)
             content = _call_route(route, messages, settings, model, slug, rate)
         except Exception as e:  # noqa: BLE001 — try the next route in the chain
             last_err = e
             logger.warning("route %s@%s failed (%s) — trying next route",
-                           model, route.provider, e)
+                           route.model, route.provider, e)
             continue
+        key = _cache_key(model, prompt_version, settings.reasoning, messages)
         (CACHE_DIR / f"{key}.json").write_text(json.dumps({"content": content}))
         return content
     raise last_err if last_err else RuntimeError("no routes configured")

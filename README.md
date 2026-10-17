@@ -45,7 +45,11 @@ provider allowlist binds both the ranking and the per-RPC pin, so a run
 never rides an upstream the route did not name. Lists on routers without
 a pricing catalog (NVIDIA, Nous, …) resolve to ordered single-model
 fallbacks. A failed or empty catalog degrades to the group's first
-model, unpinned — availability beats optimality.
+model, unpinned — availability beats optimality. Before any ranking, the
+response cache is swept across the whole group: an already-paid answer
+under any member bills $0 and is served as-is, so a price flip reuses it
+instead of re-billing the corpus, and an over-cap winner never strands a
+free cached answer behind it.
 
 `REVIEW_MAX_BLENDED_RATE` (default `0.3`, in **$ per million tokens**,
 blended 50/50 prompt/completion) is the cost guardrail: when the catalog

@@ -51,14 +51,20 @@ ROUTES: list[RouteSpec] = [
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "stepfun-ai/step-5-preview", "NVIDIA_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "moonshotai/kimi-k3", "NVIDIA_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3", "NVIDIA_API_KEY"),
+    RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-1017", "EXPERIENTIAL_API_KEY"),
+    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flash", "NVIDIA_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "deepseek-ai/deepseek-v4.1-flash", "NVIDIA_API_KEY"),
     RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-uncensored", "EXPERIENTIAL_API_KEY"),
-    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flash", "NVIDIA_API_KEY"),
     RouteSpec("openrouter", "https://openrouter.ai/api/v1", "nvidia/nemotron-3-ultra-550b-a55b:free", "OPENROUTER_API_KEY"),
     RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA_API_KEY"),
-    RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "muse-spark-open", "EXPERIENTIAL_API_KEY"),
     RouteSpec("openrouter", "https://openrouter.ai/api/v1",
-          ["z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash", "anthropic/claude-haiku-5.5:batch"],
+          [
+            "z-ai/glm-5.3-flash",
+            "deepseek/deepseek-v4.1-flash",
+            "deepseek/deepseek-v4.1-flash-1017",
+            "meta/muse-spark-1.3-contributor",
+            "anthropic/claude-haiku-5.5:batch"
+          ],
           "OPENROUTER_API_KEY", ()),
 ]
 

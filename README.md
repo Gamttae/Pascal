@@ -74,9 +74,12 @@ find it) permanently blocks batch for that one key rather than risking a
 repeat, and the error names the claim file for a deliberate operator
 reset. A failed batch or per-request failure clears the claim (one retry
 allowed); purged results (410) keep it (the batch billed). The cap
-gates submissions identically — an over-cap batch is never submitted.
-Typical batch latency is minutes (a one-request haiku batch completed in
-~4.7 min live); OpenRouter's window is 24h.
+gates submissions identically — an over-cap batch is never submitted —
+and a pinned batch is submitted with `provider.allow_fallbacks: false`,
+so it runs on the provider whose price won the ranking (without it, a
+capacity rejection would silently bill the next cheapest provider's
+price). Typical batch latency is minutes (a one-request haiku batch
+completed in ~4.7 min live); OpenRouter's window is 24h.
 
 `REVIEW_MAX_BLENDED_RATE` (default `0.3`, in **$ per million tokens**,
 blended 50/50 prompt/completion) is the cost guardrail: when the catalog

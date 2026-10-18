@@ -45,14 +45,17 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
         ("nvidia", "stepfun-ai/step-5-preview"),
         ("nvidia", "moonshotai/kimi-k3"),
         ("nvidia", "z-ai/glm-5.3"),
-        ("nvidia", "deepseek-ai/deepseek-v4.1-flash"),
         ("nvidia", "z-ai/glm-5.3-flash"),
+        ("nvidia", "deepseek-ai/deepseek-v4.1-flash"),
         ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
         ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         # the OpenRouter route group — one chain position, mirror = first candidate
-        ("openrouter", "z-ai/glm-5.3"),
+        ("openrouter", "z-ai/glm-5.3-flash"),
     ]
-    assert s.routes[-1].models == ("z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash",
+    assert s.routes[-1].models == ("z-ai/glm-5.3-flash",
+                                   "deepseek/deepseek-v4.1-flash",
+                                   "deepseek/deepseek-v4.1-flash-1017",
+                                   "meta/muse-spark-1.3-contributor",
                                    "anthropic/claude-haiku-5.5:batch")
     # the unkeyed nous/experiential routes are skipped, not invented
     assert all(r.provider not in ("nous", "experiential") for r in s.routes)

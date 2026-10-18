@@ -224,7 +224,12 @@ def call(base_url: str, api_key: str, model: str, custom_id: str,
         payload: dict = {"endpoint": "/v1/chat/completions",
                          "model": model.split(":", 1)[0]}
         if provider_only:
-            payload["provider"] = {"only": list(provider_only)}
+            # allow_fallbacks:false keeps the batch on the submit-time
+            # provider: without it a capacity rejection silently moves
+            # the batch to the next cheapest provider at THAT provider's
+            # price — a different bill than the one that won the ranking.
+            payload["provider"] = {"only": list(provider_only),
+                                   "allow_fallbacks": False}
         payload["requests"] = [{"custom_id": custom_id, "body": request_body}]
         try:
             status, body = _http("POST", base_url, api_key, "/batches", payload)
@@ -263,8 +268,8 @@ def call(base_url: str, api_key: str, model: str, custom_id: str,
             except BatchRequestError:
                 _clear(custom_id)          # no answer produced — retry ok
                 raise
-            _clear(custom_id)
             cache.write(custom_id, content)
+            _clear(custom_id)
             return content
         if s in _FINAL_DEAD:
             _clear(custom_id)              # no answer will ever come

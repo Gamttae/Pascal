@@ -87,7 +87,8 @@ def test_fresh_submit_polls_and_files_answer(tmp_path, monkeypatch):
     # batch-level model is the BASE slug; the suffix selects the variant
     assert body["model"] == "m/x"
     assert body["endpoint"] == "/v1/chat/completions"
-    assert body["provider"] == {"only": ["Anthropic"]}
+    assert body["provider"] == {"only": ["Anthropic"],
+                                 "allow_fallbacks": False}
     assert body["requests"][0]["custom_id"] == KEY
     assert body["requests"][0]["body"] == BODY
     # `requests` must serialize last (the API stream-parses and 400s if first)
@@ -95,6 +96,48 @@ def test_fresh_submit_polls_and_files_answer(tmp_path, monkeypatch):
 
     assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
     assert cache.read(KEY) == "answer-1"          # filed under the cache key
+
+
+def test_completed_answer_is_durable_before_claim_clears(
+        tmp_path, monkeypatch):
+    """F1 regression: the answer must be in the cache BEFORE the
+    claim is cleared. Clearing first loses both (no answer filed,
+    no claim), and the next call submits a SECOND batch for the
+    same review request — proven live by an ENOSPC probe. Here a
+    write failure stands in for the crash."""
+    monkeypatch.chdir(tmp_path)
+    fake = _install(monkeypatch, [
+        _submitted("b-1"),
+        _completed(KEY, "answer-1"),
+    ])
+    real_write = cache.write
+
+    def boom(key, content):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cache, "write", boom)
+    with pytest.raises(OSError):
+        batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30)
+    # The write failed AFTER the answer was durable in the batch:
+    # the claim survives (batch id recorded), so no resubmit can
+    # ever happen for this request — that is the invariant.
+    assert (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
+    assert json.loads(
+        (tmp_path / "data" / "batch" / f"{KEY}.json").read_text()
+    )["batch_id"] == "b-1"
+    assert cache.read(KEY) is None
+
+    # Second call: the write is healed, the claim still stands.
+    monkeypatch.setattr(cache, "write", real_write)
+    fake2 = _install(monkeypatch, [_completed(KEY, "answer-1")])
+    out = batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30)
+    assert out == "answer-1"
+    # The claim was still open, so this call ADOPTED it — zero
+    # fresh submits. One POST total across both calls.
+    posts = [c for c in fake.calls + fake2.calls if c[0] == "POST"]
+    assert len(posts) == 1
+    assert cache.read(KEY) == "answer-1"
+    assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
 
 
 def test_existing_claim_is_adopted_never_resubmitted(tmp_path, monkeypatch):

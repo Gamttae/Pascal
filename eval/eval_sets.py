@@ -50,7 +50,7 @@ STRONG_MIN_PRECISION = 0.5
 STRONG_MIN_COMMENTS = 2
 STRONG_MIN_GT = 4
 STRONG_REPO_CAP = 15        # pool is repo-concentrated; 15% from one repo
-                           # still spans 16 repos
+# still spans 16 repos
 
 WEAK_A_TARGET = 60         # confident-wrong; the pool caps out near 42
 WEAK_A_MAX_PRECISION = 0.34
@@ -182,16 +182,23 @@ def render_readme(sets: dict[str, list[dict]], results_name: str) -> str:
         "   run's engine comments, so the run must be in the store before",
         "   the verdicts, and the verdict `--version` must equal the",
         "   run's tag.",
-        "3. Adjudicate the *unmatched* engine comments on the weak set",
-        "   mechanically against each PR's code (baseline: 95 comments —",
-        "   exhaustive, not sampled), then store the verdicts:",
+        "3. Generate an exhaustive worklist from the exact results file and",
+        "   fixed sets with `.venv/bin/python scripts/adjudicate_worklist.py worklist`.",
+        "   adjudicate the *unmatched* comments mechanically against each PR's code",
+        "   (baseline: 95 comments — exhaustive, not sampled). Each verdict",
+        "   row includes `record_fingerprint` and `comment_index`.",
+        "4. Validate the shard union against the current results and sets with",
+        "   `.venv/bin/python scripts/adjudicate_worklist.py validate --out-dir <adj-dir>",
+        "   --results <run>.jsonl --sets eval/sets --verdicts <shard union>`.",
+        "   The store independently checks each identity against the ingested",
+        "   version. Then ingest the validated union with",
         "   `python -m eval.store ingest-adjudications verdicts.jsonl",
-        "   --version <tag>` and read them with",
+        "   --version <tag>` and read it with",
         "   `python -m eval.store adjudications --version <tag>`.",
         "   The gates read only these verdicts (a stray verdict on a",
         "   matched or strong-set comment cannot move them) and report",
         "   n/a until every unmatched weak comment has one.",
-        "4. Evaluate all Week-1 gates in one command — no hand arithmetic:",
+        "5. Evaluate all Week-1 gates in one command — no hand arithmetic:",
         "   `python -m eval.store gates --version <tag>` (exit 0 = all pass).",
         "",
         "Acceptance bar for an iteration: weak-set blind-adjudicated noise",

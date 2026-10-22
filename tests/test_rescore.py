@@ -7,28 +7,48 @@ shape cannot drift between a live run and a re-score.
 import inspect
 
 
-
 from eval import rescore
 
 PR = {
-    "number": 42, "title": "fix cache", "body": "",
-    "files": [{"path": "src/a.py",
-               "patch": "@@ -10,3 +20,4 @@ def f():\n ctx\n+added\n ctx2"}],
+    "number": 42,
+    "title": "fix cache",
+    "body": "",
+    "head_sha": "abc123",
+    "base_sha": "base123",
+    "files": [
+        {"path": "src/a.py", "patch": "@@ -10,3 +20,4 @@ def f():\n ctx\n+added\n ctx2"}
+    ],
     "line_comments": [
-        {"path": "src/a.py", "line": 21, "user": "alice",
-         "body": "This drops the lock before the map read, so two goroutines "
-                 "can see a torn view of the cache"},
+        {
+            "path": "src/a.py",
+            "line": 21,
+            "user": "alice",
+            "body": "This drops the lock before the map read, so two goroutines "
+            "can see a torn view of the cache",
+        },
     ],
     "reviews": [{"state": "APPROVED", "user": "bob", "body": "LGTM, ship it"}],
 }
 
 STORED = {
-    "repo": "o/r", "number": 42, "status": "ok", "model": "m",
-    "min_confidence": 0.5, "reasoning": None,
+    "repo": "o/r",
+    "number": 42,
+    "status": "ok",
+    "model": "m",
+    "repo_head_sha": "abc123",
+    "repo_base_sha": "base123",
+    "min_confidence": 0.5,
+    "reasoning": None,
     "engine_comments": [
-        {"path": "src/a.py", "line": 21, "severity": "major",
-         "category": "concurrency", "title": "lock dropped before read",
-         "body": "the map read races the writer", "confidence": 0.9},
+        {
+            "path": "src/a.py",
+            "line": 21,
+            "severity": "major",
+            "category": "concurrency",
+            "title": "lock dropped before read",
+            "body": "the map read races the writer",
+            "confidence": 0.9,
+        },
     ],
 }
 
@@ -40,6 +60,7 @@ def test_rescore_one_reuses_score_pr(tmp_path, monkeypatch):
     assert rec["metrics"]["matched"] == 1     # token overlap with alice's comment
     assert rec["metrics"]["precision"] == 1.0
     assert rec["engine_comments"] == STORED["engine_comments"]  # never regenerated
+    assert (rec["repo_base_sha"], rec["repo_head_sha"]) == ("base123", "abc123")
 
 
 def test_rescore_reclassifies_records_with_fixed_gt_filter(tmp_path, monkeypatch):
@@ -55,6 +76,32 @@ def test_rescore_reclassifies_records_with_fixed_gt_filter(tmp_path, monkeypatch
     rec = rescore.rescore_one(dict(STORED, status="no-ground-truth"))
     assert rec["status"] == "ok"
     assert rec["metrics"]["gt_issues"] == 1
+
+
+def test_rescore_refuses_a_changed_source_head(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        rescore, "fetch_pr", lambda repo, number: dict(PR, head_sha="different-head")
+    )
+
+    with __import__("pytest").raises(ValueError, match="head changed"):
+        rescore.rescore_one(STORED)
+
+
+def test_rescore_refuses_stored_outputs_without_exact_source_refs(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        rescore, "fetch_pr", lambda repo, number: calls.append((repo, number))
+    )
+
+    with __import__("pytest").raises(ValueError, match="lacks repo_base_sha"):
+        rescore.rescore_one(
+            {
+                k: v
+                for k, v in STORED.items()
+                if k not in ("repo_base_sha", "repo_head_sha")
+            }
+        )
+    assert calls == []
 
 
 def test_rescore_does_not_handroll_scoring():

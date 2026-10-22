@@ -41,16 +41,26 @@ circular by construction — the selected A PRs' gt actually ranges
    run's engine comments, so the run must be in the store before
    the verdicts, and the verdict `--version` must equal the
    run's tag.
-3. Adjudicate the *unmatched* engine comments on the weak set
-   mechanically against each PR's code (baseline: 95 comments —
-   exhaustive, not sampled), then store the verdicts:
-   `python -m eval.store ingest-adjudications verdicts.jsonl
-   --version <tag>` and read them with
+3. Generate the exhaustive worklist from the exact results file and
+   fixed sets with `.venv/bin/python scripts/adjudicate_worklist.py worklist`. Judges
+   adjudicate the *unmatched* comments against each PR's code (baseline:
+   95 comments — exhaustive, not sampled) and include each row's
+   `record_fingerprint` and `comment_index` in the verdict JSONL.
+4. Validate against the current results and sets before ingesting:
+   `.venv/bin/python scripts/adjudicate_worklist.py validate --out-dir <adj-dir>
+   --results <results.jsonl> --sets eval/sets --verdicts <shard union>`.
+   This rejects stale worklists as well as missing, duplicate, and unknown
+   verdict identities. The store independently checks each identity against
+   the ingested version. Legacy title-only rows are preserved but excluded
+   from summaries/gates and reported as unverified; re-ingest and re-adjudicate
+   before using that version for gates. Then ingest with
+   `python -m eval.store ingest-adjudications verdicts.jsonl --version <tag>`
+   and read with
    `python -m eval.store adjudications --version <tag>`.
    The gates read only these verdicts (a stray verdict on a
    matched or strong-set comment cannot move them) and report
    n/a until every unmatched weak comment has one.
-4. Evaluate all Week-1 gates in one command — no hand arithmetic:
+5. Evaluate all Week-1 gates in one command — no hand arithmetic:
    `python -m eval.store gates --version <tag>` (exit 0 = all pass).
 
 Acceptance bar for an iteration: weak-set blind-adjudicated noise

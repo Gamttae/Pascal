@@ -16,14 +16,15 @@ The first benchmark run had two scoring defects, both fixed in
 This module re-derives every record from the stored engine comments:
 fetch each PR's live review data (the engine comments themselves are
 never regenerated — no LLM calls, no cost), re-extract ground truth with
-the fixed filter, re-match against real diff hunks, and recompute
-metrics. Records are resumable and cache-free; per-PR failures are
-recorded, never raised.
+the fixed filter, re-match against the recorded PR base/head, and recompute
+metrics. Results without both source refs, or whose refs have moved, are
+not comparable and are recorded as per-PR errors.
 
     unset PYTHONPATH
     .venv/bin/python -m eval.rescore data/results-final.jsonl \
         --out data/results-rescored.jsonl --workers 4
 """
+
 from __future__ import annotations
 
 import argparse
@@ -46,7 +47,15 @@ def _comment_from_dict(d: dict) -> Comment:
 
 def rescore_one(rec: dict) -> dict:
     repo, number = rec["repo"], rec["number"]
+    expected_refs = (rec.get("repo_base_sha"), rec.get("repo_head_sha"))
+    if not all(expected_refs):
+        raise ValueError("stored result lacks repo_base_sha or repo_head_sha")
     pr = fetch_pr(repo, number)
+    actual_refs = (pr.get("base_sha"), pr.get("head_sha"))
+    if actual_refs != expected_refs:
+        raise ValueError(
+            "PR base/head changed since benchmark; refusing source-drift re-score"
+        )
     pr["line_comments"] = [c for c in pr.get("line_comments", [])
                            if not bench._is_bot(c.get("user", ""))]
     pr["reviews"] = [r for r in pr.get("reviews", [])

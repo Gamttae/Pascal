@@ -3,17 +3,23 @@
 The report's added-value claim rests on adjudicated true-positive rate.
 Sampling the FIRST N unmatched biases toward whichever repo sorts first
 in the manifest (ruff). Random selection across repos makes the rate
-representative. Prints comments with enough diff context to judge.
+representative. Prints comments with enough diff context to judge, plus the
+record fingerprint and source-comment index required in verdict rows.
 
     unset PYTHONPATH && .venv/bin/python scripts/adjudicate_sample.py 25 99
     # samples data/results-rescored.jsonl (the corrected scoring) by
     # default; --results data/results-final.jsonl to sample the
     # original (pre-re-scoring) run kept for audit
 """
+
 import argparse
 import json
 import random
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from eval.comment_match import comment_match_flags, record_fingerprint  # noqa: E402
 
 
 def main() -> int:
@@ -29,19 +35,26 @@ def main() -> int:
 
     unmatched = []
     for r in recs:
-        matched_titles = {mc["comment"]["title"] for mc in r.get("matched", [])}
-        for c in r.get("engine_comments", []):
-            if c["title"] not in matched_titles:
-                unmatched.append((r["repo"], r["number"], c))
+        comments = r.get("engine_comments", [])
+        matched_rows = r.get("matched", [])
+        fingerprint = record_fingerprint(r)
+        for index, (comment, is_matched) in enumerate(
+            zip(comments, comment_match_flags(comments, matched_rows))
+        ):
+            if not is_matched:
+                unmatched.append((r["repo"], r["number"], fingerprint, index, comment))
 
     random.seed(args.seed)
     sample = random.sample(unmatched, min(args.n, len(unmatched)))
 
     print(f"total unmatched: {len(unmatched)}, sampling {len(sample)} "
           f"(seed={args.seed}, from {p})\n")
-    for i, (repo, number, c) in enumerate(sample, 1):
+    for i, (repo, number, fingerprint, comment_index, c) in enumerate(sample, 1):
         print(f"--- [{i}] {repo}#{number} {c['path']}:{c['line']} "
               f"[{c['severity']}/{c['category']}, conf {c['confidence']:.2f}]")
+        print(
+            f"identity: record_fingerprint={fingerprint} comment_index={comment_index}"
+        )
         print(f"title: {c['title']}")
         print(f"body: {c['body'][:500]}")
         print()

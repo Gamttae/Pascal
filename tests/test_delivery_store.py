@@ -1,0 +1,381 @@
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+import sqlite3
+
+import pytest
+
+from delivery.store import (
+    BudgetExceeded,
+    DeliveryStore,
+    SpendSettlementConflict,
+    UnresolvedSpendAttempt,
+)
+
+
+def _enqueue(
+    store,
+    *,
+    delivery_id="delivery-1",
+    digest="a" * 64,
+    repo="owner/repo",
+    number=17,
+    head_sha="a" * 40,
+    installation_id=3,
+    prompt_version="v5"
+):
+    return store.enqueue_review(
+        delivery_id=delivery_id,
+        payload_sha256=digest,
+        repo=repo,
+        number=number,
+        head_sha=head_sha,
+        installation_id=installation_id,
+        prompt_version=prompt_version,
+    )
+
+
+def test_delivery_and_review_identity_are_idempotent(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+
+    first = _enqueue(store)
+    same_delivery = _enqueue(store)
+    same_review_new_delivery = _enqueue(
+        store, delivery_id="delivery-2", digest="b" * 64
+    )
+
+    assert first.job_id == same_delivery.job_id == same_review_new_delivery.job_id
+    assert first.created is True
+    assert same_delivery.created is False
+    assert same_review_new_delivery.created is False
+
+
+def test_duplicate_pr_head_refreshes_installation_id(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store, installation_id=3)
+    redelivery = _enqueue(
+        store,
+        delivery_id="delivery-2",
+        digest="b" * 64,
+        installation_id=4,
+    )
+
+    assert redelivery.job_id == first.job_id
+    assert redelivery.created is False
+    claim = store.claim_next(worker_id="worker")
+    assert claim is not None
+    assert claim.installation_id == 4
+
+
+def test_reused_delivery_id_with_different_payload_is_rejected(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _enqueue(store)
+
+    with pytest.raises(ValueError, match="delivery id reused"):
+        _enqueue(store, digest="b" * 64, number=18, head_sha="b" * 40)
+
+
+def test_job_claim_survives_restart_and_reclaims_only_after_lease_expiry(tmp_path):
+    path = tmp_path / "delivery.sqlite3"
+    first_store = DeliveryStore(path)
+    queued = _enqueue(first_store)
+
+    claim1 = first_store.claim_next(worker_id="worker-a", now=100, lease_seconds=10)
+    assert claim1.job_id == queued.job_id
+    assert claim1.attempt == 1
+
+    reopened = DeliveryStore(path)
+    assert reopened.claim_next(worker_id="worker-b", now=109, lease_seconds=10) is None
+
+    claim2 = reopened.claim_next(worker_id="worker-b", now=110, lease_seconds=10)
+    assert claim2.job_id == queued.job_id
+    assert claim2.attempt == 2
+    assert claim2.lease_token != claim1.lease_token
+
+
+def test_expired_worker_cannot_finish_reclaimed_job(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    queued = _enqueue(store)
+
+    stale = store.claim_next(worker_id="worker-a", now=100, lease_seconds=1)
+    current = store.claim_next(worker_id="worker-b", now=102, lease_seconds=10)
+
+    assert store.finish(queued.job_id, stale.lease_token, now=103) is False
+    assert store.finish(queued.job_id, current.lease_token, now=104) is True
+    assert store.claim_next(worker_id="worker-c", now=200, lease_seconds=10) is None
+
+
+def test_spend_settlement_atomically_replaces_reservation(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+
+    assert store.reserve_attempt(job.job_id, "attempt-1", "0.40") is True
+    assert (
+        store.settle_attempt(job.job_id, "attempt-1", "0.20", details={"model": "m"})
+        is True
+    )
+    assert (
+        store.settle_attempt(job.job_id, "attempt-1", "0.20", details={"model": "m"})
+        is False
+    )
+    assert store.reserve_attempt(job.job_id, "attempt-2", "0.30") is True
+    with pytest.raises(UnresolvedSpendAttempt):
+        store.reserve_attempt(job.job_id, "attempt-3", "0.01")
+
+    state = store.spend_state(job.job_id)
+    assert state == {
+        "limit_usd": "0.50",
+        "charged_usd": "0.20",
+        "reserved_usd": "0.30",
+        "blocked": False,
+    }
+
+
+def test_reservation_rejects_budget_overrun_after_settled_charges(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+    store.reserve_attempt(job.job_id, "attempt-1", "0.30")
+    store.settle_attempt(job.job_id, "attempt-1", "0.30", details={})
+
+    with pytest.raises(BudgetExceeded):
+        store.reserve_attempt(job.job_id, "attempt-2", "0.21")
+
+
+def test_overrun_settlement_is_durable_and_idempotent(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+    store.reserve_attempt(job.job_id, "attempt-1", "0.40")
+    details = {"actual_cost_usd": "0.60", "model": "m"}
+
+    with pytest.raises(BudgetExceeded):
+        store.settle_attempt(job.job_id, "attempt-1", "0.60", details=details)
+    assert (
+        store.settle_attempt(job.job_id, "attempt-1", "0.60", details=details) is False
+    )
+    assert store.spend_state(job.job_id) == {
+        "limit_usd": "0.50",
+        "charged_usd": "0.60",
+        "reserved_usd": "0",
+        "blocked": True,
+    }
+    with pytest.raises(BudgetExceeded):
+        store.reserve_attempt(job.job_id, "attempt-2", "0.01")
+
+
+def test_zero_cost_route_still_has_a_durable_single_send_reservation(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+
+    assert store.reserve_attempt(job.job_id, "free-attempt", "0") is True
+    with pytest.raises(UnresolvedSpendAttempt):
+        store.reserve_attempt(job.job_id, "duplicate-send", "0")
+
+
+def test_unresolved_reservation_survives_restart_and_blocks_retry(tmp_path):
+    path = tmp_path / "delivery.sqlite3"
+    first = DeliveryStore(path)
+    job = _enqueue(first)
+    first.set_review_budget(job.job_id, "0.50")
+    first.reserve_attempt(job.job_id, "attempt-1", "0.40")
+
+    reopened = DeliveryStore(path)
+    with pytest.raises(UnresolvedSpendAttempt):
+        reopened.reserve_attempt(job.job_id, "attempt-2", "0.10")
+    assert reopened.spend_state(job.job_id)["reserved_usd"] == "0.40"
+
+
+def test_concurrent_attempt_reservations_cannot_overlap_one_review(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+
+    def reserve(attempt_id):
+        try:
+            return store.reserve_attempt(job.job_id, attempt_id, "0.30")
+        except (BudgetExceeded, UnresolvedSpendAttempt):
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, ("attempt-a", "attempt-b")))
+    assert sum(results) == 1
+    assert store.spend_state(job.job_id)["reserved_usd"] == "0.30"
+
+
+def test_concurrent_review_jobs_share_one_durable_spend_cap(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    store.register_spend_cap("week35", "0.001")
+    jobs = [
+        _enqueue(store, delivery_id=f"delivery-{n}", number=n)
+        for n in (1, 2)
+    ]
+    for job in jobs:
+        store.set_review_budget(job.job_id, "0.01", spend_cap_id="week35")
+
+    def reserve(job):
+        try:
+            return store.reserve_attempt(job.job_id, "attempt-1", "0.0006")
+        except BudgetExceeded:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, jobs))
+
+    assert sum(results) == 1
+    winner = jobs[results.index(True)]
+    other = jobs[results.index(False)]
+    store.settle_attempt(winner.job_id, "attempt-1", "0.0004", details={})
+    assert store.reserve_attempt(other.job_id, "attempt-2", "0.0006") is True
+    store.settle_attempt(other.job_id, "attempt-2", "0.0006", details={})
+    with pytest.raises(BudgetExceeded, match="shared spend cap"):
+        store.reserve_attempt(winner.job_id, "attempt-3", "0.0001")
+    assert sum(
+        Decimal(store.spend_state(job.job_id)["reserved_usd"]) for job in jobs
+    ) == Decimal("0")
+    assert store.spend_cap_state("week35") == {
+        "limit_usd": "0.001",
+        "charged_usd": "0.0010",
+        "reserved_usd": "0",
+        "blocked": True,
+        "closed": False,
+    }
+
+
+def test_existing_spend_caps_migrate_to_open_status(tmp_path):
+    path = tmp_path / "delivery.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE spend_caps (cap_id TEXT PRIMARY KEY, limit_usd TEXT NOT NULL)"
+    )
+    conn.execute("INSERT INTO spend_caps VALUES (?, ?)", ("legacy", "1.00"))
+    conn.commit()
+    conn.close()
+
+    store = DeliveryStore(path)
+
+    assert store.spend_cap_state("legacy")["closed"] is False
+    assert store.register_spend_cap("legacy", "1.00") is False
+
+
+def test_unbound_legacy_budget_cannot_reserve_on_benchmark_cap(tmp_path):
+    path = tmp_path / "delivery.sqlite3"
+    store = DeliveryStore(path)
+    store.register_spend_cap("campaign", "1.00")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50", spend_cap_id="campaign")
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE review_budgets DROP COLUMN benchmark_experiment_id")
+        conn.execute(
+            "CREATE TABLE benchmark_spend_experiments "
+            "(experiment_id TEXT PRIMARY KEY, scope_sha256 TEXT NOT NULL, "
+            "status TEXT NOT NULL DEFAULT 'open')"
+        )
+        conn.execute(
+            "CREATE TABLE benchmark_spend_experiment_caps "
+            "(experiment_id TEXT PRIMARY KEY, spend_cap_id TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO benchmark_spend_experiments VALUES (?, ?, 'closed')",
+            ("closed-route-v1", "a" * 64),
+        )
+        conn.execute(
+            "INSERT INTO benchmark_spend_experiment_caps VALUES (?, ?)",
+            ("closed-route-v1", "campaign"),
+        )
+    migrated = DeliveryStore(path)
+    with sqlite3.connect(path) as conn:
+        migrated_binding = conn.execute(
+            "SELECT benchmark_experiment_id FROM review_budgets WHERE job_id = ?",
+            (job.job_id,),
+        ).fetchone()
+    assert migrated_binding == (None,)
+
+    with pytest.raises(BudgetExceeded, match="route experiment binding"):
+        migrated.reserve_attempt(job.job_id, "legacy-late-send", "0.01")
+
+    assert migrated.spend_state(job.job_id)["reserved_usd"] == "0"
+
+
+def test_only_proven_unsent_attempt_can_release_reservation(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+    store.reserve_attempt(job.job_id, "attempt-1", "0.40")
+
+    with pytest.raises(ValueError, match="proof"):
+        store.release_attempt(job.job_id, "attempt-1", proof="")
+    assert (
+        store.release_attempt(
+            job.job_id, "attempt-1", proof="request rejected before send"
+        )
+        is True
+    )
+    assert store.spend_state(job.job_id)["reserved_usd"] == "0"
+
+
+def test_response_identity_is_durable_before_cost_settlement(tmp_path):
+    path = tmp_path / "delivery.sqlite3"
+    store = DeliveryStore(path)
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+    store.reserve_attempt(job.job_id, "attempt-1", "0.40")
+    response = {"generation_id": "gen-test", "model": "m"}
+
+    assert store.record_attempt_response(job.job_id, "attempt-1", response) is True
+    reopened = DeliveryStore(path)
+    assert reopened.spend_attempts(job.job_id)[0]["details"] == response
+    assert reopened.record_attempt_response(job.job_id, "attempt-1", response) is False
+    with pytest.raises(SpendSettlementConflict):
+        reopened.record_attempt_response(
+            job.job_id, "attempt-1", {"generation_id": "gen-other"}
+        )
+
+
+def test_review_result_and_post_claim_are_durable_and_single_writer(tmp_path):
+    path = tmp_path / "delivery.sqlite3"
+    store = DeliveryStore(path)
+    job = _enqueue(store)
+    result = {"head_sha": "a" * 40, "comments": [], "attestation": {"model": "m"}}
+
+    assert store.save_review_result(job.job_id, "marker-1", result) is True
+    assert store.save_review_result(job.job_id, "marker-1", result) is False
+    with pytest.raises(SpendSettlementConflict):
+        store.save_review_result(job.job_id, "marker-1", result | {"comments": [1]})
+    assert store.begin_review_post(job.job_id, "marker-1") is True
+    assert store.begin_review_post(job.job_id, "marker-1") is False
+
+    reopened = DeliveryStore(path)
+    pending = reopened.get_review_result(job.job_id)
+    assert pending["state"] == "posting"
+    assert pending["result"] == result
+    assert reopened.mark_review_posted(job.job_id, "marker-1", 42) is True
+    assert reopened.mark_review_posted(job.job_id, "marker-1", 42) is False
+    assert reopened.get_review_result(job.job_id)["review_id"] == 42
+
+
+def test_dry_run_result_cannot_be_claimed_for_posting(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.save_review_result(job.job_id, "marker-1", {"comments": []}, state="dry_run")
+
+    assert store.begin_review_post(job.job_id, "marker-1") is False
+
+
+def test_ambiguous_post_can_be_blocked_without_becoming_retryable(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.save_review_result(job.job_id, "marker-1", {"comments": [1]})
+    assert store.begin_review_post(job.job_id, "marker-1") is True
+
+    assert (
+        store.block_review_result(job.job_id, "marker-1", "POST outcome unresolved")
+        is True
+    )
+    assert store.get_review_result(job.job_id)["state"] == "blocked"
+    assert store.begin_review_post(job.job_id, "marker-1") is False
+    assert (
+        store.block_review_result(job.job_id, "marker-1", "POST outcome unresolved")
+        is False
+    )

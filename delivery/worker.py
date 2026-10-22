@@ -1,0 +1,537 @@
+"""Durable asynchronous worker for GitHub review deliveries."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import math
+import os
+import time
+from datetime import timezone
+from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
+from urllib.error import HTTPError
+
+from engine.config import Settings, load_dotenv
+from engine.prompt import PROMPT_VERSION
+from engine.reviewer import review_pr
+
+from engine.budget import ReviewBudget, SpendAttemptUnsettled
+from .github import GitHubApp
+from engine.providers import UnpriceableRoute
+from .review_payload import build_inline_comments
+from .store import BudgetExceeded, DeliveryStore, JobClaim
+
+logger = logging.getLogger(__name__)
+_DEFAULT_LEASE_S = 1800.0
+
+
+def _valid_spend_attempt(attempt: dict) -> bool:
+    details = attempt["details"]
+    prompt_tokens = details.get("prompt_tokens")
+    completion_tokens = details.get("completion_tokens")
+    max_prompt_tokens = details.get("max_prompt_tokens")
+    max_completion_tokens = details.get("max_completion_tokens")
+    limit_parameter = details.get("completion_limit_parameter")
+    model, provider = details.get("model"), details.get("provider")
+    try:
+        actual = Decimal(str(attempt.get("actual_usd")))
+        reported = Decimal(str(details.get("actual_cost_usd")))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    return (
+        details.get("attestation_valid") is True
+        and isinstance(model, str)
+        and bool(model)
+        and isinstance(provider, str)
+        and bool(provider)
+        and isinstance(prompt_tokens, int)
+        and not isinstance(prompt_tokens, bool)
+        and prompt_tokens >= 0
+        and isinstance(max_prompt_tokens, int)
+        and not isinstance(max_prompt_tokens, bool)
+        and max_prompt_tokens > 0
+        and prompt_tokens <= max_prompt_tokens
+        and isinstance(completion_tokens, int)
+        and not isinstance(completion_tokens, bool)
+        and completion_tokens >= 0
+        and isinstance(max_completion_tokens, int)
+        and not isinstance(max_completion_tokens, bool)
+        and max_completion_tokens > 0
+        and completion_tokens <= max_completion_tokens
+        and limit_parameter in {"max_completion_tokens", "max_tokens"}
+        and actual.is_finite()
+        and actual >= 0
+        and reported.is_finite()
+        and reported == actual
+    )
+
+
+def _retry_after_seconds(error: HTTPError, now: float) -> float:
+    headers = error.headers
+    retry_after = headers.get("Retry-After") if headers is not None else None
+    if retry_after:
+        try:
+            delay = float(retry_after)
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = retry_at.timestamp() - now
+            except (TypeError, ValueError, OverflowError):
+                delay = math.nan
+        if math.isfinite(delay):
+            return min(max(delay, 1.0), 86400.0)
+
+    reset = headers.get("X-RateLimit-Reset") if headers is not None else None
+    if reset:
+        try:
+            delay = float(reset) - now
+        except ValueError:
+            delay = math.nan
+        if math.isfinite(delay):
+            return min(max(delay, 1.0), 86400.0)
+    return 60.0
+
+
+class DeliveryWorker:
+    """Process one leased job; dry-run is the default and performs no GitHub POST."""
+
+    def __init__(
+        self,
+        store: DeliveryStore,
+        github: GitHubApp,
+        settings: Settings,
+        *,
+        budget_usd,
+        max_completion_tokens: int,
+        dry_run: bool = True,
+        lease_seconds: float = _DEFAULT_LEASE_S,
+    ):
+        if isinstance(budget_usd, bool):
+            raise ValueError("budget_usd must be a finite positive amount")
+        try:
+            budget = Decimal(str(budget_usd))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("budget_usd must be a finite positive amount") from exc
+        if not budget.is_finite() or budget <= 0:
+            raise ValueError("budget_usd must be a finite positive amount")
+        if (
+            isinstance(max_completion_tokens, bool)
+            or not isinstance(max_completion_tokens, int)
+            or max_completion_tokens <= 0
+        ):
+            raise ValueError("max_completion_tokens must be a positive integer")
+        if not isinstance(dry_run, bool):
+            raise ValueError("dry_run must be a boolean")
+        if not math.isfinite(lease_seconds) or lease_seconds <= 0:
+            raise ValueError("lease_seconds must be finite and positive")
+        self.store = store
+        self.github = github
+        self.settings = settings
+        self.budget_usd = budget
+        self.max_completion_tokens = max_completion_tokens
+        self.dry_run = dry_run
+        self.lease_seconds = lease_seconds
+
+    def run_once(
+        self, *, worker_id: str = "review-worker", now: float | None = None
+    ) -> dict | None:
+        current = time.time() if now is None else float(now)
+        claim = self.store.claim_next(
+            worker_id=worker_id, now=current, lease_seconds=self.lease_seconds
+        )
+        if claim is None:
+            return None
+        try:
+            self.store.set_review_budget(claim.job_id, self.budget_usd)
+            try:
+                prior = self.store.get_review_result(claim.job_id)
+            except KeyError:
+                prior = None
+            if prior is not None:
+                return self._resume(claim, prior, current)
+            return self._review(claim, current)
+        except SpendAttemptUnsettled as exc:
+            attempts = self.store.spend_attempts(claim.job_id)
+            recoverable = exc.recoverable
+            for attempt in attempts:
+                if attempt["state"] == "breach":
+                    recoverable = False
+                elif attempt["state"] == "reserved":
+                    identity = attempt["details"]
+                    if not identity.get("generation_id") or not isinstance(
+                        identity.get("response_content"), str
+                    ):
+                        recoverable = False
+                elif attempt["state"] == "settled" and not _valid_spend_attempt(
+                    attempt
+                ):
+                    recoverable = False
+            if not recoverable:
+                self.store.finish(
+                    claim.job_id, claim.lease_token, now=current, state="blocked"
+                )
+                return {"job_id": claim.job_id, "status": "blocked"}
+            logger.warning("review job %s awaiting spend reconciliation", claim.job_id)
+            return {"job_id": claim.job_id, "status": "retry_later"}
+        except (BudgetExceeded, UnpriceableRoute) as exc:
+            logger.warning(
+                "review job %s blocked before a billable send (%s)",
+                claim.job_id,
+                type(exc).__name__,
+            )
+            self.store.finish(
+                claim.job_id, claim.lease_token, now=current, state="blocked"
+            )
+            return {"job_id": claim.job_id, "status": "blocked"}
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 — leave lease to expire for safe recovery
+            logger.warning(
+                "review job %s deferred (%s)", claim.job_id, type(exc).__name__
+            )
+            return {"job_id": claim.job_id, "status": "retry_later"}
+
+    def _current_pr(self, claim: JobClaim) -> dict:
+        pull = self.github.get_pull_request(
+            claim.repo, claim.number, claim.installation_id
+        )
+        head = pull.get("head") if isinstance(pull, dict) else None
+        if (
+            not isinstance(pull, dict)
+            or isinstance(pull.get("number"), bool)
+            or not isinstance(pull.get("number"), int)
+            or pull.get("number") != claim.number
+            or pull.get("state") != "open"
+            or pull.get("draft") is not False
+            or not isinstance(head, dict)
+            or head.get("sha") != claim.head_sha
+        ):
+            raise ValueError("pull request is no longer the queued open head")
+        return pull
+
+    def _review(self, claim: JobClaim, now: float) -> dict:
+        if claim.prompt_version != PROMPT_VERSION:
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        try:
+            pull = self._current_pr(claim)
+        except ValueError:
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        files = self.github.list_pull_files(
+            claim.repo, claim.number, claim.installation_id
+        )
+        if not isinstance(files, list):
+            raise ValueError("invalid pull request file response")
+        pr = {
+            "title": pull.get("title") if isinstance(pull.get("title"), str) else "",
+            "body": pull.get("body") if isinstance(pull.get("body"), str) else "",
+            "files": files,
+        }
+        budget = ReviewBudget(
+            ledger=self.store,
+            job_id=claim.job_id,
+            max_completion_tokens=self.max_completion_tokens,
+        )
+        findings = review_pr(pr, self.settings, budget=budget)
+        inline, rejected = build_inline_comments(findings, files)
+        attestation = self._attestation(claim)
+        marker = f"<!-- review-agent:{claim.job_id} -->"
+        if not attestation["valid"]:
+            state, outcome = "blocked", "attestation_unavailable"
+        elif self.dry_run:
+            state, outcome = "dry_run", "dry_run"
+        else:
+            state, outcome = "ready", "ready"
+        result = {
+            "repo": claim.repo,
+            "number": claim.number,
+            "head_sha": claim.head_sha,
+            "prompt_version": claim.prompt_version,
+            "comments": inline,
+            "rejected_comments": rejected,
+            "attestation": attestation,
+            "outcome": outcome,
+        }
+        self.store.save_review_result(claim.job_id, marker, result, state=state)
+        if state == "blocked":
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        if self.dry_run or not inline:
+            self.store.finish(
+                claim.job_id, claim.lease_token, now=now, state="complete"
+            )
+            return {
+                "job_id": claim.job_id,
+                "status": "dry_run" if self.dry_run else "no_comments",
+            }
+        return self._deliver(claim, marker, result, "ready", now)
+
+    def _attestation(self, claim: JobClaim) -> dict:
+        attempts = self.store.spend_attempts(claim.job_id)
+        settled = [attempt for attempt in attempts if attempt["state"] == "settled"]
+        spend = self.store.spend_state(claim.job_id)
+        details_valid = bool(settled) and all(
+            _valid_spend_attempt(item) for item in settled
+        )
+        valid = (
+            details_valid
+            and not spend["blocked"]
+            and Decimal(spend["reserved_usd"]) == 0
+        )
+        details = settled[-1]["details"] if settled else {}
+        return {
+            "valid": valid,
+            "model": details.get("model"),
+            "provider": details.get("provider"),
+            "quantization": details.get("quantization") or "unknown",
+            "prompt_tokens": details.get("prompt_tokens"),
+            "completion_tokens": details.get("completion_tokens"),
+            "max_prompt_tokens": details.get("max_prompt_tokens"),
+            "max_completion_tokens": details.get("max_completion_tokens"),
+            "completion_limit_parameter": details.get("completion_limit_parameter"),
+            "cost_usd": spend["charged_usd"],
+            "budget_usd": spend["limit_usd"],
+            "attempts": [
+                {
+                    "attempt_id": item["attempt_id"],
+                    "reserved_usd": item["reserved_usd"],
+                    "actual_usd": item["actual_usd"],
+                    "generation_id": item["details"].get("generation_id"),
+                    "model": item["details"].get("model"),
+                    "provider": item["details"].get("provider"),
+                    "quantization": item["details"].get("quantization") or "unknown",
+                    "prompt_tokens": item["details"].get("prompt_tokens"),
+                    "completion_tokens": item["details"].get("completion_tokens"),
+                    "max_prompt_tokens": item["details"].get("max_prompt_tokens"),
+                    "max_completion_tokens": item["details"].get(
+                        "max_completion_tokens"
+                    ),
+                    "completion_limit_parameter": item["details"].get(
+                        "completion_limit_parameter"
+                    ),
+                }
+                for item in settled
+            ],
+            "repo": claim.repo,
+            "number": claim.number,
+            "head_sha": claim.head_sha,
+            "prompt_version": claim.prompt_version,
+        }
+
+    def _resume(self, claim: JobClaim, prior: dict, now: float) -> dict:
+        state = prior["state"]
+        if state == "posted":
+            self.store.finish(
+                claim.job_id, claim.lease_token, now=now, state="complete"
+            )
+            return {
+                "job_id": claim.job_id,
+                "status": "posted",
+                "review_id": prior["review_id"],
+            }
+        if state == "dry_run":
+            self.store.finish(
+                claim.job_id, claim.lease_token, now=now, state="complete"
+            )
+            return {"job_id": claim.job_id, "status": "dry_run"}
+        if state == "blocked":
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        if state == "ready" and self.dry_run:
+            self.store.block_review_result(
+                claim.job_id, prior["marker"], "live posting disabled on recovery"
+            )
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        return self._deliver(claim, prior["marker"], prior["result"], state, now)
+
+    def _deliver(
+        self, claim: JobClaim, marker: str, result: dict, state: str, now: float
+    ) -> dict:
+        if not result.get("comments"):
+            self.store.finish(
+                claim.job_id, claim.lease_token, now=now, state="complete"
+            )
+            return {"job_id": claim.job_id, "status": "no_comments"}
+        if result.get("attestation", {}).get("valid") is not True:
+            if state in {"ready", "posting"}:
+                self.store.block_review_result(
+                    claim.job_id, marker, "required spend attestation unavailable"
+                )
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        try:
+            pull = self._current_pr(claim)
+            remote_reviews = self.github.list_reviews(
+                claim.repo, claim.number, claim.installation_id
+            )
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 — retry read-only reconciliation after lease expiry
+            logger.warning("review post preflight deferred (%s)", type(exc).__name__)
+            return {"job_id": claim.job_id, "status": "retry_later"}
+        if pull["head"]["sha"] != result["head_sha"]:
+            self.store.block_review_result(
+                claim.job_id, marker, "PR head changed before review submission"
+            )
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        matches = [
+            review
+            for review in remote_reviews
+            if isinstance(review, dict)
+            and isinstance(review.get("body"), str)
+            and marker in review["body"]
+        ]
+        if matches:
+            review_id = matches[0].get("id") if len(matches) == 1 else None
+            if (
+                isinstance(review_id, bool)
+                or not isinstance(review_id, int)
+                or review_id <= 0
+            ):
+                self.store.block_review_result(
+                    claim.job_id, marker, "review marker is ambiguous on GitHub"
+                )
+                self.store.finish(
+                    claim.job_id, claim.lease_token, now=now, state="blocked"
+                )
+                return {"job_id": claim.job_id, "status": "blocked"}
+            self.store.mark_review_posted(claim.job_id, marker, review_id)
+            self.store.finish(
+                claim.job_id, claim.lease_token, now=now, state="complete"
+            )
+            return {"job_id": claim.job_id, "status": "posted", "review_id": review_id}
+        if state == "posting":
+            self.store.block_review_result(
+                claim.job_id,
+                marker,
+                "previous GitHub POST outcome unresolved; not resubmitting",
+            )
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        if self.dry_run:
+            self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
+            return {"job_id": claim.job_id, "status": "blocked"}
+        if not self.store.begin_review_post(claim.job_id, marker):
+            return {"job_id": claim.job_id, "status": "post_claim_unavailable"}
+        body = "Automated review; comments are advisory.\n\n" + marker
+        try:
+            review_id = self.github.create_review(
+                claim.repo,
+                claim.number,
+                claim.installation_id,
+                commit_id=claim.head_sha,
+                body=body,
+                comments=result["comments"],
+            )
+        except HTTPError as exc:
+            if exc.code == 429:
+                rejected_at = time.time()
+                if self.store.rearm_review_post(
+                    claim.job_id,
+                    marker,
+                    claim.lease_token,
+                    now=rejected_at,
+                    retry_after_s=_retry_after_seconds(exc, rejected_at),
+                ):
+                    logger.warning("GitHub rate-limited review POST; retry deferred")
+                    return {"job_id": claim.job_id, "status": "retry_later"}
+            logger.warning("GitHub review POST outcome uncertain (HTTP %s)", exc.code)
+            return {"job_id": claim.job_id, "status": "post_uncertain"}
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 — marker lookup is the only safe recovery
+            logger.warning(
+                "GitHub review POST outcome uncertain (%s)", type(exc).__name__
+            )
+            return {"job_id": claim.job_id, "status": "post_uncertain"}
+        self.store.mark_review_posted(claim.job_id, marker, review_id)
+        self.store.finish(claim.job_id, claim.lease_token, now=now, state="complete")
+        return {"job_id": claim.job_id, "status": "posted", "review_id": review_id}
+
+
+def run_worker_loop(
+    worker, *, once: bool = False, poll_seconds: float = 5.0
+) -> dict | None:
+    """Run a queue worker continuously, or process exactly one item."""
+    if not isinstance(once, bool):
+        raise ValueError("once must be a boolean")
+    if (
+        isinstance(poll_seconds, bool)
+        or not isinstance(poll_seconds, (int, float))
+        or not math.isfinite(poll_seconds)
+        or poll_seconds <= 0
+    ):
+        raise ValueError("poll_seconds must be finite and positive")
+    while True:
+        result = worker.run_once()
+        if result is None:
+            logger.debug("delivery queue empty")
+        else:
+            logger.info("delivery job %s: %s", result["job_id"], result["status"])
+        if once:
+            return result
+        if result is None or result["status"] in {
+            "retry_later",
+            "post_uncertain",
+            "post_claim_unavailable",
+        }:
+            time.sleep(poll_seconds)
+
+
+def main() -> int:
+    """Run the dry-run worker; live posting is not exposed by this CLI."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="process one job and exit instead of polling",
+    )
+    parser.add_argument(
+        "--poll-seconds",
+        type=float,
+        default=5.0,
+        help="sleep interval when the queue is empty or deferred",
+    )
+    args = parser.parse_args()
+    if not math.isfinite(args.poll_seconds) or args.poll_seconds <= 0:
+        parser.error("--poll-seconds must be finite and positive")
+    load_dotenv()
+    app_id = os.environ.get("GITHUB_APP_ID", "")
+    key_path = os.environ.get("GITHUB_APP_PRIVATE_KEY_PATH", "")
+    budget = os.environ.get("REVIEW_MAX_REVIEW_COST_USD", "")
+    max_tokens = os.environ.get("REVIEW_MAX_COMPLETION_TOKENS", "")
+    if not app_id or not key_path or not budget or not max_tokens:
+        raise SystemExit(
+            "GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY_PATH, "
+            "REVIEW_MAX_REVIEW_COST_USD, and REVIEW_MAX_COMPLETION_TOKENS are required"
+        )
+    try:
+        max_tokens = int(max_tokens)
+        settings = Settings.from_env()
+    except (ValueError, TypeError) as exc:
+        raise SystemExit(str(exc)) from exc
+    store = DeliveryStore(os.environ.get("REVIEW_DELIVERY_DB", "data/delivery.sqlite3"))
+    app = GitHubApp(app_id=app_id, private_key_path=key_path)
+    worker = DeliveryWorker(
+        store,
+        app,
+        settings,
+        budget_usd=budget,
+        max_completion_tokens=max_tokens,
+        dry_run=True,
+    )
+    try:
+        run_worker_loop(worker, once=args.once, poll_seconds=args.poll_seconds)
+    except KeyboardInterrupt:
+        logger.info("delivery worker stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

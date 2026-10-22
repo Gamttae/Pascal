@@ -1,0 +1,174 @@
+import json
+import pytest
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
+
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from delivery import github
+from delivery.github import GitHubApp
+
+
+class _Response:
+    def __init__(self, body):
+        self.body = json.dumps(body).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _key_file(tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    path = tmp_path / "app.pem"
+    path.write_bytes(pem)
+    return path, key.public_key()
+
+
+def test_app_jwt_uses_rs256_and_github_claim_window(tmp_path, monkeypatch):
+    path, public_key = _key_file(tmp_path)
+    now = 1_800_000_000
+    monkeypatch.setattr(github.time, "time", lambda: now)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+
+    token = app._make_jwt()
+    claims = jwt.decode(
+        token,
+        public_key,
+        algorithms=["RS256"],
+        issuer="12345",
+        options={"verify_exp": False, "verify_iat": False},
+    )
+
+    assert claims["iat"] == now - 60
+    assert claims["exp"] == now + 540
+
+
+def test_app_id_must_be_positive(tmp_path):
+    path, _ = _key_file(tmp_path)
+    with pytest.raises(ValueError, match="positive decimal"):
+        GitHubApp(app_id="0", private_key_path=path)
+
+
+def test_installation_token_is_cached_and_scoped_to_minimum_permissions(
+    tmp_path, monkeypatch
+):
+    path, _ = _key_file(tmp_path)
+    clock = {"now": 1_800_000_000}
+    monkeypatch.setattr(github.time, "time", lambda: clock["now"])
+    requests = []
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            requests.append(request)
+            assert timeout > 0
+            body = json.loads(request.data)
+            assert body == {
+                "permissions": {"contents": "read", "pull_requests": "write"}
+            }
+            assert request.get_method() == "POST"
+            assert request.full_url.endswith("/app/installations/3/access_tokens")
+            assert request.get_header("Authorization").startswith("Bearer ")
+            return _Response(
+                {
+                    "token": f"installation-token-{len(requests)}",
+                    "expires_at": datetime.fromtimestamp(
+                        clock["now"] + 3600, timezone.utc
+                    ).isoformat(),
+                }
+            )
+
+    monkeypatch.setattr(github.urllib.request, "build_opener", lambda *_: FakeOpener())
+    app = GitHubApp(app_id="12345", private_key_path=path)
+
+    first = app.installation_token(3)
+    second = app.installation_token(3)
+
+    assert first == second == "installation-token-1"
+    assert len(requests) == 1
+
+    clock["now"] += 3600
+    assert app.installation_token(3) == "installation-token-2"
+    assert len(requests) == 2
+
+
+def test_app_api_paginates_files_and_posts_one_review(tmp_path, monkeypatch):
+    path, _ = _key_file(tmp_path)
+    files = [
+        {"filename": f"src/file-{i}.py", "patch": "@@ -1 +1 @@\n-x\n+y"}
+        for i in range(100)
+    ]
+    requests = []
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            requests.append(request)
+            assert request.get_header("Authorization") == "Bearer installation-token"
+            if request.get_method() == "GET":
+                if "/files?" not in request.full_url:
+                    return _Response(
+                        {
+                            "number": 17,
+                            "title": "T",
+                            "body": "B",
+                            "head": {"sha": "a" * 40},
+                        }
+                    )
+                page = int(parse_qs(urlsplit(request.full_url).query)["page"][0])
+                return _Response(
+                    files
+                    if page == 1
+                    else [
+                        {
+                            "filename": "src/last.py",
+                            "patch": "@@ -1 +1 @@\n-a\n+b",
+                        }
+                    ]
+                )
+            return _Response({"id": 42, "state": "COMMENTED"})
+
+    monkeypatch.setattr(github.urllib.request, "build_opener", lambda *_: FakeOpener())
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    monkeypatch.setattr(
+        app, "installation_token", lambda _installation_id: "installation-token"
+    )
+
+    pull = app.get_pull_request("owner/repo", 17, 3)
+    result = app.list_pull_files("owner/repo", 17, 3)
+    review_id = app.create_review(
+        "owner/repo",
+        17,
+        3,
+        commit_id="a" * 40,
+        body="<!-- review-agent:stable-id -->",
+        comments=[
+            {"path": "src/file-1.py", "line": 1, "side": "RIGHT", "body": "finding"}
+        ],
+    )
+
+    assert pull["head"]["sha"] == "a" * 40
+    assert len(result) == 101
+    assert review_id == 42
+    assert [request.get_method() for request in requests] == [
+        "GET",
+        "GET",
+        "GET",
+        "POST",
+    ]
+    assert requests[-1].full_url.endswith("/repos/owner/repo/pulls/17/reviews")
+    payload = json.loads(requests[-1].data)
+    assert payload["commit_id"] == "a" * 40
+    assert payload["event"] == "COMMENT"
+    assert payload["comments"][0]["side"] == "RIGHT"

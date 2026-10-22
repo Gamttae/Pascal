@@ -1,0 +1,71 @@
+from engine.schema import Comment
+
+from delivery.review_payload import build_inline_comments, changed_right_lines
+
+
+def _comment(path="src/a.py", line=2, title="Finding", body="Failure mode."):
+    return Comment(
+        path=path,
+        line=line,
+        severity="major",
+        category="correctness",
+        title=title,
+        body=body,
+        confidence=0.9,
+    )
+
+
+def test_changed_right_lines_tracks_additions_across_hunks():
+    patch = (
+        "@@ -1,3 +1,4 @@\n"
+        " context-1\n"
+        "-removed-2\n"
+        "+added-2\n"
+        " context-3\n"
+        "+added-4\n"
+        "@@ -10 +11,2 @@\n"
+        "-old-10\n"
+        "+added-11\n"
+        "+added-12\n"
+    )
+
+    assert changed_right_lines(patch) == {2, 4, 11, 12}
+
+
+def test_build_inline_comments_posts_only_added_lines_and_known_files():
+    files = [
+        {
+            "filename": "src/a.py",
+            "patch": "@@ -1,2 +1,3 @@\n context\n+added\n old",
+        }
+    ]
+    valid, rejected = build_inline_comments(
+        [
+            _comment(line=2),
+            _comment(line=1, title="Context line"),
+            _comment(path="src/missing.py", title="Unknown file"),
+            _comment(line=0, title="Unknown line"),
+        ],
+        files,
+    )
+
+    assert valid == [
+        {
+            "path": "src/a.py",
+            "line": 2,
+            "side": "RIGHT",
+            "body": "**[major/correctness] Finding**\n\nFailure mode.",
+        }
+    ]
+    assert [item["reason"] for item in rejected] == [
+        "line_not_added",
+        "file_not_changed",
+        "line_not_added",
+    ]
+
+
+def test_malformed_hunk_cannot_authorize_a_comment_line():
+    files = [{"filename": "src/a.py", "patch": "not a unified diff"}]
+    valid, rejected = build_inline_comments([_comment()], files)
+    assert valid == []
+    assert rejected == [{"title": "Finding", "reason": "line_not_added"}]

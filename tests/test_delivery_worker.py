@@ -1,0 +1,516 @@
+import hashlib
+import hmac
+import json
+import time
+from email.message import Message
+from typing import cast
+from urllib.error import HTTPError
+
+import pytest
+
+from delivery.github import GitHubApp
+from delivery.store import DeliveryStore
+from delivery.worker import DeliveryWorker, run_worker_loop
+from engine.budget import SpendAttemptUnsettled
+from engine.config import Route, Settings
+from engine.prompt import PROMPT_VERSION
+from engine.schema import Comment
+from delivery.webhook import handle_webhook
+
+
+def _job(store, *, prompt_version=PROMPT_VERSION):
+    return store.enqueue_review(
+        delivery_id="delivery-1",
+        payload_sha256="a" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version=prompt_version,
+    )
+
+
+def _settings():
+    route = Route(
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="model-key",
+        models=("model-x",),
+    )
+    return Settings(
+        base_url=route.base_url,
+        api_key=route.api_key,
+        model=route.model,
+        min_confidence=0.5,
+        allow_nits=False,
+        routes=(route,),
+        max_blended_rate=10.0,
+    )
+
+
+class FakeGitHub:
+    def __init__(self, head_sha="a" * 40):
+        self.head_sha = head_sha
+        self.reviews = []
+        self.create_count = 0
+
+    def get_pull_request(self, repo, number, installation_id):
+        assert (repo, number, installation_id) == ("owner/repo", 17, 3)
+        return {
+            "number": 17,
+            "title": "Fix",
+            "body": "Description",
+            "state": "open",
+            "draft": False,
+            "head": {"sha": self.head_sha},
+        }
+
+    def list_pull_files(self, repo, number, installation_id):
+        return [{"filename": "src/a.py", "patch": "@@ -1 +1 @@\n-old\n+new"}]
+
+    def list_reviews(self, repo, number, installation_id):
+        return list(self.reviews)
+
+    def create_review(
+        self, repo, number, installation_id, *, commit_id, body, comments
+    ) -> int:
+        self.create_count += 1
+        self.reviews.append({"id": 42, "body": body, "commit_id": commit_id})
+        raise TimeoutError("response lost after GitHub accepted review")
+
+
+def _fake_review(store, head_sha="a" * 40):
+    def review(_pr, _settings, *, budget):
+        attempt_id = "model-attempt"
+        store.reserve_attempt(budget.job_id, attempt_id, "0.001")
+        store.record_attempt_response(
+            budget.job_id,
+            attempt_id,
+            {"generation_id": "gen-test", "response_content": "[]"},
+        )
+        store.settle_attempt(
+            budget.job_id,
+            attempt_id,
+            "0.0005",
+            details={
+                "model": "model-x",
+                "provider": "ProviderX",
+                "quantization": None,
+                "prompt_tokens": 10,
+                "completion_tokens": 4,
+                "max_prompt_tokens": 1000,
+                "max_completion_tokens": budget.max_completion_tokens,
+                "completion_limit_parameter": "max_completion_tokens",
+                "actual_cost_usd": "0.0005",
+                "attestation_valid": True,
+            },
+        )
+        return [
+            Comment(
+                path="src/a.py",
+                line=1,
+                severity="major",
+                category="correctness",
+                title="Bug",
+                body="Breaks.",
+                confidence=0.9,
+            )
+        ]
+
+    return review
+
+
+def test_worker_dry_runs_by_default_and_persists_attested_valid_comments(
+    tmp_path, monkeypatch
+):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = FakeGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None
+    assert result["status"] == "dry_run"
+    assert github.create_count == 0
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "dry_run"
+    assert stored["result"]["head_sha"] == "a" * 40
+    assert stored["result"]["comments"] == [
+        {
+            "path": "src/a.py",
+            "line": 1,
+            "side": "RIGHT",
+            "body": "**[major/correctness] Bug**\n\nBreaks.",
+        }
+    ]
+    assert stored["result"]["attestation"]["model"] == "model-x"
+    assert stored["result"]["attestation"]["provider"] == "ProviderX"
+    assert stored["result"]["attestation"]["cost_usd"] == "0.0005"
+
+
+def test_worker_blocks_stale_head_before_any_model_call(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = FakeGitHub(head_sha="b" * 40)
+    calls = []
+    monkeypatch.setattr(
+        "delivery.worker.review_pr", lambda *a, **kw: calls.append((a, kw))
+    )
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None
+    assert result["status"] == "blocked"
+    assert calls == []
+    assert store.spend_state(job.job_id)["charged_usd"] == "0"
+    assert store.claim_next(worker_id="next") is None
+
+
+def test_worker_blocks_queued_prompt_version_mismatch_before_model_call(
+    tmp_path, monkeypatch
+):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store, prompt_version="old-version")
+    github = FakeGitHub()
+    calls = []
+    monkeypatch.setattr(
+        "delivery.worker.review_pr", lambda *a, **kw: calls.append((a, kw))
+    )
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None and result["status"] == "blocked"
+    assert calls == []
+
+
+def test_worker_blocks_malformed_cost_attestation_before_post(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = FakeGitHub()
+
+    def invalid_cost_review(_pr, _settings, *, budget):
+        store.reserve_attempt(budget.job_id, "model-attempt", "0.001")
+        store.record_attempt_response(
+            budget.job_id,
+            "model-attempt",
+            {"generation_id": "gen-test", "response_content": "[]"},
+        )
+        store.settle_attempt(
+            budget.job_id,
+            "model-attempt",
+            "0.0005",
+            details={
+                "model": "model-x",
+                "provider": "ProviderX",
+                "quantization": None,
+                "prompt_tokens": 10,
+                "completion_tokens": 4,
+                "max_prompt_tokens": 1000,
+                "max_completion_tokens": 100,
+                "completion_limit_parameter": "max_completion_tokens",
+                "actual_cost_usd": "not-a-number",
+                "attestation_valid": True,
+            },
+        )
+        return [
+            Comment(
+                path="src/a.py",
+                line=1,
+                severity="major",
+                category="correctness",
+                title="Bug",
+                body="Breaks.",
+                confidence=0.9,
+            )
+        ]
+
+    monkeypatch.setattr("delivery.worker.review_pr", invalid_cost_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None and result["status"] == "blocked"
+    assert store.get_review_result(job.job_id)["state"] == "blocked"
+    assert github.create_count == 0
+
+
+def test_worker_blocks_unrecoverable_ambiguous_model_send(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = FakeGitHub()
+
+    def timed_out_after_send(_pr, _settings, *, budget):
+        store.reserve_attempt(budget.job_id, "ambiguous", "0.001")
+        raise SpendAttemptUnsettled("request may have been accepted")
+
+    monkeypatch.setattr("delivery.worker.review_pr", timed_out_after_send)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None and result["status"] == "blocked"
+    assert store.spend_state(job.job_id)["reserved_usd"] == "0.001"
+    assert github.create_count == 0
+
+
+def test_uncertain_review_post_is_reconciled_without_duplicate_post(
+    tmp_path, monkeypatch
+):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = FakeGitHub()
+    review_calls = []
+
+    def fake_review(*args, **kwargs):
+        review_calls.append(1)
+        return _fake_review(store)(*args, **kwargs)
+
+    monkeypatch.setattr("delivery.worker.review_pr", fake_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    now = time.time()
+
+    first = worker.run_once(worker_id="first", now=now)
+    assert first is not None
+    assert first["status"] == "post_uncertain"
+    assert store.get_review_result(job.job_id)["state"] == "posting"
+    assert github.create_count == 1
+
+    second = worker.run_once(worker_id="second", now=now + 11)
+
+    assert second is not None
+    assert second["status"] == "posted"
+    assert store.get_review_result(job.job_id)["state"] == "posted"
+    assert store.get_review_result(job.job_id)["review_id"] == 42
+    assert github.create_count == 1
+    assert len(review_calls) == 1
+
+
+def test_definite_429_rejection_rearms_post_after_retry_after(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    rejected_at = []
+
+    class RateLimitedGitHub(FakeGitHub):
+        def create_review(
+            self, repo, number, installation_id, *, commit_id, body, comments
+        ) -> int:
+            self.create_count += 1
+            if self.create_count == 1:
+                time.sleep(0.2)
+                rejected_at.append(time.time())
+                headers = Message()
+                headers["Retry-After"] = "1"
+                raise HTTPError(
+                    "https://api.github.com/reviews",
+                    429,
+                    "rate limited",
+                    headers,
+                    None,
+                )
+            self.reviews.append({"id": 43, "body": body, "commit_id": commit_id})
+            return 43
+
+    github = RateLimitedGitHub()
+    review_calls = []
+
+    def fake_review(*args, **kwargs):
+        review_calls.append(1)
+        return _fake_review(store)(*args, **kwargs)
+
+    monkeypatch.setattr("delivery.worker.review_pr", fake_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+
+    rejected = worker.run_once(worker_id="first")
+
+    assert rejected == {"job_id": job.job_id, "status": "retry_later"}
+    assert store.get_review_result(job.job_id)["state"] == "ready"
+    assert store.claim_next(worker_id="early", now=rejected_at[0] + 0.9) is None
+
+    retried = worker.run_once(worker_id="second", now=rejected_at[0] + 1.1)
+
+    assert retried == {"job_id": job.job_id, "status": "posted", "review_id": 43}
+    assert store.get_review_result(job.job_id)["state"] == "posted"
+    assert github.create_count == 2
+    assert review_calls == [1]
+
+
+def test_uncertain_post_without_remote_marker_is_blocked_not_retried(
+    tmp_path, monkeypatch
+):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+
+    class NoCommitGitHub(FakeGitHub):
+        def create_review(self, *args, **kwargs) -> int:
+            self.create_count += 1
+            raise TimeoutError("no response")
+
+    github = NoCommitGitHub()
+    review_calls = []
+
+    def fake_review(*args, **kwargs):
+        review_calls.append(1)
+        return _fake_review(store)(*args, **kwargs)
+
+    monkeypatch.setattr("delivery.worker.review_pr", fake_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    now = time.time()
+
+    first = worker.run_once(worker_id="first", now=now)
+    assert first is not None and first["status"] == "post_uncertain"
+    second = worker.run_once(worker_id="second", now=now + 11)
+
+    assert second is not None
+    assert second["status"] == "blocked"
+    assert store.get_review_result(job.job_id)["state"] == "blocked"
+    assert github.create_count == 1
+    assert len(review_calls) == 1
+
+
+def test_successful_live_post_records_remote_review_id(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+
+    class SuccessfulGitHub(FakeGitHub):
+        def create_review(
+            self, repo, number, installation_id, *, commit_id, body, comments
+        ) -> int:
+            self.create_count += 1
+            self.reviews.append({"id": 43, "body": body, "commit_id": commit_id})
+            return 43
+
+    github = SuccessfulGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None
+    assert result == {"job_id": job.job_id, "status": "posted", "review_id": 43}
+    assert store.get_review_result(job.job_id)["state"] == "posted"
+    assert store.get_review_result(job.job_id)["review_id"] == 43
+    assert github.create_count == 1
+
+
+def test_worker_loop_polls_until_interrupted_and_one_shot_runs_once(monkeypatch):
+    calls = []
+
+    class FakeWorker:
+        def run_once(self):
+            calls.append(1)
+            if len(calls) == 3:
+                raise KeyboardInterrupt
+            return None
+
+    sleeps = []
+    monkeypatch.setattr("delivery.worker.time.sleep", sleeps.append)
+    worker = FakeWorker()
+
+    run_worker_loop(worker, once=True)
+    assert len(calls) == 1
+    with pytest.raises(KeyboardInterrupt):
+        run_worker_loop(worker, poll_seconds=0.25)
+    assert len(calls) == 3
+    assert sleeps == [0.25]
+
+
+def test_signed_webhook_flows_through_queue_to_dry_run_result(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    secret = "test-webhook-secret"
+    payload = {
+        "action": "opened",
+        "installation": {"id": 3},
+        "repository": {"full_name": "owner/repo"},
+        "pull_request": {"number": 17, "draft": False, "head": {"sha": "a" * 40}},
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    headers = {
+        "X-GitHub-Event": "pull_request",
+        "X-GitHub-Delivery": "delivery-1",
+        "X-Hub-Signature-256": f"sha256={signature}",
+    }
+    status, _ = handle_webhook(headers, raw, secret, store)
+    assert status == 202
+
+    github = FakeGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None and result["status"] == "dry_run"
+    assert github.create_count == 0
+    assert store.claim_next(worker_id="after") is None

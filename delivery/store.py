@@ -1,0 +1,1349 @@
+"""SQLite-backed, idempotent storage for GitHub review deliveries."""
+
+from __future__ import annotations
+
+import math
+import json
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import closing
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS review_jobs (
+    job_id          TEXT PRIMARY KEY,
+    repo            TEXT NOT NULL,
+    number          INTEGER NOT NULL CHECK (number > 0),
+    head_sha        TEXT NOT NULL,
+    installation_id INTEGER NOT NULL CHECK (installation_id > 0),
+    prompt_version  TEXT NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN
+                        ('queued', 'processing', 'complete', 'blocked', 'failed')),
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL,
+    attempt_count   INTEGER NOT NULL DEFAULT 0,
+    lease_owner     TEXT,
+    lease_token     TEXT,
+    lease_until     REAL,
+    UNIQUE (repo, number, head_sha, prompt_version)
+);
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    delivery_id    TEXT PRIMARY KEY,
+    payload_sha256 TEXT NOT NULL,
+    job_id         TEXT NOT NULL REFERENCES review_jobs(job_id),
+    received_at    REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_jobs_claim
+    ON review_jobs(state, lease_until, created_at);
+CREATE TABLE IF NOT EXISTS review_budgets (
+    job_id                   TEXT PRIMARY KEY REFERENCES review_jobs(job_id),
+    limit_usd                TEXT NOT NULL,
+    benchmark_experiment_id TEXT
+);
+CREATE TABLE IF NOT EXISTS spend_caps (
+    cap_id      TEXT PRIMARY KEY,
+    limit_usd   TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'open'
+);
+CREATE TABLE IF NOT EXISTS review_spend_caps (
+    job_id      TEXT PRIMARY KEY REFERENCES review_budgets(job_id),
+    cap_id      TEXT NOT NULL REFERENCES spend_caps(cap_id)
+);
+CREATE TABLE IF NOT EXISTS spend_attempts (
+    job_id       TEXT NOT NULL REFERENCES review_jobs(job_id),
+    attempt_id   TEXT NOT NULL,
+    reserved_usd TEXT NOT NULL,
+    actual_usd   TEXT,
+    state        TEXT NOT NULL CHECK (state IN
+                    ('reserved', 'settled', 'not_sent', 'breach')),
+    details_json TEXT NOT NULL,
+    created_at   REAL NOT NULL,
+    settled_at   REAL,
+    PRIMARY KEY (job_id, attempt_id)
+);
+CREATE INDEX IF NOT EXISTS idx_spend_attempts_job_state
+    ON spend_attempts(job_id, state);
+CREATE TABLE IF NOT EXISTS review_results (
+    job_id       TEXT PRIMARY KEY REFERENCES review_jobs(job_id),
+    marker       TEXT NOT NULL UNIQUE,
+    result_json  TEXT NOT NULL,
+    state        TEXT NOT NULL CHECK (state IN
+                    ('dry_run', 'ready', 'posting', 'posted', 'blocked')),
+    review_id    INTEGER,
+    reason       TEXT,
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL
+);
+"""
+
+
+def _set_wal_mode(conn: sqlite3.Connection, *, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            row = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            if row is None or str(row[0]).lower() != "wal":
+                raise RuntimeError("SQLite did not enable WAL journal mode")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _execute_schema(conn: sqlite3.Connection, schema: str) -> None:
+    statement = ""
+    for line in schema.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            sql = statement.strip()
+            if sql:
+                conn.execute(sql)
+            statement = ""
+    if statement.strip():
+        raise ValueError("incomplete SQLite schema statement")
+
+
+@dataclass(frozen=True)
+class EnqueueResult:
+    job_id: str
+    created: bool
+    duplicate_delivery: bool
+
+
+@dataclass(frozen=True)
+class JobClaim:
+    job_id: str
+    repo: str
+    number: int
+    head_sha: str
+    installation_id: int
+    prompt_version: str
+    attempt: int
+    lease_owner: str
+    lease_token: str
+    lease_until: float
+
+
+class DeliveryConflict(ValueError):
+    """A GitHub delivery id was reused for a different signed payload."""
+
+
+class SpendError(ValueError):
+    """A review spend reservation or settlement cannot proceed safely."""
+
+
+class BudgetExceeded(SpendError):
+    """The requested reservation or reported actual cost exceeds the cap."""
+
+
+class UnresolvedSpendAttempt(SpendError):
+    """A prior possibly-billed attempt must be reconciled before retrying."""
+
+
+class SpendSettlementConflict(SpendError):
+    """An attempt was replayed with different settlement data."""
+
+
+def _money(value, *, allow_zero: bool = False) -> Decimal:
+    if isinstance(value, bool):
+        raise ValueError("USD amounts must be finite decimal values")
+    try:
+        amount = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("USD amounts must be finite decimal values") from exc
+    if not amount.is_finite() or amount < 0 or (amount == 0 and not allow_zero):
+        raise ValueError("USD amount must be finite and positive")
+    return amount
+
+
+def _money_text(value: Decimal) -> str:
+    return format(value, "f")
+
+
+def _validate_request_fingerprint(value: str) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise ValueError("request_fingerprint must be a SHA-256 hex digest")
+    return value
+
+
+class DeliveryStore:
+    """Durable queue with delivery and PR-head idempotency boundaries."""
+
+    def __init__(
+        self, path: str | Path = "data/delivery.sqlite3", *, read_only: bool = False
+    ):
+        self.path = Path(path)
+        if not isinstance(read_only, bool):
+            raise ValueError("read_only must be a bool")
+        self.read_only = read_only
+        if read_only:
+            if not self.path.is_file():
+                raise FileNotFoundError(f"read-only store does not exist: {self.path}")
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as conn:
+            _set_wal_mode(conn)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                _execute_schema(conn, _SCHEMA)
+                columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(spend_caps)")
+                }
+                if "status" not in columns:
+                    conn.execute(
+                        "ALTER TABLE spend_caps ADD COLUMN status TEXT NOT NULL DEFAULT 'open'"
+                    )
+                budget_columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(review_budgets)")
+                }
+                if "benchmark_experiment_id" not in budget_columns:
+                    conn.execute(
+                        "ALTER TABLE review_budgets "
+                        "ADD COLUMN benchmark_experiment_id TEXT"
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            uri = f"{self.path.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=10.0)
+            conn.execute("PRAGMA query_only=ON")
+        else:
+            conn = sqlite3.connect(self.path, timeout=10.0)
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+        return conn
+
+    @staticmethod
+    def _validate(
+        delivery_id: str,
+        payload_sha256: str,
+        repo: str,
+        number: int,
+        head_sha: str,
+        installation_id: int,
+        prompt_version: str,
+    ) -> None:
+        if (
+            not isinstance(delivery_id, str)
+            or not delivery_id
+            or len(delivery_id) > 128
+        ):
+            raise ValueError("invalid GitHub delivery id")
+        if not isinstance(payload_sha256, str) or not _DIGEST_RE.fullmatch(
+            payload_sha256
+        ):
+            raise ValueError("payload_sha256 must be a lowercase SHA-256 hex digest")
+        parts = repo.split("/") if isinstance(repo, str) else []
+        if (
+            len(parts) != 2
+            or any(p in (".", "..") for p in parts)
+            or any(not _REPO_PART_RE.fullmatch(p) for p in parts)
+        ):
+            raise ValueError("repo must be an owner/name pair")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            raise ValueError("PR number must be a positive integer")
+        if not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha):
+            raise ValueError("head_sha must be a 40- or 64-character hex SHA")
+        if (
+            isinstance(installation_id, bool)
+            or not isinstance(installation_id, int)
+            or installation_id <= 0
+        ):
+            raise ValueError("installation_id must be a positive integer")
+        if (
+            not isinstance(prompt_version, str)
+            or not prompt_version.strip()
+            or len(prompt_version) > 64
+        ):
+            raise ValueError("invalid prompt version")
+
+    def enqueue_review(
+        self,
+        *,
+        delivery_id: str,
+        payload_sha256: str,
+        repo: str,
+        number: int,
+        head_sha: str,
+        installation_id: int,
+        prompt_version: str,
+        received_at: float | None = None,
+    ) -> EnqueueResult:
+        """Persist a webhook delivery and one job per PR head/prompt version."""
+        self._validate(
+            delivery_id,
+            payload_sha256,
+            repo,
+            number,
+            head_sha,
+            installation_id,
+            prompt_version,
+        )
+        now = time.time() if received_at is None else float(received_at)
+        if not math.isfinite(now):
+            raise ValueError("received_at must be finite")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(
+                "SELECT payload_sha256, job_id FROM webhook_deliveries "
+                "WHERE delivery_id = ?",
+                (delivery_id,),
+            ).fetchone()
+            if prior:
+                if prior[0] != payload_sha256:
+                    raise DeliveryConflict(
+                        "delivery id reused with a different payload"
+                    )
+                conn.commit()
+                return EnqueueResult(prior[1], created=False, duplicate_delivery=True)
+
+            row = conn.execute(
+                "SELECT job_id FROM review_jobs WHERE repo = ? AND number = ? "
+                "AND head_sha = ? AND prompt_version = ?",
+                (repo, number, head_sha, prompt_version),
+            ).fetchone()
+            created = row is None
+            if created:
+                job_id = uuid.uuid4().hex
+                conn.execute(
+                    "INSERT INTO review_jobs "
+                    "(job_id, repo, number, head_sha, installation_id, prompt_version, "
+                    "state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                    (
+                        job_id,
+                        repo,
+                        number,
+                        head_sha,
+                        installation_id,
+                        prompt_version,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                job_id = row[0]
+                conn.execute(
+                    "UPDATE review_jobs SET installation_id = ?, updated_at = ? "
+                    "WHERE job_id = ?",
+                    (installation_id, now, job_id),
+                )
+            conn.execute(
+                "INSERT INTO webhook_deliveries VALUES (?, ?, ?, ?)",
+                (delivery_id, payload_sha256, job_id, now),
+            )
+            conn.commit()
+            return EnqueueResult(job_id, created=created, duplicate_delivery=False)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def claim_next(
+        self,
+        *,
+        worker_id: str,
+        now: float | None = None,
+        lease_seconds: float = 1800.0,
+    ) -> JobClaim | None:
+        """Claim one queued/expired job under an atomic lease."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValueError("worker_id is required")
+        current = time.time() if now is None else float(now)
+        if (
+            not math.isfinite(current)
+            or not math.isfinite(lease_seconds)
+            or lease_seconds <= 0
+        ):
+            raise ValueError(
+                "claim time and lease must be finite; lease must be positive"
+            )
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT job_id, repo, number, head_sha, installation_id, "
+                "prompt_version, attempt_count FROM review_jobs "
+                "WHERE state = 'queued' OR "
+                "(state = 'processing' AND lease_until <= ?) "
+                "ORDER BY created_at, job_id LIMIT 1",
+                (current,),
+            ).fetchone()
+            if row is None:
+                conn.commit()
+                return None
+            token = uuid.uuid4().hex
+            attempt = row[6] + 1
+            until = current + lease_seconds
+            conn.execute(
+                "UPDATE review_jobs SET state = 'processing', updated_at = ?, "
+                "attempt_count = ?, lease_owner = ?, lease_token = ?, lease_until = ? "
+                "WHERE job_id = ?",
+                (current, attempt, worker_id, token, until, row[0]),
+            )
+            conn.commit()
+            return JobClaim(
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+                row[4],
+                row[5],
+                attempt,
+                worker_id,
+                token,
+                until,
+            )
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def renew_lease(
+        self,
+        job_id: str,
+        lease_token: str,
+        *,
+        now: float | None = None,
+        lease_seconds: float = 1800.0,
+    ) -> bool:
+        current = time.time() if now is None else float(now)
+        if (
+            not math.isfinite(current)
+            or not math.isfinite(lease_seconds)
+            or lease_seconds <= 0
+        ):
+            raise ValueError(
+                "renewal time and lease must be finite; lease must be positive"
+            )
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "UPDATE review_jobs SET updated_at = ?, lease_until = ? "
+                "WHERE job_id = ? AND state = 'processing' AND lease_token = ? "
+                "AND lease_until > ?",
+                (current, current + lease_seconds, job_id, lease_token, current),
+            )
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def finish(
+        self,
+        job_id: str,
+        lease_token: str,
+        *,
+        now: float | None = None,
+        state: str = "complete",
+    ) -> bool:
+        """Finish only if the caller still owns a live lease."""
+        if state not in {"complete", "blocked", "failed"}:
+            raise ValueError("terminal state must be complete, blocked, or failed")
+        current = time.time() if now is None else float(now)
+        if not math.isfinite(current):
+            raise ValueError("finish time must be finite")
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "UPDATE review_jobs SET state = ?, updated_at = ?, lease_owner = NULL, "
+                "lease_token = NULL, lease_until = NULL WHERE job_id = ? "
+                "AND state = 'processing' AND lease_token = ? AND lease_until > ?",
+                (state, current, job_id, lease_token, current),
+            )
+            conn.commit()
+            return cursor.rowcount == 1
+
+    def register_spend_cap(self, cap_id: str, limit_usd) -> bool:
+        """Register one immutable shared spend ceiling for multiple reviews."""
+        if not isinstance(cap_id, str) or not cap_id.strip() or len(cap_id) > 128:
+            raise ValueError("spend cap id must be a non-empty string of at most 128 chars")
+        limit = _money(limit_usd)
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(
+                "SELECT limit_usd, status FROM spend_caps WHERE cap_id = ?", (cap_id,)
+            ).fetchone()
+            if prior is not None:
+                if prior[1] != "open":
+                    raise SpendSettlementConflict("shared spend cap is closed")
+                if Decimal(prior[0]) != limit:
+                    raise SpendSettlementConflict("shared spend cap is immutable")
+                conn.commit()
+                return False
+            conn.execute(
+                "INSERT INTO spend_caps (cap_id, limit_usd, status) VALUES (?, ?, 'open')",
+                (cap_id, _money_text(limit)),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def close_spend_cap(self, cap_id: str) -> bool:
+        """Stop new reservations under a shared cap without releasing anything."""
+        if not isinstance(cap_id, str) or not cap_id.strip() or len(cap_id) > 128:
+            raise ValueError("spend cap id must be a non-empty string of at most 128 chars")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status FROM spend_caps WHERE cap_id = ?", (cap_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"unknown shared spend cap {cap_id!r}")
+            if row[0] == "closed":
+                conn.commit()
+                return False
+            if row[0] != "open":
+                raise SpendSettlementConflict("shared spend cap has invalid status")
+            conn.execute(
+                "UPDATE spend_caps SET status = 'closed' "
+                "WHERE cap_id = ? AND status = 'open'",
+                (cap_id,),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def set_review_budget(
+        self,
+        job_id: str,
+        limit_usd,
+        *,
+        spend_cap_id: str | None = None,
+        benchmark_experiment_id: str | None = None,
+    ) -> bool:
+        """Set an immutable review ceiling and optionally bind it to a shared cap."""
+        limit = _money(limit_usd)
+        if spend_cap_id is not None and (
+            not isinstance(spend_cap_id, str)
+            or not spend_cap_id.strip()
+            or len(spend_cap_id) > 128
+        ):
+            raise ValueError("spend cap id must be a non-empty string of at most 128 chars")
+        if benchmark_experiment_id is not None and (
+            not isinstance(benchmark_experiment_id, str)
+            or not benchmark_experiment_id.strip()
+            or len(benchmark_experiment_id) > 128
+        ):
+            raise ValueError(
+                "benchmark experiment id must be a non-empty string of at most 128 chars"
+            )
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if (
+                conn.execute(
+                    "SELECT 1 FROM review_jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+                is None
+            ):
+                raise KeyError(f"unknown review job {job_id}")
+            if benchmark_experiment_id is not None:
+                try:
+                    experiment = conn.execute(
+                        "SELECT status FROM benchmark_spend_experiments "
+                        "WHERE experiment_id = ?",
+                        (benchmark_experiment_id,),
+                    ).fetchone()
+                except sqlite3.OperationalError as exc:
+                    raise BudgetExceeded(
+                        "benchmark experiment registration is missing"
+                    ) from exc
+                if experiment is None:
+                    raise BudgetExceeded("benchmark experiment is not registered")
+                if experiment[0] != "open":
+                    raise BudgetExceeded("benchmark experiment is closed")
+            prior = conn.execute(
+                "SELECT limit_usd, benchmark_experiment_id FROM review_budgets "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if prior:
+                if Decimal(prior[0]) != limit:
+                    raise SpendSettlementConflict("review budget is immutable")
+                prior_experiment_id = prior[1]
+                if (
+                    benchmark_experiment_id is not None
+                    and prior_experiment_id is not None
+                    and prior_experiment_id != benchmark_experiment_id
+                ):
+                    raise SpendSettlementConflict(
+                        "review benchmark experiment is immutable"
+                    )
+                if benchmark_experiment_id is not None and prior_experiment_id is None:
+                    prior_spend = conn.execute(
+                        "SELECT 1 FROM spend_attempts WHERE job_id = ? LIMIT 1",
+                        (job_id,),
+                    ).fetchone()
+                    if prior_spend is not None:
+                        raise SpendSettlementConflict(
+                            "cannot bind a benchmark experiment after review spend"
+                        )
+                    conn.execute(
+                        "UPDATE review_budgets SET benchmark_experiment_id = ? "
+                        "WHERE job_id = ? AND benchmark_experiment_id IS NULL",
+                        (benchmark_experiment_id, job_id),
+                    )
+                created = False
+            else:
+                conn.execute(
+                    "INSERT INTO review_budgets "
+                    "(job_id, limit_usd, benchmark_experiment_id) VALUES (?, ?, ?)",
+                    (job_id, _money_text(limit), benchmark_experiment_id),
+                )
+                created = True
+            if spend_cap_id is not None:
+                cap_state = conn.execute(
+                    "SELECT status FROM spend_caps WHERE cap_id = ?", (spend_cap_id,)
+                ).fetchone()
+                if cap_state is None:
+                    raise KeyError(f"unknown shared spend cap {spend_cap_id!r}")
+                if cap_state[0] != "open":
+                    raise BudgetExceeded("shared spend cap is closed")
+                prior_cap = conn.execute(
+                    "SELECT cap_id FROM review_spend_caps WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()
+                if prior_cap is not None and prior_cap[0] != spend_cap_id:
+                    raise SpendSettlementConflict("review spend cap is immutable")
+                if prior_cap is None:
+                    conn.execute(
+                        "INSERT INTO review_spend_caps VALUES (?, ?)",
+                        (job_id, spend_cap_id),
+                    )
+            conn.commit()
+            return created
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def reserve_attempt(
+        self,
+        job_id: str,
+        attempt_id: str,
+        amount_usd,
+        *,
+        request_fingerprint: str | None = None,
+    ) -> bool:
+        """Durably reserve a bounded RPC charge before the transport is called."""
+        if not isinstance(attempt_id, str) or not attempt_id or len(attempt_id) > 128:
+            raise ValueError("attempt_id is required")
+        if request_fingerprint is not None:
+            _validate_request_fingerprint(request_fingerprint)
+        amount = _money(amount_usd, allow_zero=True)
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            budget = conn.execute(
+                "SELECT limit_usd, benchmark_experiment_id FROM review_budgets "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if budget is None:
+                raise ValueError("review budget must be configured before model work")
+            if budget[1] is not None:
+                try:
+                    experiment = conn.execute(
+                        "SELECT status FROM benchmark_spend_experiments "
+                        "WHERE experiment_id = ?",
+                        (budget[1],),
+                    ).fetchone()
+                except sqlite3.OperationalError as exc:
+                    raise BudgetExceeded(
+                        "benchmark experiment registration is missing"
+                    ) from exc
+                if experiment is None:
+                    raise BudgetExceeded("benchmark experiment is not registered")
+                if experiment[0] != "open":
+                    raise BudgetExceeded("benchmark experiment is closed")
+            else:
+                legacy_cap = conn.execute(
+                    "SELECT cap_id FROM review_spend_caps WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()
+                mapping_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'benchmark_spend_experiment_caps'"
+                ).fetchone()
+                if legacy_cap is not None and mapping_table is not None:
+                    mapped_route = conn.execute(
+                        "SELECT 1 FROM benchmark_spend_experiment_caps "
+                        "WHERE spend_cap_id = ? LIMIT 1",
+                        (legacy_cap[0],),
+                    ).fetchone()
+                    if mapped_route is not None:
+                        raise BudgetExceeded(
+                            "benchmark review budget lacks route experiment binding"
+                        )
+            prior = conn.execute(
+                "SELECT state, reserved_usd, actual_usd FROM spend_attempts "
+                "WHERE job_id = ? AND attempt_id = ?",
+                (job_id, attempt_id),
+            ).fetchone()
+            if prior:
+                if prior[0] == "reserved":
+                    raise UnresolvedSpendAttempt(
+                        "attempt reservation is unresolved; refusing duplicate send"
+                    )
+                if prior[0] == "breach":
+                    raise BudgetExceeded(
+                        "review already exceeded its spend reservation"
+                    )
+                conn.commit()
+                return False
+
+            rows = conn.execute(
+                "SELECT state, reserved_usd, actual_usd, details_json "
+                "FROM spend_attempts "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchall()
+            if request_fingerprint is not None:
+                for state, _, _, details_json in rows:
+                    details = json.loads(details_json)
+                    if details.get("request_fingerprint") != request_fingerprint:
+                        continue
+                    if state == "settled":
+                        conn.commit()
+                        return False
+                    if state == "breach":
+                        raise BudgetExceeded(
+                            "review already exceeded its spend reservation"
+                        )
+                    if state == "reserved":
+                        raise UnresolvedSpendAttempt(
+                            "the same request already has an unresolved reservation"
+                        )
+            if any(state == "breach" for state, _, _, _ in rows):
+                raise BudgetExceeded("review already exceeded its spend reservation")
+            if any(state == "reserved" for state, _, _, _ in rows):
+                raise UnresolvedSpendAttempt(
+                    "a possibly billed attempt must be settled before retry or fallback"
+                )
+            used = sum(
+                (
+                    Decimal(actual)
+                    for state, _, actual, _ in rows
+                    if state == "settled" and actual is not None
+                ),
+                Decimal("0"),
+            )
+            limit = Decimal(budget[0])
+            if used + amount > limit:
+                raise BudgetExceeded(
+                    "attempt reservation exceeds remaining review budget"
+                )
+            cap = conn.execute(
+                "SELECT c.cap_id, c.limit_usd, c.status FROM review_spend_caps j "
+                "JOIN spend_caps c ON c.cap_id = j.cap_id WHERE j.job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if cap is not None:
+                if cap[2] != "open":
+                    raise BudgetExceeded("shared spend cap is closed")
+                cap_rows = conn.execute(
+                    "SELECT a.state, a.reserved_usd, a.actual_usd "
+                    "FROM spend_attempts a JOIN review_spend_caps j "
+                    "ON j.job_id = a.job_id WHERE j.cap_id = ?",
+                    (cap[0],),
+                ).fetchall()
+                if any(state == "breach" for state, _, _ in cap_rows):
+                    raise BudgetExceeded("shared spend cap has a settled overrun")
+                cap_used = sum(
+                    (
+                        Decimal(reserved if state == "reserved" else actual)
+                        for state, reserved, actual in cap_rows
+                        if state in {"reserved", "settled"}
+                    ),
+                    Decimal("0"),
+                )
+                if cap_used + amount > Decimal(cap[1]):
+                    raise BudgetExceeded(
+                        "attempt reservation exceeds remaining shared spend cap"
+                    )
+            conn.execute(
+                "INSERT INTO spend_attempts "
+                "(job_id, attempt_id, reserved_usd, actual_usd, state, details_json, created_at) "
+                "VALUES (?, ?, ?, NULL, 'reserved', ?, ?)",
+                (
+                    job_id,
+                    attempt_id,
+                    _money_text(amount),
+                    json.dumps(
+                        (
+                            {"request_fingerprint": request_fingerprint}
+                            if request_fingerprint is not None
+                            else {}
+                        ),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ),
+                    now,
+                ),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def settle_attempt(
+        self,
+        job_id: str,
+        attempt_id: str,
+        actual_usd,
+        *,
+        details: dict,
+    ) -> bool:
+        """Atomically persist charge/attestation and release unused reservation."""
+        actual = _money(actual_usd, allow_zero=True)
+        if not isinstance(details, dict):
+            raise ValueError("settlement details must be a JSON object")
+        now = time.time()
+        conn = self._connect()
+        overrun = False
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT reserved_usd, actual_usd, state, details_json FROM spend_attempts "
+                "WHERE job_id = ? AND attempt_id = ?",
+                (job_id, attempt_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("unknown spend attempt")
+            prior_details = json.loads(row[3])
+            details_json = json.dumps(
+                prior_details | details,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            if row[2] in {"settled", "breach"}:
+                if (
+                    Decimal(row[1]) == actual
+                    and row[3] == details_json
+                    and row[2] == ("breach" if actual > Decimal(row[0]) else "settled")
+                ):
+                    conn.commit()
+                    return False
+                raise SpendSettlementConflict("attempt already settled differently")
+            if row[2] != "reserved":
+                raise SpendSettlementConflict("attempt is not awaiting settlement")
+            overrun = actual > Decimal(row[0])
+            conn.execute(
+                "UPDATE spend_attempts SET actual_usd = ?, state = ?, details_json = ?, "
+                "settled_at = ? WHERE job_id = ? AND attempt_id = ? AND state = 'reserved'",
+                (
+                    _money_text(actual),
+                    "breach" if overrun else "settled",
+                    details_json,
+                    now,
+                    job_id,
+                    attempt_id,
+                ),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        if overrun:
+            raise BudgetExceeded("actual provider charge exceeded the reserved maximum")
+        return True
+
+    def record_attempt_response(
+        self,
+        job_id: str,
+        attempt_id: str,
+        details: dict,
+    ) -> bool:
+        """Write response identity before cost lookup so a crash is recoverable."""
+        if not isinstance(details, dict) or not details:
+            raise ValueError("response identity must be a non-empty JSON object")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT state, details_json FROM spend_attempts "
+                "WHERE job_id = ? AND attempt_id = ?",
+                (job_id, attempt_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("unknown spend attempt")
+            if row[0] != "reserved":
+                raise SpendSettlementConflict(
+                    "response identity must precede settlement"
+                )
+            prior_details = json.loads(row[1])
+            combined_details = prior_details | details
+            if "generation_id" in prior_details:
+                if prior_details == combined_details:
+                    conn.commit()
+                    return False
+                raise SpendSettlementConflict("attempt response identity changed")
+            details_json = json.dumps(
+                combined_details,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            conn.execute(
+                "UPDATE spend_attempts SET details_json = ? "
+                "WHERE job_id = ? AND attempt_id = ? AND state = 'reserved'",
+                (details_json, job_id, attempt_id),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def spend_job_identity(self, job_id: str) -> dict:
+        """Return the persisted PR and campaign identity for one spend job."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT j.repo, j.number, j.head_sha, j.prompt_version, c.cap_id "
+                "FROM review_jobs j LEFT JOIN review_spend_caps c "
+                "ON c.job_id = j.job_id WHERE j.job_id = ?",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError("spend job does not exist")
+        return {
+            "repo": row[0],
+            "number": row[1],
+            "head_sha": row[2],
+            "prompt_version": row[3],
+            "spend_cap_id": row[4],
+        }
+
+    def spend_attempts(self, job_id: str) -> list[dict]:
+        """Return persisted per-send evidence for recovery and attestation."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT attempt_id, reserved_usd, actual_usd, state, details_json "
+                "FROM spend_attempts WHERE job_id = ? ORDER BY created_at, attempt_id",
+                (job_id,),
+            ).fetchall()
+        return [
+            {
+                "attempt_id": row[0],
+                "reserved_usd": row[1],
+                "actual_usd": row[2],
+                "state": row[3],
+                "details": json.loads(row[4]),
+            }
+            for row in rows
+        ]
+
+    def request_response(self, job_id: str, request_fingerprint: str) -> str | None:
+        """Return the attested response for a settled identical request, if any."""
+        _validate_request_fingerprint(request_fingerprint)
+        for attempt in reversed(self.spend_attempts(job_id)):
+            details = attempt["details"]
+            if details.get("request_fingerprint") != request_fingerprint:
+                continue
+            if attempt["state"] == "breach":
+                raise BudgetExceeded("review already exceeded its spend reservation")
+            if attempt["state"] == "reserved":
+                raise UnresolvedSpendAttempt(
+                    "the same request still has an unresolved reservation"
+                )
+            if attempt["state"] == "settled":
+                content = details.get("response_content")
+                if details.get("attestation_valid") is True and isinstance(
+                    content, str
+                ):
+                    return content
+                raise UnresolvedSpendAttempt(
+                    "settled request has no verified reusable response"
+                )
+        return None
+
+    def release_attempt(self, job_id: str, attempt_id: str, *, proof: str) -> bool:
+        """Release only after a transport-level proof the request was not sent."""
+        if not isinstance(proof, str) or not proof.strip():
+            raise ValueError("proof is required before releasing a spend reservation")
+        proof_json = json.dumps({"not_sent_proof": proof}, sort_keys=True)
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT state, details_json FROM spend_attempts "
+                "WHERE job_id = ? AND attempt_id = ?",
+                (job_id, attempt_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("unknown spend attempt")
+            if row[0] == "not_sent" and row[1] == proof_json:
+                conn.commit()
+                return False
+            if row[0] != "reserved":
+                raise SpendSettlementConflict(
+                    "only an unresolved reservation can be released"
+                )
+            conn.execute(
+                "UPDATE spend_attempts SET actual_usd = '0', state = 'not_sent', "
+                "details_json = ?, settled_at = ? WHERE job_id = ? AND attempt_id = ?",
+                (proof_json, now, job_id, attempt_id),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def spend_state(self, job_id: str) -> dict[str, str | bool]:
+        conn = self._connect()
+        try:
+            budget = conn.execute(
+                "SELECT limit_usd FROM review_budgets WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if budget is None:
+                raise ValueError("review budget has not been configured")
+            rows = conn.execute(
+                "SELECT state, reserved_usd, actual_usd FROM spend_attempts "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        charged = sum(
+            (
+                Decimal(actual)
+                for state, _, actual in rows
+                if state in {"settled", "breach"} and actual is not None
+            ),
+            Decimal("0"),
+        )
+        reserved = sum(
+            (Decimal(amount) for state, amount, _ in rows if state == "reserved"),
+            Decimal("0"),
+        )
+        return {
+            "limit_usd": budget[0],
+            "charged_usd": _money_text(charged),
+            "reserved_usd": _money_text(reserved),
+            "blocked": any(state == "breach" for state, _, _ in rows),
+        }
+
+    def spend_cap_state(self, cap_id: str) -> dict[str, str | bool]:
+        """Summarize charges and outstanding reservations across a shared cap."""
+        conn = self._connect()
+        try:
+            cap = conn.execute(
+                "SELECT limit_usd, status FROM spend_caps WHERE cap_id = ?", (cap_id,)
+            ).fetchone()
+            if cap is None:
+                raise KeyError(f"unknown shared spend cap {cap_id!r}")
+            rows = conn.execute(
+                "SELECT a.state, a.reserved_usd, a.actual_usd "
+                "FROM spend_attempts a JOIN review_spend_caps j "
+                "ON j.job_id = a.job_id WHERE j.cap_id = ?",
+                (cap_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        charged = sum(
+            (
+                Decimal(actual)
+                for state, _, actual in rows
+                if state in {"settled", "breach"} and actual is not None
+            ),
+            Decimal("0"),
+        )
+        reserved = sum(
+            (Decimal(amount) for state, amount, _ in rows if state == "reserved"),
+            Decimal("0"),
+        )
+        limit = Decimal(cap[0])
+        return {
+            "limit_usd": cap[0],
+            "charged_usd": _money_text(charged),
+            "reserved_usd": _money_text(reserved),
+            "blocked": (
+                any(state == "breach" for state, _, _ in rows)
+                or charged + reserved >= limit
+            ),
+            "closed": cap[1] == "closed",
+        }
+
+    def save_review_result(
+        self,
+        job_id: str,
+        marker: str,
+        result: dict,
+        *,
+        state: str = "ready",
+    ) -> bool:
+        """Persist an immutable review result before dry-run or any GitHub POST."""
+        if not isinstance(marker, str) or not marker or len(marker) > 256:
+            raise ValueError("review marker is required")
+        if not isinstance(result, dict):
+            raise ValueError("review result must be a JSON object")
+        if state not in {"ready", "dry_run", "blocked"}:
+            raise ValueError("initial result state must be ready, dry_run, or blocked")
+        result_json = json.dumps(
+            result, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        now = time.time()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if (
+                conn.execute(
+                    "SELECT 1 FROM review_jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+                is None
+            ):
+                raise KeyError("unknown review job")
+            prior = conn.execute(
+                "SELECT marker, result_json, state FROM review_results WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if prior:
+                if prior == (marker, result_json, state):
+                    conn.commit()
+                    return False
+                raise SpendSettlementConflict("review result is immutable")
+            conn.execute(
+                "INSERT INTO review_results "
+                "(job_id, marker, result_json, state, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job_id, marker, result_json, state, now, now),
+            )
+            conn.commit()
+            return True
+        except sqlite3.IntegrityError as exc:
+            conn.rollback()
+            raise SpendSettlementConflict(
+                "review marker already belongs to another job"
+            ) from exc
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def get_review_result(self, job_id: str) -> dict:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT marker, result_json, state, review_id, reason "
+                "FROM review_results WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError("review result does not exist")
+        return {
+            "marker": row[0],
+            "result": json.loads(row[1]),
+            "state": row[2],
+            "review_id": row[3],
+            "reason": row[4],
+        }
+
+    def begin_review_post(self, job_id: str, marker: str) -> bool:
+        """Atomically claim the only POST; an uncertain claim is never resent."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT marker, state FROM review_results WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("review result does not exist")
+            if row[0] != marker:
+                raise SpendSettlementConflict("review marker does not match")
+            if row[1] != "ready":
+                conn.commit()
+                return False
+            conn.execute(
+                "UPDATE review_results SET state = 'posting', updated_at = ? "
+                "WHERE job_id = ? AND state = 'ready'",
+                (time.time(), job_id),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def rearm_review_post(
+        self,
+        job_id: str,
+        marker: str,
+        lease_token: str,
+        *,
+        now: float | None = None,
+        retry_after_s: float,
+    ) -> bool:
+        """Re-arm a POST only after a definite rejection and defer its lease."""
+        if not isinstance(marker, str) or not marker:
+            raise ValueError("review marker is required")
+        if not isinstance(lease_token, str) or not lease_token:
+            raise ValueError("lease_token is required")
+        current = time.time() if now is None else float(now)
+        if (
+            isinstance(retry_after_s, bool)
+            or not isinstance(retry_after_s, (int, float))
+            or not math.isfinite(current)
+            or not math.isfinite(retry_after_s)
+            or retry_after_s <= 0
+            or not math.isfinite(current + retry_after_s)
+        ):
+            raise ValueError("retry time must be finite and positive")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            result = conn.execute(
+                "SELECT marker, state FROM review_results WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            job = conn.execute(
+                "SELECT state, lease_token, lease_until FROM review_jobs "
+                "WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if result is None or job is None:
+                raise KeyError("review job or result does not exist")
+            if result[0] != marker:
+                raise SpendSettlementConflict("review marker does not match")
+            if (
+                result[1] != "posting"
+                or job[0] != "processing"
+                or job[1] != lease_token
+                or job[2] is None
+                or job[2] <= current
+            ):
+                conn.commit()
+                return False
+            conn.execute(
+                "UPDATE review_results SET state = 'ready', reason = NULL, "
+                "updated_at = ? WHERE job_id = ? AND state = 'posting'",
+                (current, job_id),
+            )
+            conn.execute(
+                "UPDATE review_jobs SET lease_until = ?, updated_at = ? "
+                "WHERE job_id = ? AND state = 'processing' AND lease_token = ?",
+                (current + retry_after_s, current, job_id, lease_token),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def block_review_result(self, job_id: str, marker: str, reason: str) -> bool:
+        """Permanently prevent a second POST after an unresolved outcome."""
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            raise ValueError("blocking reason is required")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT marker, state, reason FROM review_results WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("review result does not exist")
+            if row[0] != marker:
+                raise SpendSettlementConflict("review marker does not match")
+            if row[1] == "blocked" and row[2] == reason:
+                conn.commit()
+                return False
+            if row[1] not in {"ready", "posting"}:
+                raise SpendSettlementConflict("review result cannot be blocked")
+            conn.execute(
+                "UPDATE review_results SET state = 'blocked', reason = ?, updated_at = ? "
+                "WHERE job_id = ?",
+                (reason, time.time(), job_id),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def mark_review_posted(self, job_id: str, marker: str, review_id: int) -> bool:
+        if (
+            isinstance(review_id, bool)
+            or not isinstance(review_id, int)
+            or review_id <= 0
+        ):
+            raise ValueError("review_id must be a positive integer")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT marker, state, review_id FROM review_results WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("review result does not exist")
+            if row[0] != marker:
+                raise SpendSettlementConflict("review marker does not match")
+            if row[1] == "posted":
+                if row[2] == review_id:
+                    conn.commit()
+                    return False
+                raise SpendSettlementConflict(
+                    "review was already recorded with another id"
+                )
+            if row[1] not in {"ready", "posting"}:
+                raise SpendSettlementConflict("review result cannot be marked posted")
+            conn.execute(
+                "UPDATE review_results SET state = 'posted', review_id = ?, updated_at = ? "
+                "WHERE job_id = ?",
+                (review_id, time.time(), job_id),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()

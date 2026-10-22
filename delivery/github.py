@@ -1,0 +1,261 @@
+"""GitHub App JWT and short-lived installation-token handling."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+import jwt
+
+GITHUB_API = "https://api.github.com"
+GITHUB_API_VERSION = "2022-11-28"
+_TOKEN_SKEW_S = 60.0
+_JWT_TTL_S = 540
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never forward an app JWT or installation token through a redirect."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class GitHubApp:
+    """Mint RS256 app JWTs and cache scoped installation tokens in memory."""
+
+    def __init__(
+        self,
+        *,
+        app_id: str,
+        private_key_path: str | Path,
+        timeout_s: float = 10.0,
+    ):
+        if (
+            not isinstance(app_id, str)
+            or not re.fullmatch(r"[0-9]+", app_id)
+            or int(app_id) <= 0
+        ):
+            raise ValueError("GitHub App ID must be a positive decimal string")
+        if not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
+            raise ValueError("timeout_s must be positive")
+        key = Path(private_key_path).read_bytes()
+        if not key:
+            raise ValueError("GitHub App private key file is empty")
+        self.app_id = app_id
+        self._private_key = key
+        self._timeout_s = float(timeout_s)
+        self._opener = urllib.request.build_opener(_NoRedirectHandler())
+        self._tokens: dict[int, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+
+    def _make_jwt(self) -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {"iat": now - 60, "exp": now + _JWT_TTL_S, "iss": self.app_id},
+            self._private_key,
+            algorithm="RS256",
+        )
+
+    def installation_token(self, installation_id: int) -> str:
+        if (
+            isinstance(installation_id, bool)
+            or not isinstance(installation_id, int)
+            or installation_id <= 0
+        ):
+            raise ValueError("installation_id must be a positive integer")
+        now = time.time()
+        with self._lock:
+            cached = self._tokens.get(installation_id)
+            if cached and cached[1] > now + _TOKEN_SKEW_S:
+                return cached[0]
+            request = urllib.request.Request(
+                f"{GITHUB_API}/app/installations/{installation_id}/access_tokens",
+                data=json.dumps(
+                    {
+                        "permissions": {
+                            "contents": "read",
+                            "pull_requests": "write",
+                        }
+                    }
+                ).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {self._make_jwt()}",
+                    "Content-Type": "application/json",
+                    "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                },
+            )
+            with self._opener.open(request, timeout=self._timeout_s) as response:
+                payload = json.loads(response.read())
+            token = payload.get("token") if isinstance(payload, dict) else None
+            expires = payload.get("expires_at") if isinstance(payload, dict) else None
+            if not isinstance(token, str) or not token:
+                raise ValueError("GitHub returned no installation token")
+            if not isinstance(expires, str):
+                raise ValueError("GitHub returned no installation-token expiry")
+            try:
+                expiry_dt = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+                if expiry_dt.tzinfo is None:
+                    raise ValueError("expiry has no timezone")
+                expiry = expiry_dt.timestamp()
+            except (ValueError, OverflowError) as exc:
+                raise ValueError("GitHub returned an invalid token expiry") from exc
+            if expiry <= now + _TOKEN_SKEW_S:
+                raise ValueError("GitHub returned a token that is already expiring")
+            self._tokens[installation_id] = (token, expiry)
+            return token
+
+    @staticmethod
+    def _repo_path(repo: str) -> str:
+        parts = repo.split("/") if isinstance(repo, str) else []
+        if (
+            len(parts) != 2
+            or any(p in (".", "..") or not p for p in parts)
+            or any(not re.fullmatch(r"[A-Za-z0-9_.-]+", p) for p in parts)
+        ):
+            raise ValueError("repo must be an owner/name pair")
+        return "/repos/" + "/".join(quote(part, safe="") for part in parts)
+
+    @staticmethod
+    def _validate_pr_number(number: int) -> None:
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            raise ValueError("PR number must be a positive integer")
+
+    def _api_json(
+        self,
+        method: str,
+        path: str,
+        installation_id: int,
+        payload: dict | None = None,
+    ):
+        token = self.installation_token(installation_id)
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        request = urllib.request.Request(
+            f"{GITHUB_API}{path}",
+            data=body,
+            method=method,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": GITHUB_API_VERSION,
+                **({"Content-Type": "application/json"} if body is not None else {}),
+            },
+        )
+        with self._opener.open(request, timeout=self._timeout_s) as response:
+            raw = response.read()
+        if not raw:
+            return None
+        return json.loads(raw)
+
+    def get_pull_request(self, repo: str, number: int, installation_id: int) -> dict:
+        """Fetch current PR metadata, including the current head SHA."""
+        self._validate_pr_number(number)
+        result = self._api_json(
+            "GET", f"{self._repo_path(repo)}/pulls/{number}", installation_id
+        )
+        if not isinstance(result, dict):
+            raise ValueError("GitHub returned an invalid pull-request record")
+        return result
+
+    def list_pull_files(
+        self, repo: str, number: int, installation_id: int
+    ) -> list[dict]:
+        """Fetch every changed file, failing rather than silently truncating."""
+        self._validate_pr_number(number)
+        base = f"{self._repo_path(repo)}/pulls/{number}/files"
+        files = []
+        for page in range(1, 31):
+            query = urlencode({"per_page": 100, "page": page})
+            result = self._api_json("GET", f"{base}?{query}", installation_id)
+            if not isinstance(result, list) or any(
+                not isinstance(f, dict) for f in result
+            ):
+                raise ValueError("GitHub returned invalid pull-request files")
+            files.extend(result)
+            if len(result) < 100:
+                return files
+        raise ValueError("pull request exceeds the supported 3000-file page bound")
+
+    def list_reviews(self, repo: str, number: int, installation_id: int) -> list[dict]:
+        """List all reviews for idempotent recovery after an uncertain POST."""
+        self._validate_pr_number(number)
+        base = f"{self._repo_path(repo)}/pulls/{number}/reviews"
+        reviews = []
+        for page in range(1, 31):
+            query = urlencode({"per_page": 100, "page": page})
+            result = self._api_json("GET", f"{base}?{query}", installation_id)
+            if not isinstance(result, list) or any(
+                not isinstance(r, dict) for r in result
+            ):
+                raise ValueError("GitHub returned invalid pull-request reviews")
+            reviews.extend(result)
+            if len(result) < 100:
+                return reviews
+        raise ValueError("pull request exceeds the supported 3000-review page bound")
+
+    def create_review(
+        self,
+        repo: str,
+        number: int,
+        installation_id: int,
+        *,
+        commit_id: str,
+        body: str,
+        comments: list[dict],
+    ) -> int:
+        """Submit one comment-only review; never approves or requests changes."""
+        self._validate_pr_number(number)
+        if not isinstance(commit_id, str) or not re.fullmatch(
+            r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit_id
+        ):
+            raise ValueError("commit_id must be a 40- or 64-character hex SHA")
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("review body is required for the idempotency marker")
+        if not isinstance(comments, list) or not comments:
+            raise ValueError("a review requires at least one inline comment")
+        for comment in comments:
+            path = comment.get("path")
+            line = comment.get("line")
+            if (
+                not isinstance(path, str)
+                or not path
+                or path.startswith("/")
+                or any(part in (".", "..") for part in path.split("/"))
+            ):
+                raise ValueError(
+                    "inline comment path must be a repository-relative path"
+                )
+            if isinstance(line, bool) or not isinstance(line, int) or line <= 0:
+                raise ValueError("inline comment line must be a positive integer")
+            if comment.get("side") != "RIGHT" or not isinstance(
+                comment.get("body"), str
+            ):
+                raise ValueError("inline comment requires a RIGHT side and body")
+        result = self._api_json(
+            "POST",
+            f"{self._repo_path(repo)}/pulls/{number}/reviews",
+            installation_id,
+            {
+                "commit_id": commit_id,
+                "body": body,
+                "event": "COMMENT",
+                "comments": comments,
+            },
+        )
+        if not isinstance(result, dict):
+            raise ValueError("GitHub returned an invalid review record")
+        review_id = result.get("id")
+        if (
+            isinstance(review_id, bool)
+            or not isinstance(review_id, int)
+            or review_id <= 0
+        ):
+            raise ValueError("GitHub review response has no valid id")
+        return review_id

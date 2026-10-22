@@ -1,0 +1,30 @@
+"""Validate model findings against changed lines before GitHub review creation."""
+
+from __future__ import annotations
+
+from engine.gate import (
+    changed_right_lines as changed_right_lines,
+    filter_added_line_comments,
+)
+from engine.schema import Comment
+
+
+def build_inline_comments(
+    comments: list[Comment],
+    files: list[dict],
+) -> tuple[list[dict], list[dict[str, str]]]:
+    """Keep only findings anchored to actual added lines in changed files."""
+    anchored, rejected = filter_added_line_comments(comments, files)
+    valid = [
+        {
+            "path": comment.path,
+            "line": comment.line,
+            "side": "RIGHT",
+            "body": (
+                f"**[{comment.severity}/{comment.category}] "
+                f"{comment.title}**\n\n{comment.body}"
+            ),
+        }
+        for comment in anchored
+    ]
+    return valid, rejected

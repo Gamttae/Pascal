@@ -1,0 +1,121 @@
+import hashlib
+import hmac
+import json
+
+from delivery.store import DeliveryStore
+from delivery.webhook import MAX_BODY_BYTES, handle_webhook
+
+SECRET = "webhook-secret-for-tests"
+
+
+def _request(payload, *, delivery="delivery-1", secret=SECRET, event="pull_request"):
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return (
+        {
+            "X-GitHub-Event": event,
+            "X-GitHub-Delivery": delivery,
+            "X-Hub-Signature-256": f"sha256={signature}",
+        },
+        body,
+    )
+
+
+def _payload(action="opened"):
+    return {
+        "action": action,
+        "installation": {"id": 3},
+        "repository": {"full_name": "owner/repo"},
+        "pull_request": {
+            "number": 17,
+            "draft": False,
+            "head": {"sha": "a" * 40},
+        },
+    }
+
+
+def test_invalid_signature_is_rejected_before_json_parsing(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    status, body = handle_webhook(
+        {
+            "X-GitHub-Event": "pull_request",
+            "X-GitHub-Delivery": "d",
+            "X-Hub-Signature-256": "sha256=" + "0" * 64,
+        },
+        b"{not json",
+        SECRET,
+        store,
+    )
+
+    assert status == 401
+    assert body["status"] == "invalid_signature"
+    assert store.claim_next(worker_id="test") is None
+
+
+def test_valid_pull_request_is_queued_once_and_bound_to_head(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    headers, raw = _request(_payload())
+
+    first = handle_webhook(headers, raw, SECRET, store)
+    duplicate = handle_webhook(headers, raw, SECRET, store)
+
+    assert first == (202, {"status": "queued"})
+    assert duplicate == (202, {"status": "duplicate"})
+    claim = store.claim_next(worker_id="test")
+    assert (claim.repo, claim.number, claim.head_sha) == ("owner/repo", 17, "a" * 40)
+
+
+def test_unsupported_action_and_draft_are_accepted_without_queueing(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    headers, raw = _request(_payload("closed"))
+    status, body = handle_webhook(headers, raw, SECRET, store)
+    assert (status, body) == (202, {"status": "ignored"})
+
+    draft = _payload("opened")
+    draft["pull_request"]["draft"] = True
+    headers, raw = _request(draft, delivery="delivery-2")
+    status, body = handle_webhook(headers, raw, SECRET, store)
+    assert (status, body) == (202, {"status": "ignored"})
+    assert store.claim_next(worker_id="test") is None
+
+
+def test_oversized_body_is_rejected_before_signature_check(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    status, body = handle_webhook({}, b"x" * (MAX_BODY_BYTES + 1), SECRET, store)
+
+    assert status == 413
+    assert body["status"] == "body_too_large"
+    assert store.claim_next(worker_id="test") is None
+
+
+def test_valid_signature_with_malformed_json_is_bad_request(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    raw = b"{not json"
+    signature = hmac.new(SECRET.encode(), raw, hashlib.sha256).hexdigest()
+    status, body = handle_webhook(
+        {
+            "X-GitHub-Event": "pull_request",
+            "X-GitHub-Delivery": "d",
+            "X-Hub-Signature-256": f"sha256={signature}",
+        },
+        raw,
+        SECRET,
+        store,
+    )
+
+    assert status == 400
+    assert body["status"] == "invalid_json"
+
+
+def test_reused_delivery_id_with_different_signed_payload_conflicts(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    headers, raw = _request(_payload())
+    assert handle_webhook(headers, raw, SECRET, store) == (202, {"status": "queued"})
+
+    changed = _payload()
+    changed["pull_request"]["number"] = 18
+    headers, raw = _request(changed)
+    assert handle_webhook(headers, raw, SECRET, store) == (
+        409,
+        {"status": "delivery_conflict"},
+    )

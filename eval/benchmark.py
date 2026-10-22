@@ -1891,7 +1891,10 @@ def _run_manifest_records(
             if error.status_code == 402:
                 stop_reason = "provider_http_402"
             elif error.status_code is not None and 400 <= error.status_code < 500:
-                stop_reason = f"provider_http_{error.status_code}"
+                # 429 is a transient gateway rejection (not sent, no charge);
+                # it must not stop the cohort — the job will be retried.
+                if error.status_code != 429:
+                    stop_reason = f"provider_http_{error.status_code}"
         return (
             {
                 "repo": entry["repo"],

@@ -232,9 +232,26 @@ def _call_route(
             wait_s=settings.batch_wait_s)
 
     if budget is not None:
-        return _call_budgeted_route(
-            route, messages, settings, model, slug, prompt_version, budget, route_index
-        )
+        last_429: SpendAttemptUnsettled | None = None
+        # A 429 is transient and provably not sent: the reservation was
+        # released, so re-reserving a fresh attempt and retrying with
+        # backoff is safe — each send persists its own reservation first.
+        for retry in range(MAX_ATTEMPTS):
+            try:
+                return _call_budgeted_route(
+                    route, messages, settings, model, slug, prompt_version,
+                    budget, route_index,
+                )
+            except SpendAttemptUnsettled as exc:
+                if (
+                    exc.status_code != 429
+                    or exc.not_sent_proof is None
+                    or retry == MAX_ATTEMPTS - 1
+                ):
+                    raise
+                last_429 = exc
+                time.sleep(min(2 ** retry, 30) + random.random())
+        raise last_429 if last_429 else RuntimeError("budgeted retry loop exited")
 
     client = OpenAI(base_url=route.base_url, api_key=route.api_key or "missing-key")
     is_direct_openai = (
@@ -858,12 +875,37 @@ def _call_budgeted_route(
             or not 100 <= status <= 599
         ):
             status = None
+        # A rate-limit rejection (429) proves the request was
+        # refused before dispatch — nothing was billed, and the
+        # gateway wants the request retried later. Release the
+        # reservation immediately so it never strands the job, and
+        # carry the proof on the exception for the caller's records.
+        # A 402 (payment required) deliberately retains: it is a
+        # durable refusal, not a transient retry signal.
+        not_sent_proof = None
+        if status == 429:
+            not_sent_proof = _safe_provider_error_context(e)
+            try:
+                budget.release(attempt_id, proof=not_sent_proof)
+            except Exception:  # noqa: BLE001 — release is best-effort here
+                logger.warning(
+                    "release of provably-not-sent attempt %s failed", attempt_id
+                )
+            recoverable = True
+        else:
+            recoverable = status != 402
+        outcome = (
+            "reservation released"
+            if not_sent_proof is not None
+            else "reservation retained"
+        )
         raise SpendAttemptUnsettled(
-            "budgeted request "
-            f"{attempt_id} may be billed; {_safe_provider_error_context(e)}; "
-            "reservation retained",
-            recoverable=status != 402,
+            f"budgeted request {attempt_id} may be billed; "
+            f"{_safe_provider_error_context(e)}; {outcome}",
+            recoverable=recoverable,
             status_code=status,
+            attempt_id=attempt_id,
+            not_sent_proof=not_sent_proof,
         ) from None
     finally:
         try:

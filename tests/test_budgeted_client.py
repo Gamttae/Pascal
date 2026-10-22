@@ -1414,6 +1414,193 @@ def test_budgeted_sdk_transport_never_retries_or_follows_redirects(
     assert store.spend_state(job.job_id)["reserved_usd"] == "0.001200"
 
 
+def test_budgeted_rate_limit_releases_the_reservation_402_retains_it(
+    tmp_path, monkeypatch
+):
+    """A 429 proves the request was never dispatched — release, don't strand.
+
+    A 402 (payment required) is a durable refusal, not a transient retry
+    signal: the reservation is retained as before.
+    """
+    monkeypatch.chdir(tmp_path)
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="delivery-429",
+        payload_sha256="e" * 64,
+        repo="owner/repo",
+        number=1,
+        head_sha="f" * 40,
+        installation_id=1,
+        prompt_version="v7",
+    )
+    store.set_review_budget(job.job_id, "0.01")
+    budget = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=100)
+    route = Route(
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="key",
+        models=("model-x",),
+    )
+    settings = Settings(
+        base_url=route.base_url,
+        api_key=route.api_key,
+        model=route.model,
+        min_confidence=0.5,
+        allow_nits=False,
+        routes=(route,),
+        max_blended_rate=10.0,
+    )
+    quote = _bound(completion_limit_parameter="max_completion_tokens")
+    sleeps: list[float] = []
+    monkeypatch.setattr(client_mod.time, "sleep", lambda s: sleeps.append(s))
+
+    def respond_429(request):
+        return httpx2.Response(
+            429, request=request, json={"error": {"message": "synthetic rate limit"}}
+        )
+
+    default_client = openai.DefaultHttpxClient
+    monkeypatch.setattr(
+        openai,
+        "DefaultHttpxClient",
+        lambda **kwargs: default_client(
+            transport=cast(Any, httpx2.MockTransport(respond_429)), **kwargs
+        ),
+    )
+    monkeypatch.setattr(
+        client_mod.providers,
+        "select_target",
+        lambda *a, **kw: ("model-x", "ProviderX", 0.0000015),
+    )
+    monkeypatch.setattr(
+        client_mod.providers, "provider_cost_bounds", lambda *a, **kw: quote
+    )
+
+    with pytest.raises(
+        SpendAttemptUnsettled, match=r"status=429\b"
+    ) as exc_info:
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v7", budget=budget
+        )
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.recoverable is True
+    assert exc_info.value.attempt_id is not None
+    assert exc_info.value.not_sent_proof is not None
+    assert "synthetic rate limit" not in str(exc_info.value)
+
+    state = store.spend_state(job.job_id)
+    assert state["reserved_usd"] == "0"
+    attempts = store.spend_attempts(job.job_id)
+    assert attempts[-1]["state"] == "not_sent"
+    assert attempts[-1]["actual_usd"] == "0"
+    assert "not_sent_proof" in attempts[-1]["details"]
+    assert attempts[-1]["details"]["not_sent_proof"] == (
+        exc_info.value.not_sent_proof
+    )
+
+    # A second call under the same budget proceeds to a fresh reservation
+    # (the released one no longer blocks the retry).
+    calls = []
+
+    def respond_200(request):
+        calls.append(request)
+        return httpx2.Response(
+            200,
+            request=request,
+            json={
+                "id": "gen-second",
+                "model": "model-x",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "[]"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+            },
+        )
+
+    monkeypatch.setattr(
+        openai,
+        "DefaultHttpxClient",
+        lambda **kwargs: default_client(
+            transport=cast(Any, httpx2.MockTransport(respond_200)), **kwargs
+        ),
+    )
+    monkeypatch.setattr(
+        client_mod.providers,
+        "openrouter_inline_spend_facts",
+        lambda *a, **kw: {},
+    )
+    # The live OpenRouter path crosses the catalog attestation; stub the
+    # stats cross-check read so the settled attempt attests offline.
+    monkeypatch.setattr(
+        client_mod.providers,
+        "get_generation_stats",
+        lambda *a, **kw: {
+            "id": "gen-second",
+            "model": "model-x",
+            "provider_name": "ProviderX",
+            "total_cost": "0.0000005",
+            "tokens_prompt": 10,
+            "tokens_completion": 20,
+            "native_tokens_prompt": 10,
+            "native_tokens_completion": 20,
+        },
+    )
+
+    assert client_mod.chat(
+        [{"role": "user", "content": "hi"}], settings, "v7", budget=budget
+    ) == "[]"
+    assert len(calls) == 1
+    final = store.spend_attempts(job.job_id)
+    assert final[-1]["state"] == "settled"
+    assert final[-1]["details"]["attestation_valid"] is True
+
+    # A 402 keeps the reservation, as before.
+    store2 = DeliveryStore(tmp_path / "delivery-402.sqlite3")
+    job2 = store2.enqueue_review(
+        delivery_id="delivery-402",
+        payload_sha256="a" * 64,
+        repo="owner/repo",
+        number=2,
+        head_sha="b" * 40,
+        installation_id=1,
+        prompt_version="v7",
+    )
+    store2.set_review_budget(job2.job_id, "0.01")
+    budget2 = ReviewBudget(ledger=store2, job_id=job2.job_id, max_completion_tokens=100)
+
+    def respond_402(request):
+        return httpx2.Response(
+            402, request=request, json={"error": {"message": "synthetic quota"}}
+        )
+
+    monkeypatch.setattr(
+        openai,
+        "DefaultHttpxClient",
+        lambda **kwargs: default_client(
+            transport=cast(Any, httpx2.MockTransport(respond_402)), **kwargs
+        ),
+    )
+
+    with pytest.raises(
+        SpendAttemptUnsettled, match=r"status=402\b"
+    ) as exc_402:
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v7", budget=budget2
+        )
+    assert exc_402.value.recoverable is False
+    assert exc_402.value.not_sent_proof is None
+    assert store2.spend_state(job2.job_id)["reserved_usd"] == "0.001200"
+    assert store2.spend_attempts(job2.job_id)[-1]["state"] == "reserved"
+
+
 def test_budgeted_nvidia_free_endpoint_uses_max_tokens_and_settles_zero(
     tmp_path, monkeypatch
 ):

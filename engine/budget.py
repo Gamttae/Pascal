@@ -37,11 +37,24 @@ class SpendLedger(Protocol):
         details: dict,
     ) -> bool: ...
 
+    def release_attempt(
+        self,
+        job_id: str,
+        attempt_id: str,
+        *,
+        proof: str,
+    ) -> bool: ...
+
     def spend_attempts(self, job_id: str) -> list[dict]: ...
 
 
 class SpendAttemptUnsettled(RuntimeError):
-    """A request may have been sent, so no retry/fallback is safe yet."""
+    """A request may have been sent, so no retry/fallback is safe yet.
+
+    For provably-not-sent errors (gateway rejections like 429/402),
+    `not_sent_proof` carries the transport-level evidence and `attempt_id`
+    identifies the reservation to release.
+    """
 
     def __init__(
         self,
@@ -49,10 +62,14 @@ class SpendAttemptUnsettled(RuntimeError):
         *,
         recoverable: bool = True,
         status_code: int | None = None,
+        attempt_id: str | None = None,
+        not_sent_proof: str | None = None,
     ):
         super().__init__(message)
         self.recoverable = recoverable
         self.status_code = status_code
+        self.attempt_id = attempt_id
+        self.not_sent_proof = not_sent_proof
 
 
 class RpcBudgetExceeded(RuntimeError):
@@ -122,6 +139,10 @@ class ReviewBudget:
 
     def record_response(self, attempt_id: str, details: dict) -> bool:
         return self.ledger.record_attempt_response(self.job_id, attempt_id, details)
+
+    def release(self, attempt_id: str, *, proof: str) -> bool:
+        """Release a reservation the transport proved was never sent."""
+        return self.ledger.release_attempt(self.job_id, attempt_id, proof=proof)
 
     def cached_response(self) -> str | None:
         """Recover a durably settled answer or fail closed on an open attempt."""

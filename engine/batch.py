@@ -91,7 +91,7 @@ def _http(method: str, base_url: str, api_key: str, path: str,
         headers={"Authorization": f"Bearer {api_key}",
                  "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+        with providers.open_no_redirect(req, timeout=_TIMEOUT_S) as resp:
             raw = resp.read()
             return resp.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
@@ -205,6 +205,9 @@ def call(base_url: str, api_key: str, model: str, custom_id: str,
     chat-completions shape; it must NOT set ``model`` (it inherits the
     batch-level value) or ``stream`` (rejected in batch).
     """
+    cached = cache.read(custom_id)
+    if cached is not None:
+        return cached
     claim = _read_claim(custom_id)
     if claim is not None and not claim.get("batch_id"):
         # Unresolved crash window (or a concurrent claimant mid-submit):
@@ -217,8 +220,17 @@ def call(base_url: str, api_key: str, model: str, custom_id: str,
     batch_id = (claim or {}).get("batch_id")
     if batch_id is None:
         if not _create_claim(custom_id):
+            cached = cache.read(custom_id)
+            if cached is not None:
+                return cached
             raise BatchError(
                 f"another process just claimed {custom_id} — standing down")
+        # Another caller may have finished and filed this request after our
+        # initial cache read but before we acquired the now-cleared claim.
+        cached = cache.read(custom_id)
+        if cached is not None:
+            _clear(custom_id)
+            return cached
         # Field order is load-bearing: the API stream-parses and rejects
         # a body whose `requests` array appears before endpoint/model.
         payload: dict = {"endpoint": "/v1/chat/completions",

@@ -1,4 +1,6 @@
 """TDD for engine.reviewer: parse robustness, clamping, gate integration."""
+import pytest
+
 from engine import reviewer
 from engine.config import Settings
 
@@ -10,8 +12,12 @@ def _settings(**kw):
 
 
 def _pr():
-    return {"number": 39, "title": "t", "body": "",
-            "files": [{"path": "a.py", "patch": "+x"}]}
+    return {
+        "number": 39,
+        "title": "t",
+        "body": "",
+        "files": [{"path": "a.py", "patch": "@@ -9 +10 @@\n+x"}],
+    }
 
 
 def test_parse_findings_handles_prose_and_bad_json():
@@ -29,6 +35,23 @@ def test_to_comment_clamps_and_defaults():
     assert reviewer.to_comment({"line": 3, "confidence": 0.9}) is None  # no path
 
 
+@pytest.mark.parametrize(
+    "confidence", [True, False, float("inf"), float("-inf"), float("nan")]
+)
+def test_to_comment_rejects_boolean_and_non_finite_confidence(confidence):
+    assert (
+        reviewer.to_comment({"path": "a.py", "line": 10, "confidence": confidence})
+        is None
+    )
+
+
+@pytest.mark.parametrize("line", [True, False, 1.9])
+def test_to_comment_rejects_boolean_and_fractional_line_numbers(line):
+    assert (
+        reviewer.to_comment({"path": "a.py", "line": line, "confidence": 0.9}) is None
+    )
+
+
 def test_review_pr_applies_gate_and_sorts(monkeypatch):
     payload = ('[{"path": "a.py", "line": 10, "severity": "blocker",'
                ' "category": "data-loss", "title": "real", "body": "b", "confidence": 0.95},'
@@ -38,3 +61,16 @@ def test_review_pr_applies_gate_and_sorts(monkeypatch):
     out = reviewer.review_pr(_pr(), _settings())
     assert len(out) == 1
     assert out[0].title == "real"
+
+
+def test_review_pr_passes_optional_budget_to_client(monkeypatch):
+    seen = {}
+    budget = object()
+
+    def fake_chat(messages, settings, prompt_version, **kwargs):
+        seen.update(kwargs)
+        return "[]"
+
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    assert reviewer.review_pr(_pr(), _settings(), budget=budget) == []
+    assert seen["budget"] is budget

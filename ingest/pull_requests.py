@@ -9,15 +9,23 @@ Writes one JSON record per PR to data/prs.jsonl.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import logging
+import re
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 # Generated/irrelevant paths: not worth review tokens.
 SKIP_PREFIXES = ("static/", ".venv/", "__pycache__/", "node_modules/")
 SKIP_FILES = {"package-lock.json", "yarn.lock", "poetry.lock"}
 MAX_PATCH_LINES = 400
+SOURCE_CONTEXT_MARGIN = 20
+MAX_SOURCE_CONTEXT_LINES = 120
+
+logger = logging.getLogger(__name__)
 
 # GitHub core API: 5000 calls/hour. A long benchmark run burns ~3 calls
 # per PR; at burst rates the cap would surface mid-run as a wave of 403s
@@ -91,15 +99,120 @@ def _clean_files(files: list[dict]) -> list[dict]:
     return out
 
 
+def _source_context(
+    repo: str, head_sha: str, file: dict
+) -> tuple[str | None, str | None]:
+    """Fetch bounded source windows and return a safe failure reason if absent."""
+    path = file["path"]
+    if repo.count("/") != 1 or any(part in ("", ".", "..") for part in path.split("/")):
+        return None, "invalid_path"
+    hunks = []
+    for match in re.finditer(
+        r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", file["patch"], re.MULTILINE
+    ):
+        start = int(match.group(1))
+        count = int(match.group(2)) if match.group(2) is not None else 1
+        hunks.append(
+            (
+                max(1, start - SOURCE_CONTEXT_MARGIN),
+                start + max(count, 1) - 1 + SOURCE_CONTEXT_MARGIN,
+            )
+        )
+    if not hunks:
+        return None, "no_hunks"
+
+    endpoint = (
+        f"repos/{quote(repo, safe='/')}/contents/"
+        f"{quote(path, safe='/')}?ref={quote(head_sha, safe='')}"
+    )
+    try:
+        encoded = _run_gh_guarded(["api", endpoint, "--jq", ".content"])
+    except Exception as e:  # noqa: BLE001 — retrieval is additive, not a review blocker
+        status = re.search(r"\bHTTP\s+(\d{3})\b", str(e), re.IGNORECASE)
+        reason = f"http_{status.group(1)}" if status else "fetch_error"
+        logger.warning(
+            "source context unavailable for %s %s at %s (%s)",
+            repo,
+            path,
+            head_sha,
+            reason,
+        )
+        return None, reason
+    try:
+        source = base64.b64decode("".join(encoded.split()), validate=True).decode(
+            "utf-8"
+        )
+    except Exception as e:  # noqa: BLE001 — malformed content is diagnostic only
+        logger.warning(
+            "source context invalid for %s %s at %s (%s)",
+            repo,
+            path,
+            head_sha,
+            type(e).__name__,
+        )
+        return None, "invalid_content"
+
+    lines = source.splitlines()
+    ranges = []
+    for start, end in hunks:
+        if start > len(lines):
+            continue
+        end = min(end, len(lines))
+        if ranges and start <= ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
+        else:
+            ranges.append((start, end))
+
+    selected = []
+    for start, end in ranges:
+        remaining = MAX_SOURCE_CONTEXT_LINES - len(selected)
+        if remaining <= 0:
+            break
+        end = min(end, start + remaining - 1)
+        selected.extend(f"{n}| {lines[n - 1]}" for n in range(start, end + 1))
+    if not selected:
+        return None, "empty_window"
+    return "\n".join(selected), None
+
+
 def _parse_jsonl(text: str) -> list[dict]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def fetch_pr(repo: str, number: int) -> dict:
-    meta = json.loads(_run_gh_guarded([
-        "pr", "view", str(number), "--repo", repo,
-        "--json", "number,title,body,reviews",
-    ]))
+def fetch_pr_refs(repo: str, number: int) -> tuple[str, str]:
+    """Fetch only the current base/head refs for a read-only source preflight."""
+    meta = json.loads(
+        _run_gh_guarded(
+            [
+                "pr",
+                "view",
+                str(number),
+                "--repo",
+                repo,
+                "--json",
+                "headRefOid,baseRefOid",
+            ]
+        )
+    )
+    if not isinstance(meta, dict):
+        raise ValueError("GitHub PR refs response must be a JSON object")
+    return meta.get("baseRefOid") or "", meta.get("headRefOid") or ""
+
+
+def fetch_pr(repo: str, number: int, *, include_context: bool = False) -> dict:
+    meta = json.loads(
+        _run_gh_guarded(
+            [
+                "pr",
+                "view",
+                str(number),
+                "--repo",
+                repo,
+                "--json",
+                "number,title,body,reviews,headRefOid,baseRefOid",
+            ]
+        )
+    )
     # `gh pr view --json files` does NOT include per-file patches (only
     # path/additions/deletions), so patches come from the REST files
     # endpoint, paginated and streamed as JSONL via `--jq '.[]'`.
@@ -107,27 +220,86 @@ def fetch_pr(repo: str, number: int) -> dict:
         "api", f"repos/{repo}/pulls/{number}/files", "--paginate", "--jq", ".[]",
     ])
     files = _parse_jsonl(raw_files)
-    line_comments = json.loads(_run_gh_guarded([
-        "api", f"repos/{repo}/pulls/{number}/comments",
-    ]))
-    return {
+    files = _clean_files(files)
+    head_sha = meta.get("headRefOid") or ""
+    context_requested = len(files) if include_context else 0
+    context_outcomes = []
+    if include_context:
+        for file in files:
+            if not head_sha:
+                context = None
+                status = "not_attempted"
+                reason = "missing_head_sha"
+            else:
+                context, reason = _source_context(repo, head_sha, file)
+                status = "retrieved" if context else "not_retrieved"
+            file["context"] = context
+            outcome = {"path": file["path"], "status": status}
+            if reason:
+                outcome["reason"] = reason
+            context_outcomes.append(outcome)
+    raw_comments = _run_gh_guarded(
+        [
+            "api",
+            f"repos/{repo}/pulls/{number}/comments",
+            "--paginate",
+            "--jq",
+            ".[]",
+        ]
+    )
+    line_comments = _parse_jsonl(raw_comments)
+    latest_refs = json.loads(
+        _run_gh_guarded(
+            [
+                "pr",
+                "view",
+                str(number),
+                "--repo",
+                repo,
+                "--json",
+                "headRefOid,baseRefOid",
+            ]
+        )
+    )
+    source_refs = (meta.get("baseRefOid") or "", meta.get("headRefOid") or "")
+    latest_source_refs = (
+        latest_refs.get("baseRefOid") or "",
+        latest_refs.get("headRefOid") or "",
+    )
+    if latest_source_refs != source_refs:
+        raise RuntimeError(f"PR {repo}#{number} base/head refs changed during fetch")
+    result = {
         "number": meta["number"],
         "title": meta["title"],
         "body": meta.get("body") or "",
-        "files": _clean_files(files),
+        "files": files,
+        "head_sha": head_sha,
+        "base_sha": meta.get("baseRefOid") or "",
+        "repo_context_requested": context_requested,
+        "repo_context_retrieved": sum(
+            outcome["status"] == "retrieved" for outcome in context_outcomes
+        ),
         "line_comments": [
-            {"path": c.get("path", ""), "line": c.get("line") or 0,
-             "user": (c.get("user") or {}).get("login", ""),
-             "body": c.get("body") or ""}
+            {
+                "path": c.get("path", ""),
+                "line": c.get("line") or 0,
+                "user": (c.get("user") or {}).get("login", ""),
+                "body": c.get("body") or "",
+            }
             for c in line_comments
         ],
         "reviews": [
-            {"state": r.get("state", ""),
-             "user": (r.get("author") or {}).get("login", ""),
-             "body": r.get("body") or ""}
+            {
+                "state": r.get("state", ""),
+                "user": (r.get("author") or {}).get("login", ""),
+                "body": r.get("body") or "",
+            }
             for r in (meta.get("reviews") or [])
         ],
     }
+    if include_context:
+        result["repo_context_outcomes"] = context_outcomes
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:

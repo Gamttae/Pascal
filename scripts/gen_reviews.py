@@ -20,6 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from eval.comment_match import comment_match_flags  # noqa: E402
 
 RESULTS = Path("data/results-rescored.jsonl")  # the corrected scoring;
 # results-final.jsonl is the pre-fix scoring kept for audit
@@ -58,13 +59,20 @@ def render(rec: dict, source: str) -> str:
         lines.append("")
     lines.append("## Engine comments")
     lines.append("")
-    if not rec["engine_comments"]:
+    comments = rec.get("engine_comments") or []
+    if not comments:
         lines.append("_The engine posted no comments on this PR._")
         lines.append("")
-    matched_titles = {mc["comment"]["title"] for mc in rec.get("matched", [])}
-    for c in sorted(rec["engine_comments"],
-                    key=lambda c: (SEV_ORDER.get(c["severity"], 9), -c["confidence"])):
-        flag = "✅ matched human" if c["title"] in matched_titles else "· unmatched"
+    flags = comment_match_flags(comments, rec.get("matched", []))
+    comment_rows = sorted(
+        zip(comments, flags),
+        key=lambda row: (
+            SEV_ORDER.get(row[0]["severity"], 9),
+            -row[0]["confidence"],
+        ),
+    )
+    for c, is_matched in comment_rows:
+        flag = "✅ matched human" if is_matched else "· unmatched"
         lines += [
             f"### [{c['severity']}/{c['category']}] {c['title']}",
             "",

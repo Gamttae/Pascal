@@ -7,6 +7,10 @@ never two submissions for one review request, whatever crashes.
 from __future__ import annotations
 
 import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -68,6 +72,59 @@ KEY = "k" * 40
 BODY = {"messages": [{"role": "user", "content": "hi"}], "temperature": 0}
 
 
+def test_http_does_not_forward_credentials_across_redirects():
+    source_authorization = []
+    destination_authorization = []
+
+    class DestinationHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            destination_authorization.append(self.headers.get("Authorization"))
+            body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    destination = ThreadingHTTPServer(("127.0.0.1", 0), DestinationHandler)
+    destination_thread = threading.Thread(target=destination.serve_forever, daemon=True)
+    destination_thread.start()
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            source_authorization.append(self.headers.get("Authorization"))
+            self.send_response(302)
+            self.send_header(
+                "Location",
+                f"http://127.0.0.1:{destination.server_port}/capture",
+            )
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    source = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    source_thread = threading.Thread(target=source.serve_forever, daemon=True)
+    source_thread.start()
+    try:
+        status, _ = batch._http(
+            "GET", f"http://127.0.0.1:{source.server_port}", "batch-key-test", "/start"
+        )
+
+        assert source_authorization == ["Bearer batch-key-test"]
+        assert status == 302
+        assert destination_authorization == []
+    finally:
+        source.shutdown()
+        destination.shutdown()
+        source.server_close()
+        destination.server_close()
+        source_thread.join(timeout=2)
+        destination_thread.join(timeout=2)
+
+
 def test_fresh_submit_polls_and_files_answer(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     fake = _install(monkeypatch, [
@@ -96,6 +153,20 @@ def test_fresh_submit_polls_and_files_answer(tmp_path, monkeypatch):
 
     assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
     assert cache.read(KEY) == "answer-1"          # filed under the cache key
+
+
+def test_late_batch_call_uses_cached_answer_without_resubmitting(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _install(monkeypatch, [_submitted("b-1"), _completed(KEY, "answer-1")])
+    assert batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30) == "answer-1"
+    assert cache.read(KEY) == "answer-1"
+    assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
+
+    late_call = _install(monkeypatch, [])
+
+    assert batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30) == "answer-1"
+    assert late_call.calls == []
+    assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
 
 
 def test_completed_answer_is_durable_before_claim_clears(
@@ -138,6 +209,41 @@ def test_completed_answer_is_durable_before_claim_clears(
     assert len(posts) == 1
     assert cache.read(KEY) == "answer-1"
     assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
+
+
+def test_cache_commit_failure_keeps_batch_claim_recoverable(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _install(monkeypatch, [_submitted("b-cache"), _completed(KEY, "answer-1")])
+    real_replace = os.replace
+    cache_path = tmp_path / "data" / "cache" / f"{KEY}.json"
+
+    def fail_cache_commit(src, dst):
+        if Path(dst).resolve() == cache_path:
+            raise OSError("simulated cache commit failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_cache_commit)
+    with pytest.raises(OSError, match="cache commit failure"):
+        batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30)
+
+    claim_path = tmp_path / "data" / "batch" / f"{KEY}.json"
+    assert json.loads(claim_path.read_text())["batch_id"] == "b-cache"
+    assert cache.read(KEY) is None
+
+    monkeypatch.setattr(os, "replace", real_replace)
+    recovery = _install(monkeypatch, [_completed(KEY, "answer-1")])
+    assert batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30) == "answer-1"
+    assert [call[0] for call in recovery.calls] == ["GET"]
+    assert cache.read(KEY) == "answer-1"
+    assert not claim_path.exists()
+
+
+def test_corrupt_cache_entry_is_treated_as_a_miss(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cache.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    (cache.CACHE_DIR / f"{KEY}.json").write_text('{"content":')
+
+    assert cache.read(KEY) is None
 
 
 def test_existing_claim_is_adopted_never_resubmitted(tmp_path, monkeypatch):
@@ -274,6 +380,20 @@ def test_reconcile_drops_claim_whose_answer_is_already_cached(
     assert batch.reconcile(OR, "k") == []
     assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
     assert fake.calls == []
+
+
+def test_reconcile_recovers_completed_batch_with_corrupt_cache_entry(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    _claim_file(tmp_path, KEY, "b-recover")
+    cache.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    (cache.CACHE_DIR / f"{KEY}.json").write_text('{"content":')
+    _install(monkeypatch, [_completed(KEY, "recovered-answer")])
+
+    assert batch.reconcile(OR, "k") == [KEY]
+    assert cache.read(KEY) == "recovered-answer"
+    assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
 
 
 def test_main_reconciles_with_the_first_keyed_openrouter_route(

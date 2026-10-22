@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 from pathlib import Path
 
 CACHE_DIR = Path("data/cache")
@@ -30,11 +32,30 @@ def cache_key(model: str, prompt_version: str, reasoning: str | None,
 
 def read(key: str) -> str | None:
     cache_file = CACHE_DIR / f"{key}.json"
-    if cache_file.exists():
-        return json.loads(cache_file.read_text())["content"]
-    return None
+    try:
+        payload = json.loads(cache_file.read_text())
+    except FileNotFoundError:
+        return None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    content = payload.get("content")
+    return content if isinstance(content, str) else None
 
 
 def write(key: str, content: str) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    (CACHE_DIR / f"{key}.json").write_text(json.dumps({"content": content}))
+    cache_file = CACHE_DIR / f"{key}.json"
+    fd, temp_path = tempfile.mkstemp(dir=CACHE_DIR, prefix=f".{key}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
+            temp_file.write(json.dumps({"content": content}))
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_path, cache_file)
+    finally:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass

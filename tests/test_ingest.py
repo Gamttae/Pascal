@@ -1,4 +1,5 @@
 """TDD for ingest.pull_requests: gh wrapper, cleaning rules, JSONL shape."""
+import base64
 import json
 
 import pytest
@@ -13,11 +14,22 @@ def fake_gh(monkeypatch):
     def _run(args):
         calls.append(args)
         if args[0] == "pr":
-            return json.dumps({
-                "number": 39, "title": "T", "body": "B",
-                "reviews": [{"state": "APPROVED", "author": {"login": "bob"},
-                             "body": "LGTM, ship it whenever you are ready"}],
-            })
+            return json.dumps(
+                {
+                    "number": 39,
+                    "title": "T",
+                    "body": "B",
+                    "headRefOid": "head-39",
+                    "baseRefOid": "base-39",
+                    "reviews": [
+                        {
+                            "state": "APPROVED",
+                            "author": {"login": "bob"},
+                            "body": "LGTM, ship it whenever you are ready",
+                        }
+                    ],
+                }
+            )
         if args[1].endswith("/files"):
             # REST files endpoint: JSONL stream of file objects
             return "\n".join(json.dumps(f) for f in [
@@ -26,10 +38,19 @@ def fake_gh(monkeypatch):
                 {"filename": "package-lock.json", "patch": "+{}"},
                 {"filename": "big.py", "patch": "\n".join(["+x"] * 500)},
             ])
-        return json.dumps([
-            {"path": "orchestrator/runner.py", "line": 12,
-             "user": {"login": "alice"}, "body": "P2 finding"},
-        ])
+        if args[1].endswith("/comments"):
+            return "\n".join(
+                json.dumps(c)
+                for c in [
+                    {
+                        "path": "orchestrator/runner.py",
+                        "line": 12,
+                        "user": {"login": "alice"},
+                        "body": "P2 finding",
+                    },
+                ]
+            )
+        return "[]"
 
     monkeypatch.setattr(pull_requests.subprocess, "run",
                         lambda cmd, **kw: type("P", (), {
@@ -45,7 +66,227 @@ def test_fetch_pr_shape(fake_gh):
                                      "body": "P2 finding"}]
     assert rec["reviews"] == [{"state": "APPROVED", "user": "bob",
                                "body": "LGTM, ship it whenever you are ready"}]
+    assert (rec["base_sha"], rec["head_sha"]) == ("base-39", "head-39")
     assert [f["path"] for f in rec["files"]] == ["orchestrator/runner.py", "big.py"]
+
+
+def test_fetch_pr_refs_only_requests_current_base_and_head_shas(monkeypatch):
+    calls = []
+
+    def run_gh(args):
+        calls.append(args)
+        return json.dumps({"baseRefOid": "a" * 40, "headRefOid": "b" * 40})
+
+    monkeypatch.setattr(pull_requests, "_run_gh_guarded", run_gh)
+
+    assert pull_requests.fetch_pr_refs("owner/repo", 39) == ("a" * 40, "b" * 40)
+    assert calls == [[
+        "pr", "view", "39", "--repo", "owner/repo", "--json", "headRefOid,baseRefOid"
+    ]]
+
+
+def test_fetch_pr_paginates_review_comments(monkeypatch):
+    comments = [
+        {
+            "path": f"src/{i}.py",
+            "line": i + 1,
+            "user": {"login": "alice"},
+            "body": f"comment {i}",
+        }
+        for i in range(101)
+    ]
+    calls = []
+
+    def run_gh(args):
+        calls.append(args)
+        if args[:2] == ["pr", "view"]:
+            return json.dumps(
+                {
+                    "number": 7,
+                    "title": "T",
+                    "body": "",
+                    "headRefOid": "head-sha",
+                    "baseRefOid": "base-sha",
+                    "reviews": [],
+                }
+            )
+        if args[0] == "api" and "/files" in args[1]:
+            return ""
+        if args[0] == "api" and "/comments" in args[1]:
+            return "\n".join(json.dumps(comment) for comment in comments)
+        return "[]"
+
+    monkeypatch.setattr(pull_requests, "_respect_rate_limit", lambda: None)
+    monkeypatch.setattr(pull_requests, "_run_gh", run_gh)
+
+    pr = pull_requests.fetch_pr("owner/repo", 7)
+
+    comment_call = next(
+        args for args in calls if args[0] == "api" and "/comments" in args[1]
+    )
+    assert "--paginate" in comment_call
+    assert comment_call[-2:] == ["--jq", ".[]"]
+    assert len(pr["line_comments"]) == 101
+
+
+def test_fetch_pr_retrieves_bounded_head_context(monkeypatch):
+    source = "\n".join(f"line {i}" for i in range(1, 201))
+    calls = []
+
+    def run_gh(args):
+        calls.append(args)
+        if args[:2] == ["pr", "view"]:
+            return json.dumps(
+                {
+                    "number": 7,
+                    "title": "T",
+                    "body": "",
+                    "headRefOid": "head-sha",
+                    "baseRefOid": "base-sha",
+                    "reviews": [],
+                }
+            )
+        if args[0] == "api" and "/files" in args[1]:
+            return json.dumps(
+                {"filename": "src/target.py", "patch": "@@ -8,2 +8,2 @@\n-old\n+new"}
+            )
+        if args[0] == "api" and "/contents/" in args[1]:
+            encoded = base64.b64encode(source.encode()).decode()
+            return "\n".join(encoded[i : i + 60] for i in range(0, len(encoded), 60))
+        return ""
+
+    monkeypatch.setattr(pull_requests, "_respect_rate_limit", lambda: None)
+    monkeypatch.setattr(pull_requests, "_run_gh", run_gh)
+    pr = pull_requests.fetch_pr("owner/repo", 7, include_context=True)
+
+    file = pr["files"][0]
+    assert pr["head_sha"] == "head-sha"
+    assert pr["base_sha"] == "base-sha"
+    assert pr["repo_context_requested"] == 1
+    assert pr["repo_context_retrieved"] == 1
+    assert pr["repo_context_outcomes"] == [
+        {"path": "src/target.py", "status": "retrieved"}
+    ]
+    assert "8| line 8" in file["context"]
+    assert "28| line 28" in file["context"]
+    assert "200| line 200" not in file["context"]
+    assert any(
+        "contents/src/target.py?ref=head-sha" in a for call in calls for a in call
+    )
+
+
+def test_fetch_pr_reports_context_miss_without_head_sha(monkeypatch):
+    calls = []
+
+    def run_gh(args):
+        calls.append(args)
+        if args[:2] == ["pr", "view"]:
+            return json.dumps({"number": 7, "title": "T", "reviews": []})
+        if args[0] == "api" and "/files" in args[1]:
+            return json.dumps(
+                {"filename": "src/target.py", "patch": "@@ -1 +1 @@\n-old\n+new"}
+            )
+        return ""
+
+    monkeypatch.setattr(pull_requests, "_respect_rate_limit", lambda: None)
+    monkeypatch.setattr(pull_requests, "_run_gh", run_gh)
+    pr = pull_requests.fetch_pr("owner/repo", 7, include_context=True)
+
+    assert pr["repo_context_requested"] == 1
+    assert pr["repo_context_retrieved"] == 0
+    assert pr["repo_context_outcomes"] == [
+        {
+            "path": "src/target.py",
+            "status": "not_attempted",
+            "reason": "missing_head_sha",
+        }
+    ]
+    assert not any("/contents/" in a for call in calls for a in call)
+
+
+def test_fetch_pr_records_per_file_context_fetch_failure(monkeypatch):
+    source = "target = 1\n"
+
+    def run_gh(args):
+        if args[:2] == ["pr", "view"]:
+            return json.dumps(
+                {
+                    "number": 7,
+                    "title": "T",
+                    "headRefOid": "head-sha",
+                    "baseRefOid": "base-sha",
+                    "reviews": [],
+                }
+            )
+        if args[0] == "api" and "/files" in args[1]:
+            return "\n".join(
+                json.dumps(file)
+                for file in (
+                    {
+                        "filename": "src/ok.py",
+                        "patch": "@@ -1 +1 @@\\n-old\\n+new",
+                    },
+                    {
+                        "filename": "src/missing.py",
+                        "patch": "@@ -1 +1 @@\\n-old\\n+new",
+                    },
+                    {"filename": "src/no-hunks.py", "patch": "binary file changes"},
+                )
+            )
+        if args[0] == "api" and "/contents/" in args[1]:
+            if "src/missing.py" in args[1]:
+                raise RuntimeError("gh api failed: Not Found (HTTP 404)")
+            return base64.b64encode(source.encode()).decode()
+        return ""
+
+    monkeypatch.setattr(pull_requests, "_respect_rate_limit", lambda: None)
+    monkeypatch.setattr(pull_requests, "_run_gh", run_gh)
+    pr = pull_requests.fetch_pr("owner/repo", 7, include_context=True)
+
+    assert pr["repo_context_requested"] == 3
+    assert pr["repo_context_retrieved"] == 1
+    assert pr["repo_context_outcomes"] == [
+        {"path": "src/ok.py", "status": "retrieved"},
+        {
+            "path": "src/missing.py",
+            "status": "not_retrieved",
+            "reason": "http_404",
+        },
+        {
+            "path": "src/no-hunks.py",
+            "status": "not_retrieved",
+            "reason": "no_hunks",
+        },
+    ]
+
+
+def test_fetch_pr_refuses_a_mixed_diff_if_refs_change_mid_fetch(monkeypatch):
+    metadata_calls = 0
+
+    def run_gh(args):
+        nonlocal metadata_calls
+        if args[:2] == ["pr", "view"]:
+            metadata_calls += 1
+            head = "head-a" if metadata_calls == 1 else "head-b"
+            return json.dumps(
+                {
+                    "number": 7,
+                    "title": "T",
+                    "body": "",
+                    "headRefOid": head,
+                    "baseRefOid": "base-a",
+                    "reviews": [],
+                }
+            )
+        if args[0] == "api" and "/files" in args[1]:
+            return ""
+        return ""
+
+    monkeypatch.setattr(pull_requests, "_respect_rate_limit", lambda: None)
+    monkeypatch.setattr(pull_requests, "_run_gh", run_gh)
+
+    with pytest.raises(RuntimeError, match="refs changed during fetch"):
+        pull_requests.fetch_pr("owner/repo", 7)
 
 
 def test_clean_files_skips_generated_and_truncates():
@@ -90,6 +331,8 @@ def _patch_rate(monkeypatch, remaining, reset):
         elif args[0] == "pr":
             out = pr_json
         elif args[1].endswith("/files"):
+            out = ""
+        elif args[1].endswith("/comments"):
             out = ""
         else:
             out = "[]"

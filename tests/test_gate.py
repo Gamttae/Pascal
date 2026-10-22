@@ -1,5 +1,5 @@
 """TDD for engine.gate: the precision rules."""
-from engine.gate import apply_gate, passes_gate
+from engine.gate import apply_gate, filter_added_line_comments, passes_gate
 from engine.schema import Comment
 
 
@@ -44,3 +44,32 @@ def test_apply_gate_filters_then_dedupes():
     drop = _c(confidence=0.5, line=2, title="noise")
     out = apply_gate([keep, drop], min_confidence=0.7, allow_nits=False)
     assert out == [keep]
+
+
+def test_added_line_filter_is_shared_and_rejects_unanchored_comments():
+    files = [{"path": "src/a.py", "patch": "@@ -1,2 +1,3 @@\n context\n+added\n old"}]
+    added = _c(path="src/a.py", line=2, title="on added line")
+    context = _c(path="src/a.py", line=1, title="on context line")
+    other = _c(path="src/missing.py", line=2, title="unknown path")
+    traversal = _c(path="../escape.py", line=2, title="invalid path")
+
+    kept, rejected = filter_added_line_comments(
+        [added, context, other, traversal], files
+    )
+
+    assert kept == [added]
+    assert [item["reason"] for item in rejected] == [
+        "line_not_added",
+        "file_not_changed",
+        "invalid_path",
+    ]
+
+
+def test_added_line_can_contain_leading_plus_characters():
+    comment = _c(path="src/a.py", line=1, title="valid plus-prefixed line")
+    files = [{"path": "src/a.py", "patch": "@@ -0,0 +1 @@\n+++ actual code"}]
+
+    kept, rejected = filter_added_line_comments([comment], files)
+
+    assert kept == [comment]
+    assert rejected == []

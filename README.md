@@ -106,6 +106,60 @@ catalog with no eligible endpoint (or an unreachable catalog) leaves
 the call unpinned — best-effort cost control, never a failed review.
 `:free` models are never pinned — they are already zero-rated.
 
+## GitHub delivery (code-only, dry-run)
+
+`delivery.server` authenticates signed pull-request webhooks and stores
+jobs in SQLite. `delivery.worker` polls that durable queue separately; run
+the listener and worker in separate terminals. The listener binds to
+`127.0.0.1` by default and is not a public deployment.
+Start the listener with:
+
+```bash
+unset PYTHONPATH
+.venv/bin/python -m delivery.server
+```
+
+Start one worker pass (or omit `--once` to poll) in another terminal:
+
+```bash
+unset PYTHONPATH
+.venv/bin/python -m delivery.worker --once
+```
+
+The worker requires `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`,
+`REVIEW_MAX_REVIEW_COST_USD`, and `REVIEW_MAX_COMPLETION_TOKENS`, plus a
+keyed model route. Without `--once` it polls every five seconds when idle.
+Its CLI is hard-wired to dry-run: it fetches the current PR, reviews only
+the queued head, validates comments against added lines, and stores the
+result and spend attestation without posting a GitHub review. The adapter's
+comment-only POST path is exercised with mocks; no CLI switch enables it.
+
+Delivery model calls require a pinned OpenRouter provider, complete prices
+and prompt-capacity bounds, and a token-limit parameter advertised across
+all eligible provider variants (`max_completion_tokens` or `max_tokens`). An
+explicit completion-token maximum and a positive per-review budget are also
+required. The durable reservation precedes the HTTP send;
+SDK retries and redirects are disabled, actual cost is reconciled from the
+generation record, and ambiguous sends retain their reservation. Batch
+routes are refused in this path until their spend can be settled. A missing
+bound refuses the model call rather than using the legacy best-effort routing
+fallback.
+
+The rollout is still blocked: both Week-2 arms missed the strong-set 0.809
+precision bar, and exhaustive blind adjudication is incomplete. Do not expose
+the webhook publicly or enable live posting until those quality gates and the
+separate operator approvals pass. Tests use local SQLite and mocked GitHub/
+model transports; they do not post reviews or issue billed model calls.
+
+Benchmark aggregates are mechanical matcher agreement only; they are not
+adjudicated precision or recall. A controlled arm requires a SHA-pinned
+manifest, a single provider, a per-PR limit, and a durable SQLite experiment
+cap shared across arms. Pair-audit matcher-positive outputs separately from
+the blind adjudication of unmatched outputs. `eval.store gates` reports the
+Week-3.5 interim bars; `eval.store goals` on the canonical complete full-
+population manifest evaluates the final 0.90 precision, 0.15 corpus-recall,
+and <10% blind-noise goals. Passing the interim gates is not final-goal closure.
+
 ## Layout
 
 - `engine/` — prompt → model → precision gate → comments

@@ -80,6 +80,15 @@ finding regardless of what else it improves:
   degrades to an unpinned call — cost control is best-effort only where
   it cannot measure. A cached answer bills nothing and is never
   discarded for today's price.
+- **Delivery's per-review cap is fail-closed and separate from the legacy
+  blended-rate guard.** A budgeted job requires a pinned OpenRouter
+  provider, complete price/capacity bounds, and a token-limit parameter
+  advertised across every eligible provider variant; missing data refuses
+  the RPC rather than taking the legacy
+  unpriced fallback. Persist a write-ahead reservation before each
+  physical send, disable SDK retries and redirects, and keep ambiguous
+  reservations until cost is reconciled. Reuse a settled answer only
+  when its request fingerprint and serving attestation still match.
 - **Answers cache under the model that produced them** — a group or
   fallback answer is never filed under the primary's id, and only
   successful responses are cached.

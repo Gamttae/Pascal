@@ -6,6 +6,7 @@ is never logged or printed.
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,25 +48,71 @@ class RouteSpec(NamedTuple):
 # defined to optimize over.
 ROUTES: list[RouteSpec] = [
     # RouteSpec(provider, base_url, model(s), key_env, allowed_providers=())
-    RouteSpec("nous", "https://inference-api.nousresearch.com/v1", "stepfun/step-5-preview:free", "NOUS_API_KEY"),
-    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "stepfun-ai/step-5-preview", "NVIDIA_API_KEY"),
-    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "moonshotai/kimi-k3", "NVIDIA_API_KEY"),
-    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3", "NVIDIA_API_KEY"),
-    RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-1017", "EXPERIENTIAL_API_KEY"),
-    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flash", "NVIDIA_API_KEY"),
-    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "deepseek-ai/deepseek-v4.1-flash", "NVIDIA_API_KEY"),
-    RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-uncensored", "EXPERIENTIAL_API_KEY"),
-    RouteSpec("openrouter", "https://openrouter.ai/api/v1", "nvidia/nemotron-3-ultra-550b-a55b:free", "OPENROUTER_API_KEY"),
-    RouteSpec("nvidia", "https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA_API_KEY"),
-    RouteSpec("openrouter", "https://openrouter.ai/api/v1",
-          [
+    # RouteSpec(
+    #     "nous",
+    #     "https://inference-api.nousresearch.com/v1",
+    #     "stepfun/step-5-preview:free",
+    #     "NOUS_API_KEY",
+    # ),
+    RouteSpec(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "stepfun-ai/step-5-preview",
+        "NVIDIA_API_KEY",
+    ),
+    RouteSpec(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "moonshotai/kimi-k3",
+        "NVIDIA_API_KEY",
+    ),
+    RouteSpec(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "z-ai/glm-5.3",
+        "NVIDIA_API_KEY",
+    ),
+    # RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-1017", "EXPERIENTIAL_API_KEY"),
+    RouteSpec(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "z-ai/glm-5.3-flash",
+        "NVIDIA_API_KEY",
+    ),
+    RouteSpec(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "deepseek-ai/deepseek-v4.1-flash",
+        "NVIDIA_API_KEY",
+    ),
+    # RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-uncensored", "EXPERIENTIAL_API_KEY"),
+    # RouteSpec(
+    #     "openrouter",
+    #     "https://openrouter.ai/api/v1",
+    #     "nvidia/nemotron-3-ultra-550b-a55b:free",
+    #     "OPENROUTER_API_KEY",
+    # ),
+    # RouteSpec(
+    #     "nvidia",
+    #     "https://integrate.api.nvidia.com/v1",
+    #     "nvidia/nemotron-3-ultra-550b-a55b",
+    #     "NVIDIA_API_KEY",
+    # ),
+    RouteSpec(
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        [
             "z-ai/glm-5.3-flash",
-            "deepseek/deepseek-v4.1-flash",
+            # "deepseek/deepseek-v4.1-flash",
+            # "xiaomi/mimo-v2.6-flash",
+            "minimax/minimax-m3.1-flash:free",
             "deepseek/deepseek-v4.1-flash-1017",
             "meta/muse-spark-1.3-contributor",
-            "anthropic/claude-haiku-5.5:batch"
-          ],
-          "OPENROUTER_API_KEY", ()),
+            "anthropic/claude-haiku-5.5:batch",
+        ],
+        "OPENROUTER_API_KEY",
+        (),
+    ),
 ]
 
 # Legacy single-route knobs (kept working: they pin the chain to one entry).
@@ -242,6 +289,21 @@ class Settings:
     # route falls through to the next standard route; the claim is kept
     # and the answer is filed by a later reconcile.
     batch_wait_s: float = 1800.0
+    repo_context: bool = False
+
+    def __post_init__(self) -> None:
+        for name in (
+            "min_confidence",
+            "timeout_s",
+            "max_blended_rate",
+            "batch_wait_s",
+        ):
+            try:
+                finite = math.isfinite(getattr(self, name))
+            except (TypeError, OverflowError):
+                finite = False
+            if not finite:
+                raise ValueError(f"{name} must be finite")
 
     @classmethod
     def from_env(
@@ -285,12 +347,17 @@ class Settings:
             max_blended_rate=(
                 max_blended_rate
                 if max_blended_rate is not None
-                else float(os.environ.get("REVIEW_MAX_BLENDED_RATE",
-                                         str(DEFAULT_MAX_BLENDED_RATE)))
+                else float(
+                    os.environ.get(
+                        "REVIEW_MAX_BLENDED_RATE", str(DEFAULT_MAX_BLENDED_RATE)
+                    )
+                )
             ),
             batch_wait_s=(
                 batch_wait_s
                 if batch_wait_s is not None
                 else float(os.environ.get("REVIEW_BATCH_WAIT_S", "1800"))
             ),
+            repo_context=os.environ.get("REVIEW_REPO_CONTEXT", "false").lower()
+            == "true",
         )

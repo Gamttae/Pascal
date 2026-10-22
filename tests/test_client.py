@@ -2,6 +2,7 @@
 import json
 import sys
 import types
+from decimal import Decimal
 
 import pytest
 
@@ -257,6 +258,94 @@ def test_pin_absent_leaves_no_extra_body(tmp_path, monkeypatch):
     assert "extra_body" not in seen
 
 
+def test_openrouter_spend_details_carry_attestation_fields():
+    """The OpenRouter spend path must populate the attestation fields the
+    benchmark's completeness validator requires (quantization,
+    price_policy_id, cost_basis). Missing them makes every OpenRouter row
+    structurally incomplete, so the cohort can never be served-validated."""
+    details = client_mod._spend_details(
+        {
+            "total_cost": 0.0011,
+            "model": "z-ai/glm-5.3-flash-20260826",
+            "provider_name": "Sail Research",
+            "tokens_prompt": 12000,
+            "tokens_completion": 3183,
+        },
+        actual_cost=Decimal("0.0011"),
+        generation_id="gen-1",
+        content="[]",
+        model="z-ai/glm-5.3-flash",
+        slug="Sail Research",
+        max_prompt_tokens=100000,
+        max_completion_tokens=65536,
+        served_model_names=("z-ai/glm-5.3-flash-20260826",),
+        quantization="not-reported",
+        price_policy_id="openrouter:live-provider-catalog",
+    )
+
+    assert details["quantization"] == "not-reported"
+    assert details["price_policy_id"] == "openrouter:live-provider-catalog"
+    assert details["cost_basis"] == "openrouter:generation-record-actual-cost"
+    assert details["attestation_valid"] is True
+
+
+def test_free_tier_served_model_is_attested_from_the_catalog_names():
+    """A ``:free`` route serves the dated snapshot with the tier suffix
+    (e.g. ``minimax/minimax-m3.1-flash-20261019:free``), which matches
+    neither the requested alias nor the bare canonical slug. The catalog
+    names that exact served model, so the attestation must accept it —
+    otherwise the free route, the group's price winner, could never
+    produce a valid attestation."""
+    details = client_mod._spend_details(
+        {
+            "total_cost": 0,
+            "model": "minimax/minimax-m3.1-flash-20261019:free",
+            "provider_name": "Minimax",
+            "tokens_prompt": 1000,
+            "tokens_completion": 100,
+        },
+        actual_cost=Decimal("0"),
+        generation_id="gen-free",
+        content="[]",
+        model="minimax/minimax-m3.1-flash:free",
+        slug="Minimax",
+        max_prompt_tokens=100000,
+        max_completion_tokens=65536,
+        served_model_names=("minimax/minimax-m3.1-flash-20261019:free",),
+        quantization="not-reported",
+        price_policy_id="openrouter:live-provider-catalog",
+    )
+
+    assert details["attestation_valid"] is True
+    assert details["model"] == "minimax/minimax-m3.1-flash-20261019:free"
+
+
+def test_served_model_outside_the_catalog_names_is_refused():
+    """A generation record naming a model the priced catalog entry never
+    served must not be attested, whatever the alias was."""
+    details = client_mod._spend_details(
+        {
+            "total_cost": 0.0011,
+            "model": "z-ai/glm-5.3-flash-99999999",
+            "provider_name": "Sail Research",
+            "tokens_prompt": 12000,
+            "tokens_completion": 3183,
+        },
+        actual_cost=Decimal("0.0011"),
+        generation_id="gen-other",
+        content="[]",
+        model="z-ai/glm-5.3-flash",
+        slug="Sail Research",
+        max_prompt_tokens=100000,
+        max_completion_tokens=65536,
+        served_model_names=("z-ai/glm-5.3-flash-20260826",),
+        quantization="not-reported",
+        price_policy_id="openrouter:live-provider-catalog",
+    )
+
+    assert details["attestation_valid"] is False
+
+
 def test_non_openrouter_route_never_queries_catalog(tmp_path, monkeypatch):
     """Only OpenRouter routes pin; other providers have no catalog."""
     monkeypatch.chdir(tmp_path)
@@ -271,6 +360,30 @@ def test_non_openrouter_route_never_queries_catalog(tmp_path, monkeypatch):
                     api_key="k", models=("m",)),)
     client_mod.chat([{"role": "user", "content": "hi"}], _settings(routes=routes), "v1")
     assert calls["n"] == 1
+
+
+def test_direct_openai_reasoning_omits_temperature_and_uses_native_effort(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    _install_fake_openai(monkeypatch, seen)
+    route = Route(
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        api_key="test-key",
+        models=("gpt-6-luna",),
+    )
+
+    client_mod.chat(
+        [{"role": "user", "content": "hi"}],
+        _settings(reasoning="medium", routes=(route,)),
+        "v1",
+    )
+
+    assert "temperature" not in seen
+    assert seen["reasoning_effort"] == "medium"
+    assert "extra_body" not in seen
 
 
 # ── route groups (lists of models/providers) ──────────────────────────
@@ -454,7 +567,7 @@ def test_group_cached_member_beats_over_cap_winner(tmp_path, monkeypatch):
 def test_group_survives_raising_catalog_unpinned(tmp_path, monkeypatch):
     """Round-1 finding 2 (executed): a catalog read that raises — not just
     one that returns [] — must degrade to an unpinned call, never abort
-    the run. The stub sits at the network layer (urlopen), so the real
+    the run. The stub sits at the catalog transport, so the real
     fetch_endpoints — where the degrade policy is enforced — runs."""
     monkeypatch.chdir(tmp_path)
     seen = {}
@@ -462,7 +575,16 @@ def test_group_survives_raising_catalog_unpinned(tmp_path, monkeypatch):
 
     def boom(*a, **kw):
         raise RuntimeError("simulated catalog infrastructure failure")
-    monkeypatch.setattr(client_mod.providers.urllib.request, "urlopen", boom)
+
+    class FakeOpener:
+        def open(self, *args, **kwargs):
+            return boom(*args, **kwargs)
+
+    monkeypatch.setattr(
+        client_mod.providers.urllib.request,
+        "build_opener",
+        lambda *_: FakeOpener(),
+    )
 
     out = client_mod.chat([{"role": "user", "content": "hi"}],
                           _settings(routes=(_group_route(["m/a", "m/b"]),)), "v1")

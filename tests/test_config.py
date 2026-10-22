@@ -1,6 +1,7 @@
 """TDD for engine.config: .env loading, the Hermes-conformant route chain
 (including route groups), and explicit-arg override."""
 import os
+from dataclasses import replace
 
 import pytest
 
@@ -27,10 +28,21 @@ def test_load_dotenv_missing_file_is_noop(tmp_path, monkeypatch):
 
 
 def _clear_route_env(monkeypatch):
-    for var in ("REVIEW_BASE_URL", "REVIEW_API_KEY", "REVIEW_MODEL",
-                "REVIEW_MIN_CONFIDENCE", "REVIEW_ALLOW_NITS",
-                "REVIEW_MAX_BLENDED_RATE",
-                "NOUS_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY"):
+    for var in (
+        "REVIEW_BASE_URL",
+        "REVIEW_API_KEY",
+        "REVIEW_MODEL",
+        "REVIEW_MIN_CONFIDENCE",
+        "REVIEW_ALLOW_NITS",
+        "REVIEW_MAX_BLENDED_RATE",
+        "REVIEW_TIMEOUT_S",
+        "REVIEW_BATCH_WAIT_S",
+        "REVIEW_REPO_CONTEXT",
+        "OPENAI_API_KEY",
+        "NOUS_API_KEY",
+        "NVIDIA_API_KEY",
+        "OPENROUTER_API_KEY",
+    ):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -47,20 +59,42 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
         ("nvidia", "z-ai/glm-5.3"),
         ("nvidia", "z-ai/glm-5.3-flash"),
         ("nvidia", "deepseek-ai/deepseek-v4.1-flash"),
-        ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
-        ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
         # the OpenRouter route group — one chain position, mirror = first candidate
         ("openrouter", "z-ai/glm-5.3-flash"),
     ]
-    assert s.routes[-1].models == ("z-ai/glm-5.3-flash",
-                                   "deepseek/deepseek-v4.1-flash",
-                                   "deepseek/deepseek-v4.1-flash-1017",
-                                   "meta/muse-spark-1.3-contributor",
-                                   "anthropic/claude-haiku-5.5:batch")
+    assert s.routes[-1].models == (
+        "z-ai/glm-5.3-flash",
+        "minimax/minimax-m3.1-flash:free",
+        "deepseek/deepseek-v4.1-flash-1017",
+        "meta/muse-spark-1.3-contributor",
+        "anthropic/claude-haiku-5.5:batch",
+    )
     # the unkeyed nous/experiential routes are skipped, not invented
     assert all(r.provider not in ("nous", "experiential") for r in s.routes)
     assert (s.model, s.base_url, s.api_key) == (
         "stepfun-ai/step-5-preview", "https://integrate.api.nvidia.com/v1", "nv")
+
+
+def test_a_key_for_a_route_outside_the_table_never_opens_a_provider(
+    tmp_path, monkeypatch
+):
+    """The chain comes from ROUTES, and only from ROUTES.
+
+    A key for a provider that is not in the table must not create a route
+    for it: the operator curates the table, and an unused key (or a
+    leftover env var) must never silently become a review destination.
+    """
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setenv("NOUS_API_KEY", "test-nous-key")
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-nvidia-key")
+
+    settings = Settings.from_env()
+
+    assert all(route.provider != "openai" for route in settings.routes)
+    assert all(route.provider != "nous" for route in settings.routes)
+    assert [route.provider for route in settings.routes][:1] == ["nvidia"]
 
 
 def test_review_model_pin_selects_in_set_route(tmp_path, monkeypatch):
@@ -72,6 +106,15 @@ def test_review_model_pin_selects_in_set_route(tmp_path, monkeypatch):
     assert s.base_url == "https://integrate.api.nvidia.com/v1"
     assert s.routes[0].model == "z-ai/glm-5.3-flash"
     assert len(s.routes) > 1  # pinned primary still has the chain behind it
+
+
+def test_repo_context_is_opt_in(tmp_path, monkeypatch):
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    assert Settings.from_env().repo_context is False
+    monkeypatch.setenv("REVIEW_REPO_CONTEXT", "true")
+    assert Settings.from_env().repo_context is True
 
 
 def test_review_model_outside_hermes_set_is_refused(tmp_path, monkeypatch):
@@ -110,6 +153,41 @@ def test_settings_scalar_overrides(tmp_path, monkeypatch):
     assert s.allow_nits is False
     s2 = Settings.from_env(min_confidence=0.9, allow_nits=True)
     assert (s2.min_confidence, s2.allow_nits) == (0.9, True)
+
+
+@pytest.mark.parametrize(
+    ("env_name", "field"),
+    [
+        ("REVIEW_MIN_CONFIDENCE", "min_confidence"),
+        ("REVIEW_MAX_BLENDED_RATE", "max_blended_rate"),
+        ("REVIEW_TIMEOUT_S", "timeout_s"),
+        ("REVIEW_BATCH_WAIT_S", "batch_wait_s"),
+    ],
+)
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_settings_reject_non_finite_float_environment_values(
+    tmp_path, monkeypatch, env_name, field, value
+):
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    monkeypatch.setenv(env_name, value)
+
+    with pytest.raises(ValueError, match=f"{field} must be finite"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize(
+    "field", ["min_confidence", "max_blended_rate", "timeout_s", "batch_wait_s"]
+)
+def test_settings_reject_non_finite_explicit_overrides(tmp_path, monkeypatch, field):
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+
+    settings = Settings.from_env()
+    with pytest.raises(ValueError, match=f"{field} must be finite"):
+        replace(settings, **{field: float("nan")})
 
 
 # ── route groups (lists of models / providers) ────────────────────────

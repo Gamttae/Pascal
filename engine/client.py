@@ -25,6 +25,21 @@ selects its concrete model per call the same way: the cheapest eligible
 endpoint across all candidates carries the RPC, with the answer cached
 under that model.
 
+The budgeted direct OpenAI path is limited to the exact `gpt-6-luna` RouteSpec.
+It reserves against a conservative message-byte token bound and the pinned
+published price schedule, then settles from response usage at full uncached
+rates; unsupported endpoints/models fail closed.
+
+Budgeted OpenRouter spend: the billed amount has two sources — the
+completion response's own `usage.cost` (immediate, full precision) and
+OpenRouter's generation record (independent, eventually consistent, the
+same amount truncated to nine decimals). One helper owns the rule for
+both, and the live call and the crash-recovery path share it. When the
+two sources contradict each other the attestation is invalid and the
+review is refused, but the spend still settles at the larger of the two
+figures: a spend cap is a ceiling, so the ledger must never under-report
+what was charged.
+
 Batch: a ``:batch`` ref that wins the price ranking rides the
 asynchronous Batch API (engine/batch.py) at ~50% per-token cost instead
 of the synchronous endpoint, which 404s those refs. The transition is
@@ -67,28 +82,85 @@ converts every long request into timeout-retry churn.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import random
 import time
+import uuid
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 
 from . import batch, cache, providers
+from .budget import ReviewBudget, SpendAttemptUnsettled
 from .config import Route, Settings
 
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 6
 
+# The cost basis of a spend settled without a verifiable usage report: the
+# conservative reservation maximum for that exact request, which bounds the
+# real charge from above. Used when a provider bills a response whose usage
+# cannot be read, so the money is accounted for instead of stranding the
+# reservation.
+RESERVATION_MAXIMUM_COST_BASIS = "reservation_maximum_cost_basis"
 
-def _resolve_target(route: Route, messages: list[dict],
-                    ) -> tuple[str, str | None, float | None]:
+# The cost basis of a spend settled from OpenRouter's generation record,
+# which is the independent source for the billed amount.
+GENERATION_RECORD_COST_BASIS = "openrouter:generation-record-actual-cost"
+
+# The cost basis of a spend settled from the completion response's own cost
+# report, used when the generation record is not yet visible.
+RESPONSE_USAGE_COST_BASIS = "openrouter:response-usage-cost"
+
+# The cost basis of a spend whose two cost sources contradicted each other.
+# The amount is the larger of the two — a spend cap must never be
+# under-reported — and the attestation is invalid, so the review is refused.
+COST_SOURCES_DISAGREE_BASIS = "openrouter:cost-sources-disagree"
+
+
+def _resolve_target(
+    route: Route,
+    messages: list[dict],
+    budget: ReviewBudget | None = None,
+) -> tuple[str, str | None, float | None]:
     """The (model, provider_slug, blended_rate) this route attempt targets.
 
     Group routes (several configured models) price every candidate from
     the live catalog and pick the cheapest; a group with no eligible
-    endpoint degrades to its first model, unpinned — a failed review
-    costs more than an unoptimized one. Single-model routes resolve
-    trivially and are pinned (and cap-checked) at call time.
+    endpoint degrades to its first model, unpinned only on the legacy
+    path. Budgeted reviews filter batch refs and fail closed when no
+    priced provider is available.
     """
+    if budget is not None:
+        if not providers.is_openrouter(route.base_url):
+            bounds = providers.direct_cost_bounds(
+                route.provider, route.base_url, route.model, messages
+            )
+            rate = float((bounds.prompt_rate + bounds.completion_rate) / 2)
+            return route.model, route.provider, rate
+        models = [m for m in route.models if not m.endswith(":batch")]
+        if not models:
+            raise providers.UnpriceableRoute(
+                "batch-only route is unavailable under the per-review budget"
+            )
+        try:
+            picked = providers.select_target(
+                route.base_url,
+                models,
+                route.api_key or "",
+                providers.estimate_prompt_tokens(messages),
+                route.allowed_providers,
+            )
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 — budget mode fails closed on price uncertainty
+            raise providers.UnpriceableRoute(
+                f"unable to select a priced provider: {e}"
+            ) from e
+        if picked is None:
+            raise providers.UnpriceableRoute("no eligible priced provider")
+        return picked
     if len(route.models) == 1 or not providers.is_openrouter(route.base_url):
         return route.model, None, None
     try:
@@ -110,10 +182,18 @@ def _resolve_target(route: Route, messages: list[dict],
     return model, slug, rate
 
 
-def _call_route(route: Route, messages: list[dict], settings: Settings,
-                model: str, slug: str | None, rate: float | None,
-                prompt_version: str) -> str:
-    """One route, full retry policy. Raises the last error if exhausted."""
+def _call_route(
+    route: Route,
+    messages: list[dict],
+    settings: Settings,
+    model: str,
+    slug: str | None,
+    rate: float | None,
+    prompt_version: str,
+    budget: ReviewBudget | None = None,
+    route_index: int = 0,
+) -> str:
+    """One route attempt; the legacy path retries, a budgeted send never does."""
     from openai import OpenAI  # lazy: unit tests never need the SDK installed
 
     # Cap gate: after the cache check in chat(), so a cached answer is
@@ -122,6 +202,10 @@ def _call_route(route: Route, messages: list[dict], settings: Settings,
     providers.check_rate(rate, settings.max_blended_rate / 1_000_000)
 
     if model.endswith(":batch"):
+        if budget is not None:
+            raise providers.UnpriceableRoute(
+                "batch inference is disabled until its billed usage can be settled"
+            )
         # A ``:batch`` ref cannot ride the sync endpoint (404 — verified
         # live); it goes through the Batch API at ~50% per-token cost.
         # The winner's slug pins the provider it was priced on; a target
@@ -147,12 +231,29 @@ def _call_route(route: Route, messages: list[dict], settings: Settings,
             request_body=request_body, provider_only=only,
             wait_s=settings.batch_wait_s)
 
+    if budget is not None:
+        return _call_budgeted_route(
+            route, messages, settings, model, slug, prompt_version, budget, route_index
+        )
+
     client = OpenAI(base_url=route.base_url, api_key=route.api_key or "missing-key")
-    kwargs = {"model": model, "messages": messages, "temperature": 0}
+    is_direct_openai = (
+        route.provider == "openai"
+        and route.base_url == "https://api.openai.com/v1"
+    )
+    temperature = providers.chat_temperature_for_request(
+        route.provider, route.base_url, model, settings.reasoning
+    )
+    kwargs = {"model": model, "messages": messages}
+    if temperature is not None:
+        kwargs["temperature"] = temperature
     extra_body: dict = {}
     if settings.reasoning:
-        # OpenRouter unified reasoning param; unsupported models ignore it.
-        extra_body["reasoning"] = {"effort": settings.reasoning}
+        if is_direct_openai:
+            kwargs["reasoning_effort"] = settings.reasoning
+        else:
+            # OpenRouter unified reasoning param; unsupported models ignore it.
+            extra_body["reasoning"] = {"effort": settings.reasoning}
     if slug is not None and not model.endswith(":free"):
         # Group winner: pin the provider it was priced on. ``:free``
         # winners stay unpinned — already zero-rated, and a pin would
@@ -184,41 +285,961 @@ def _call_route(route: Route, messages: list[dict], settings: Settings,
     raise last_err if last_err else RuntimeError("retry loop exited without a response")
 
 
-def chat(messages: list[dict], settings: Settings, prompt_version: str) -> str:
+def _spend_details(
+    stats: dict,
+    *,
+    actual_cost: Decimal,
+    generation_id: str,
+    content: str,
+    model: str,
+    slug: str,
+    max_prompt_tokens: int,
+    max_completion_tokens: int,
+    served_model_names: tuple[str, ...] = (),
+    quantization: str,
+    price_policy_id: str,
+    cost_basis: str = GENERATION_RECORD_COST_BASIS,
+) -> dict:
+    actual_model = stats.get("model")
+    actual_provider = stats.get("provider_name")
+    prompt_tokens = stats.get("tokens_prompt")
+    completion_tokens = stats.get("tokens_completion")
+    # OpenRouter's generation record reports the served model's
+    # canonical (dated) slug — or the tier variant that ran (a ``:free``
+    # route reports ``<dated-snapshot>:free``) — not the requested
+    # alias. The accepted names come from the catalog the route was
+    # priced against, which names that exact served model, so the
+    # record is matched against what the priced entry can serve.
+    accepted_names = {model} | set(served_model_names)
+    valid = (
+        actual_model in accepted_names
+        and isinstance(actual_provider, str)
+        and actual_provider.casefold() == slug.casefold()
+        and isinstance(prompt_tokens, int)
+        and not isinstance(prompt_tokens, bool)
+        and prompt_tokens >= 0
+        and prompt_tokens <= max_prompt_tokens
+        and isinstance(completion_tokens, int)
+        and not isinstance(completion_tokens, bool)
+        and completion_tokens >= 0
+        and completion_tokens <= max_completion_tokens
+    )
+    return {
+        "generation_id": generation_id,
+        "response_content": content,
+        "requested_model": model,
+        "requested_provider": slug,
+        "model": actual_model,
+        "provider": actual_provider,
+        "quantization": quantization,
+        "price_policy_id": price_policy_id,
+        "cost_basis": cost_basis,
+        "served_model_names": sorted(accepted_names),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "max_prompt_tokens": max_prompt_tokens,
+        "max_completion_tokens": max_completion_tokens,
+        "actual_cost_usd": str(actual_cost),
+        "attestation_valid": valid,
+    }
+
+
+# OpenRouter's generation record reports ``total_cost`` at nine decimal
+# places — the billed amount truncated. The completion response reports
+# the same amount at full precision. The two are therefore the same
+# number at different resolutions, and the record's value must never
+# exceed the response's.
+_GENERATION_RECORD_COST_DECIMALS = Decimal("0.000000001")
+
+
+def _costs_agree(inline_cost: Decimal, record_cost: Decimal) -> bool:
+    """Whether a generation record's cost is the response's cost at 9dp.
+
+    The record reports the billed amount truncated, so it can be lower
+    than the response's figure but never higher. A record that reports
+    more than the response did is a disagreement, not a truncation.
+    """
+    if not inline_cost.is_finite() or not record_cost.is_finite():
+        return False
+    if inline_cost < 0 or record_cost < 0:
+        return False
+    if record_cost > inline_cost:
+        return False
+    truncated = inline_cost.quantize(
+        _GENERATION_RECORD_COST_DECIMALS, rounding=ROUND_DOWN
+    )
+    return truncated == record_cost
+
+
+def _record_cost(stats: dict | None) -> Decimal | None:
+    """The record's billed amount, as a Decimal.
+
+    The provider layer reports it as a Decimal, but the cost is compared
+    and settled as one, so a numeric amount is coerced here rather than
+    silently falling through to the response's own figure.
+    """
+    if stats is None:
+        return None
+    raw = stats.get("total_cost")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str, Decimal)):
+        return None
+    try:
+        amount = Decimal(str(raw))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not amount.is_finite() or amount < 0:
+        return None
+    return amount
+
+
+def _openrouter_spend_attestation(
+    *,
+    inline_facts: dict,
+    stats: dict | None,
+    generation_id: str,
+    content: str,
+    model: str,
+    slug: str,
+    max_prompt_tokens: int,
+    max_completion_tokens: int,
+    served_model_names: tuple[str, ...],
+    quantization: str,
+    price_policy_id: str,
+) -> tuple[Decimal | None, dict]:
+    """Build the OpenRouter spend attestation from the available sources.
+
+    Two sources report the same billed amount: the completion response
+    (immediate, full precision) and the generation record (eventually
+    consistent, nine decimals). The record is the independent one, so it
+    is preferred when it is visible and agrees; otherwise the response's
+    own facts are used. Either way the attestation names which source it
+    rests on.
+
+    When both sources are visible and disagree, they contradict each
+    other about a billed amount, so the attestation is invalid: the
+    spend is settled at the larger of the two — a spend cap must never
+    be under-reported — and the review is refused rather than attested
+    from a contradicted number.
+    """
+    inline_cost = inline_facts.get("total_cost")
+    record_cost = _record_cost(stats)
+
+    if stats is not None and record_cost is not None:
+        if isinstance(inline_cost, Decimal) and not _costs_agree(
+            inline_cost, record_cost
+        ):
+            # The sources contradict each other. Settle at the larger
+            # amount so the spend cap is never under-reported, and refuse
+            # the attestation: a contradicted cost cannot attest a review.
+            settled = max(inline_cost, record_cost)
+            details = _spend_details(
+                stats,
+                actual_cost=settled,
+                generation_id=generation_id,
+                content=content,
+                model=model,
+                slug=slug,
+                max_prompt_tokens=max_prompt_tokens,
+                max_completion_tokens=max_completion_tokens,
+                served_model_names=served_model_names,
+                quantization=quantization,
+                price_policy_id=price_policy_id,
+            ) | {
+                "cost_basis": COST_SOURCES_DISAGREE_BASIS,
+                "attestation_valid": False,
+            }
+            return settled, details
+        # The record is the independent source and it agrees with the
+        # response, so the attestation rests on it.
+        details = _spend_details(
+            stats,
+            actual_cost=record_cost,
+            generation_id=generation_id,
+            content=content,
+            model=model,
+            slug=slug,
+            max_prompt_tokens=max_prompt_tokens,
+            max_completion_tokens=max_completion_tokens,
+            served_model_names=served_model_names,
+            quantization=quantization,
+            price_policy_id=price_policy_id,
+        )
+        return record_cost, details
+
+    cost, details = _inline_spend_details(
+        inline_facts,
+        generation_id=generation_id,
+        content=content,
+        model=model,
+        slug=slug,
+        max_prompt_tokens=max_prompt_tokens,
+        max_completion_tokens=max_completion_tokens,
+        served_model_names=served_model_names,
+        quantization=quantization,
+        price_policy_id=price_policy_id,
+    )
+    return cost, details
+
+
+def _inline_spend_details(
+    facts: dict,
+    *,
+    generation_id: str,
+    content: str,
+    model: str,
+    slug: str,
+    max_prompt_tokens: int,
+    max_completion_tokens: int,
+    served_model_names: tuple[str, ...] = (),
+    quantization: str,
+    price_policy_id: str,
+) -> tuple[Decimal | None, dict]:
+    """Build the spend attestation from the completion response's own facts.
+
+    Used when OpenRouter's generation record is not yet visible. The
+    response carries the billed cost and the serving identity directly, so
+    the attestation is complete without waiting on the record. The token
+    counts the response reports are its own accounting, which the
+    generation record reports as native tokens; both are accepted, and
+    the attestation stays invalid if neither is within bounds.
+
+    A missing cost yields ``None``: the spend cannot be settled from
+    facts the provider did not report, so the caller must refuse the
+    review and keep the reservation rather than guess an amount.
+    """
+    actual_cost = facts.get("total_cost")
+    actual_provider = facts.get("provider_name")
+    served_models = facts.get("served_models") or []
+    selected_model = facts.get("selected_model")
+    prompt_tokens = facts.get("inline_prompt_tokens")
+    completion_tokens = facts.get("inline_completion_tokens")
+    # The served model is the one OpenRouter reports it ran: the endpoint it
+    # marked as selected, else the first endpoint it reports.
+    actual_model = selected_model or (served_models[0] if served_models else None)
+    accepted_names = {model} | set(served_model_names)
+    valid = (
+        actual_cost is not None
+        and actual_model in accepted_names
+        and isinstance(actual_provider, str)
+        and actual_provider.casefold() == slug.casefold()
+        and isinstance(prompt_tokens, int)
+        and not isinstance(prompt_tokens, bool)
+        and prompt_tokens >= 0
+        and prompt_tokens <= max_prompt_tokens
+        and isinstance(completion_tokens, int)
+        and not isinstance(completion_tokens, bool)
+        and completion_tokens >= 0
+        and completion_tokens <= max_completion_tokens
+    )
+    details = {
+        "generation_id": generation_id,
+        "response_content": content,
+        "requested_model": model,
+        "requested_provider": slug,
+        "model": actual_model,
+        "provider": actual_provider,
+        "quantization": quantization,
+        "price_policy_id": price_policy_id,
+        "cost_basis": RESPONSE_USAGE_COST_BASIS,
+        "served_model_names": sorted(accepted_names),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "max_prompt_tokens": max_prompt_tokens,
+        "max_completion_tokens": max_completion_tokens,
+        "actual_cost_usd": str(actual_cost) if actual_cost is not None else None,
+        "attestation_valid": valid,
+    }
+    return actual_cost, details
+
+
+def _usage_token_count(usage: object, key: str) -> int | None:
+    value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _safe_provider_error_context(error: Exception) -> str:
+    """Expose bounded provider error identifiers without messages or payloads."""
+    parts = [type(error).__name__]
+    status = getattr(error, "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        parts.append(f"status={status}")
+    for name in ("type", "code", "param"):
+        value = getattr(error, name, None)
+        if (
+            isinstance(value, str)
+            and 0 < len(value) <= 80
+            and all(char.isascii() and (char.isalnum() or char in "._-") for char in value)
+        ):
+            parts.append(f"{name}={value}")
+    return " ".join(parts)
+
+
+def _budget_request_fingerprint(
+    model: str,
+    prompt_version: str,
+    reasoning: str | None,
+    messages: list[dict],
+    provider: str,
+    max_completion_tokens: int,
+    limit_parameter: str,
+    temperature: int | None,
+) -> str:
+    request = {
+        "cache_key": cache.cache_key(model, prompt_version, reasoning, messages),
+        "provider": provider,
+        "max_completion_tokens": max_completion_tokens,
+        "limit_parameter": limit_parameter,
+        "temperature": temperature,
+    }
+    encoded = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _call_budgeted_route(
+    route: Route,
+    messages: list[dict],
+    settings: Settings,
+    model: str,
+    slug: str | None,
+    prompt_version: str,
+    budget: ReviewBudget,
+    route_index: int,
+) -> str:
+    """One capped single-route send with retries/redirects disabled."""
+    is_openrouter = providers.is_openrouter(route.base_url)
+    if slug is None:
+        raise providers.UnpriceableRoute("budgeted model request must pin a provider")
+    if is_openrouter:
+        bounds = providers.provider_cost_bounds(
+            route.base_url, model, slug, route.api_key or "", route.allowed_providers
+        )
+    else:
+        bounds = providers.direct_cost_bounds(
+            route.provider, route.base_url, model, messages
+        )
+    maximum_charge = bounds.maximum_charge(budget.max_completion_tokens)
+    temperature = providers.chat_temperature_for_request(
+        route.provider, route.base_url, model, settings.reasoning
+    )
+    attempt_id = uuid.uuid4().hex
+    request_fingerprint = _budget_request_fingerprint(
+        model,
+        prompt_version,
+        settings.reasoning,
+        messages,
+        slug,
+        budget.max_completion_tokens,
+        bounds.completion_limit_parameter,
+        temperature,
+    )
+
+    from openai import DefaultHttpxClient, OpenAI
+
+    http_client = DefaultHttpxClient(follow_redirects=False)
+    client = OpenAI(
+        base_url=route.base_url,
+        api_key=route.api_key or "missing-key",
+        max_retries=0,
+        default_headers={"X-OpenRouter-Metadata": "enabled"} if is_openrouter else None,
+        http_client=http_client,
+    )
+    try:
+        if not budget.reserve(
+            attempt_id,
+            maximum_charge,
+            request_fingerprint=request_fingerprint,
+        ):
+            cached = budget.request_response(request_fingerprint)
+            if cached is None:
+                raise SpendAttemptUnsettled(
+                    "matching request was already recorded without a reusable response",
+                    recoverable=False,
+                )
+            client.close()
+            return cached
+    except Exception:
+        client.close()
+        raise
+
+    kwargs = {
+        "model": model,
+        "messages": messages,
+        bounds.completion_limit_parameter: budget.max_completion_tokens,
+    }
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if is_openrouter:
+        extra_body: dict = {
+            "provider": {
+                "only": [slug],
+                "allow_fallbacks": False,
+                "max_price": bounds.max_price_per_mtok,
+            },
+        }
+        if settings.reasoning:
+            extra_body["reasoning"] = {"effort": settings.reasoning}
+        kwargs["extra_body"] = extra_body
+    elif settings.reasoning:
+        kwargs["reasoning_effort"] = settings.reasoning
+
+    try:
+        response = client.chat.completions.create(**kwargs, timeout=settings.timeout_s)
+        content = response.choices[0].message.content or ""
+        generation_id = getattr(response, "id", None)
+        if not isinstance(generation_id, str) or not generation_id:
+            raise ValueError("provider response has no generation id")
+        # Read the cost and serving identity the response carries before
+        # journalling, so the journal alone is enough to settle this spend
+        # offline if the process dies before the generation record is read.
+        inline_facts = (
+            providers.openrouter_inline_spend_facts(response, route.base_url)
+            if is_openrouter
+            else {}
+        )
+        response_identity = {
+            "generation_id": generation_id,
+            "requested_model": model,
+            "requested_provider": slug,
+            "response_content": content,
+            "route_index": route_index,
+            "base_url": route.base_url,
+            "request_fingerprint": request_fingerprint,
+            "temperature": temperature,
+            "max_prompt_tokens": bounds.max_prompt_tokens,
+            "max_completion_tokens": budget.max_completion_tokens,
+            "completion_limit_parameter": bounds.completion_limit_parameter,
+            # The attestation identity is journalled with the response, not
+            # re-derived after the fact: crash recovery must rebuild the
+            # same attestation offline, and the served-model names come
+            # from the catalog this request was priced against.
+            "quantization": bounds.quantization,
+            "price_policy_id": bounds.price_policy_id,
+            "served_model_names": list(bounds.served_model_names),
+        }
+        if is_openrouter:
+            response_identity["inline_spend_facts"] = {
+                "total_cost": (
+                    str(inline_facts["total_cost"])
+                    if "total_cost" in inline_facts
+                    else None
+                ),
+                "provider_name": inline_facts.get("provider_name"),
+                "served_models": list(inline_facts.get("served_models") or []),
+                "selected_model": inline_facts.get("selected_model"),
+                "inline_prompt_tokens": inline_facts.get("inline_prompt_tokens"),
+                "inline_completion_tokens": inline_facts.get(
+                    "inline_completion_tokens"
+                ),
+            }
+            budget.record_response(attempt_id, response_identity)
+            # The completion response already carries the billed cost and
+            # the serving identity. The generation record is eventually
+            # consistent on a scale no bounded wait covers (45-60 minutes
+            # for a review-sized request), so it is read as an independent
+            # cross-check when it is visible, and the response's own facts
+            # are used when it is not.
+            inline = inline_facts
+            stats = None
+            try:
+                # Read the record once. Waiting for it is pointless here: it
+                # can take 45-60 minutes to appear, and the response already
+                # carries the cost and the serving identity. When the record
+                # is already visible it is the independent cross-check.
+                stats = providers.get_generation_stats(
+                    route.base_url, route.api_key or "", generation_id, wait_s=0
+                )
+            except Exception as exc:  # noqa: BLE001 — the record is a cross-check
+                logger.info(
+                    "generation record not yet visible for %s (%s); using the "
+                    "completion response's own cost and identity",
+                    generation_id,
+                    type(exc).__name__,
+                )
+            actual_cost, details = _openrouter_spend_attestation(
+                inline_facts=inline,
+                stats=stats,
+                generation_id=generation_id,
+                content=content,
+                model=model,
+                slug=slug,
+                max_prompt_tokens=bounds.max_prompt_tokens,
+                max_completion_tokens=budget.max_completion_tokens,
+                served_model_names=bounds.served_model_names,
+                quantization=bounds.quantization,
+                price_policy_id=bounds.price_policy_id,
+            )
+        else:
+            usage = getattr(response, "usage", None)
+            prompt_tokens = _usage_token_count(usage, "prompt_tokens")
+            completion_tokens = _usage_token_count(usage, "completion_tokens")
+            if (
+                prompt_tokens is None
+                or completion_tokens is None
+                or prompt_tokens > bounds.max_prompt_tokens
+            ):
+                # The request WAS billed, but its usage cannot be priced:
+                # the reservation is the conservative upper bound for this
+                # request, so the spend is settled at that bound rather
+                # than left reserved forever. The serving attestation stays
+                # invalid — an unverifiable usage cannot attest a review —
+                # so the response is still refused, but the money is
+                # accounted for instead of stranding the job.
+                unsettled_details = response_identity | {
+                    "model": getattr(response, "model", None),
+                    "provider": slug,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "cost_basis": RESERVATION_MAXIMUM_COST_BASIS,
+                    "actual_cost_usd": str(maximum_charge),
+                    "attestation_valid": False,
+                    "usage_error": "missing or out-of-bound OpenAI token usage",
+                }
+                budget.record_response(attempt_id, unsettled_details)
+                budget.settle(attempt_id, maximum_charge, details=unsettled_details)
+                raise SpendAttemptUnsettled(
+                    "OpenAI response has no safely settleable usage; spend settled "
+                    "at the reservation bound and the review is refused",
+                    recoverable=False,
+                )
+            actual_cost = bounds.upper_charge(prompt_tokens, completion_tokens)
+            actual_model = getattr(response, "model", None)
+            valid = (
+                actual_model == model
+                and completion_tokens <= budget.max_completion_tokens
+            )
+            details = response_identity | {
+                "model": actual_model,
+                "provider": slug,
+                "quantization": bounds.quantization,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "actual_cost_usd": str(actual_cost),
+                "cost_basis": "conservative_uncached_usage_upper_bound",
+                "price_policy_id": bounds.price_policy_id,
+                "attestation_valid": valid,
+            }
+            budget.record_response(attempt_id, details)
+        if actual_cost is None:
+            # The provider billed the request but reported no usable cost,
+            # and no independent record is available yet. The reservation
+            # is the conservative upper bound for this request, so the spend
+            # is settled at that bound rather than left reserved forever.
+            # The serving attestation stays invalid — an unverifiable cost
+            # cannot attest a review — so the response is still refused,
+            # but the money is accounted for instead of stranding the job.
+            unsettled_details = dict(details) | {
+                "cost_basis": RESERVATION_MAXIMUM_COST_BASIS,
+                "actual_cost_usd": str(maximum_charge),
+                "attestation_valid": False,
+            }
+            budget.settle(attempt_id, maximum_charge, details=unsettled_details)
+            raise SpendAttemptUnsettled(
+                "provider response has no reportable cost; spend settled at the "
+                "reservation bound and the review is refused",
+                recoverable=False,
+            )
+        budget.settle(attempt_id, actual_cost, details=details)
+        if not details["attestation_valid"]:
+            if details.get("cost_basis") == COST_SOURCES_DISAGREE_BASIS:
+                reason = "the response and the generation record report different costs"
+            else:
+                reason = "served model/provider/usage differs from the priced request"
+            raise SpendAttemptUnsettled(reason, recoverable=False)
+        return content
+    except SpendAttemptUnsettled:
+        raise
+    except Exception as e:  # noqa: BLE001 — preserve the reservation on any uncertain send
+        status = getattr(e, "status_code", None)
+        if (
+            isinstance(status, bool)
+            or not isinstance(status, int)
+            or not 100 <= status <= 599
+        ):
+            status = None
+        raise SpendAttemptUnsettled(
+            "budgeted request "
+            f"{attempt_id} may be billed; {_safe_provider_error_context(e)}; "
+            "reservation retained",
+            recoverable=status != 402,
+            status_code=status,
+        ) from None
+    finally:
+        try:
+            client.close()
+        except Exception as e:  # noqa: BLE001 — closing cannot undo a settled response
+            logger.warning("budgeted model client close failed (%s)", e)
+
+
+def _journalled_inline_spend_facts(identity: dict) -> dict:
+    """Rebuild the inline spend facts from the journalled response identity.
+
+    The facts were journalled with the response so that crash recovery can
+    settle the spend offline, without the generation record. A journal
+    written before this field existed yields no facts, and the caller
+    fails to settle rather than guessing an amount.
+    """
+    raw = identity.get("inline_spend_facts")
+    if not isinstance(raw, dict):
+        return {}
+    facts: dict = {}
+
+    cost = raw.get("total_cost")
+    if isinstance(cost, str) and cost.strip():
+        try:
+            amount = Decimal(cost)
+        except (InvalidOperation, TypeError, ValueError):
+            amount = None
+        if amount is not None and amount.is_finite() and amount >= 0:
+            facts["total_cost"] = amount
+
+    provider = raw.get("provider_name")
+    if isinstance(provider, str) and provider.strip():
+        facts["provider_name"] = provider.strip()
+
+    served_models = raw.get("served_models")
+    if isinstance(served_models, list):
+        models = [
+            entry
+            for entry in served_models
+            if isinstance(entry, str) and entry.strip()
+        ]
+        if models:
+            facts["served_models"] = models
+
+    selected_model = raw.get("selected_model")
+    if isinstance(selected_model, str) and selected_model.strip():
+        facts["selected_model"] = selected_model.strip()
+
+    prompt_tokens = raw.get("inline_prompt_tokens")
+    if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool):
+        facts["inline_prompt_tokens"] = prompt_tokens
+    completion_tokens = raw.get("inline_completion_tokens")
+    if isinstance(completion_tokens, int) and not isinstance(completion_tokens, bool):
+        facts["inline_completion_tokens"] = completion_tokens
+    return facts
+
+
+def _journalled_served_model_names(
+    identity: dict,
+    base_url: str,
+    api_key: str,
+    requested_model: str,
+) -> tuple[str, ...]:
+    """The accepted served-model names for a journalled OpenRouter response.
+
+    A response journalled by the current code carries the names the
+    catalog named for the route it was priced against, so recovery is
+    offline. A journal written before that field existed carries no
+    names, and only then is the legacy slug lookup consulted.
+    """
+    names = identity.get("served_model_names")
+    if isinstance(names, list) and all(isinstance(n, str) for n in names):
+        return tuple(names)
+    slug = providers.canonical_model_slug(base_url, requested_model, api_key)
+    return (slug,) if slug else ()
+
+
+def _recover_budgeted_response(
+    budget: ReviewBudget,
+    routes: tuple[Route, ...],
+    messages: list[dict],
+    prompt_version: str,
+    reasoning: str | None,
+) -> str | None:
+    """Settle a response whose generation id was journaled before a crash."""
+    for attempt in budget.ledger.spend_attempts(budget.job_id):
+        if attempt["state"] != "reserved":
+            continue
+        identity = attempt["details"]
+        generation_id = identity.get("generation_id")
+        content = identity.get("response_content")
+        route_index = identity.get("route_index")
+        if (
+            not isinstance(generation_id, str)
+            or not isinstance(content, str)
+            or isinstance(route_index, bool)
+            or not isinstance(route_index, int)
+            or not 0 <= route_index < len(routes)
+        ):
+            raise SpendAttemptUnsettled(
+                "prior request has no recoverable response identity; reservation retained",
+                recoverable=False,
+            )
+        route = routes[route_index]
+        if route.base_url != identity.get("base_url"):
+            raise SpendAttemptUnsettled(
+                "prior request route no longer matches; reservation retained",
+                recoverable=False,
+            )
+        if providers.is_openrouter(route.base_url):
+            try:
+                stats = None
+                # The journalled response carries its own cost and serving
+                # identity, so the record is a cross-check, not a
+                # prerequisite: read it once, and wait for it only when the
+                # journal has no inline facts to fall back on (a journal
+                # written before they were journalled).
+                journalled_facts = _journalled_inline_spend_facts(identity)
+                try:
+                    stats = providers.get_generation_stats(
+                        route.base_url,
+                        route.api_key,
+                        generation_id,
+                        wait_s=0 if journalled_facts else 62.0,
+                    )
+                except Exception as exc:  # noqa: BLE001 — a cross-check, not a source
+                    logger.info(
+                        "generation record not yet visible for %s (%s); settling "
+                        "from the journalled response facts",
+                        generation_id,
+                        type(exc).__name__,
+                    )
+                price_policy_id, quantization = providers.openrouter_attestation_identity()
+                # The accepted served-model names were journalled with the
+                # response, so recovery rebuilds the same attestation with no
+                # live catalog lookup. A journal written before that field
+                # existed falls back to the legacy slug resolution.
+                recovered_cost, details = _openrouter_spend_attestation(
+                    inline_facts=journalled_facts,
+                    stats=stats,
+                    generation_id=generation_id,
+                    content=content,
+                    model=identity.get("requested_model", ""),
+                    slug=identity.get("requested_provider", ""),
+                    max_prompt_tokens=identity.get("max_prompt_tokens", -1),
+                    max_completion_tokens=budget.max_completion_tokens,
+                    served_model_names=_journalled_served_model_names(
+                        identity,
+                        route.base_url,
+                        route.api_key,
+                        identity.get("requested_model", ""),
+                    ),
+                    quantization=quantization,
+                    price_policy_id=price_policy_id,
+                )
+                if recovered_cost is None:
+                    raise ValueError("no reportable cost in the journalled response")
+                budget.settle(attempt["attempt_id"], recovered_cost, details=details)
+            except SpendAttemptUnsettled:
+                raise
+            except Exception:  # noqa: BLE001 — never release or resend unresolved spend
+                raise SpendAttemptUnsettled(
+                    "prior response cost could not be reconciled; reservation retained"
+                ) from None
+        elif (
+            route.provider == "openai"
+            and route.base_url == "https://api.openai.com/v1"
+            and identity.get("requested_provider") == "openai"
+        ):
+            try:
+                requested_model = identity.get("requested_model")
+                temperature = providers.chat_temperature_for_request(
+                    route.provider, route.base_url, requested_model, reasoning
+                )
+                bounds = providers.openai_cost_bounds(
+                    route.base_url, requested_model, messages
+                )
+                prompt_tokens = _usage_token_count(identity, "prompt_tokens")
+                completion_tokens = _usage_token_count(identity, "completion_tokens")
+                expected_fingerprint = _budget_request_fingerprint(
+                    requested_model,
+                    prompt_version,
+                    reasoning,
+                    messages,
+                    "openai",
+                    budget.max_completion_tokens,
+                    bounds.completion_limit_parameter,
+                    temperature,
+                )
+                if (
+                    requested_model not in route.models
+                    or identity.get("temperature") != temperature
+                    or prompt_tokens is None
+                    or completion_tokens is None
+                    or identity.get("request_fingerprint") != expected_fingerprint
+                    or identity.get("max_prompt_tokens") != bounds.max_prompt_tokens
+                    or identity.get("max_completion_tokens") != budget.max_completion_tokens
+                    or identity.get("completion_limit_parameter")
+                    != bounds.completion_limit_parameter
+                    or identity.get("price_policy_id") != bounds.price_policy_id
+                    or identity.get("provider") != "openai"
+                    or identity.get("quantization") != bounds.quantization
+                    or identity.get("cost_basis")
+                    not in {
+                        "conservative_uncached_usage_upper_bound",
+                        RESERVATION_MAXIMUM_COST_BASIS,
+                    }
+                    or not isinstance(identity.get("attestation_valid"), bool)
+                ):
+                    raise ValueError("saved OpenAI response identity does not match the request")
+                saved_cost = Decimal(str(identity.get("actual_cost_usd")))
+                if not saved_cost.is_finite():
+                    raise ValueError("saved OpenAI usage cost is unavailable")
+                if identity.get("cost_basis") == "conservative_uncached_usage_upper_bound":
+                    actual_cost = bounds.upper_charge(prompt_tokens, completion_tokens)
+                    if saved_cost != actual_cost:
+                        raise ValueError("saved OpenAI usage cost does not match its price bound")
+                else:
+                    # The usage was never verifiable, so the spend was
+                    # settled at the reservation maximum, which bounds the
+                    # real charge from above.
+                    actual_cost = saved_cost
+                details = identity
+                budget.settle(attempt["attempt_id"], actual_cost, details=details)
+            except SpendAttemptUnsettled:
+                raise
+            except Exception:  # noqa: BLE001 — never release or resend unresolved spend
+                raise SpendAttemptUnsettled(
+                    "prior OpenAI response cost could not be reconciled; reservation retained",
+                    recoverable=False,
+                ) from None
+        else:
+            raise SpendAttemptUnsettled(
+                "prior request route no longer matches; reservation retained",
+                recoverable=False,
+            )
+        if not details["attestation_valid"]:
+            if details.get("cost_basis") == COST_SOURCES_DISAGREE_BASIS:
+                reason = (
+                    "the journalled response and the generation record report "
+                    "different costs"
+                )
+            else:
+                reason = "recovered response lacks a valid serving attestation"
+            raise SpendAttemptUnsettled(reason, recoverable=False)
+    content = budget.cached_response()
+    if content is None:
+        return None
+    for attempt in reversed(budget.ledger.spend_attempts(budget.job_id)):
+        if attempt["state"] != "settled":
+            continue
+        details = attempt["details"]
+        requested_model = details.get("requested_model")
+        requested_provider = details.get("requested_provider")
+        base_url = details.get("base_url")
+        matching_route = next(
+            (
+                route
+                for route in routes
+                if route.base_url == base_url
+                and requested_model in route.models
+                and (
+                    (
+                        route.provider == "openai"
+                        and route.base_url == "https://api.openai.com/v1"
+                        and isinstance(requested_provider, str)
+                        and requested_provider.casefold() == "openai"
+                    )
+                    or (
+                        providers.is_openrouter(route.base_url)
+                        and not route.allowed_providers
+                    )
+                    or (
+                        bool(route.allowed_providers)
+                        and isinstance(requested_provider, str)
+                        and any(
+                            requested_provider.casefold() == provider.casefold()
+                            for provider in route.allowed_providers
+                        )
+                    )
+                )
+            ),
+            None,
+        )
+        if matching_route is None:
+            raise SpendAttemptUnsettled(
+                "settled response no longer matches the configured route",
+                recoverable=False,
+            )
+        temperature = providers.chat_temperature_for_request(
+            matching_route.provider,
+            matching_route.base_url,
+            requested_model or "",
+            reasoning,
+        )
+        expected = _budget_request_fingerprint(
+            requested_model or "",
+            prompt_version,
+            reasoning,
+            messages,
+            requested_provider or "",
+            budget.max_completion_tokens,
+            details.get("completion_limit_parameter", ""),
+            temperature,
+        )
+        if (
+            details.get("temperature") != temperature
+            or details.get("request_fingerprint") != expected
+        ):
+            raise SpendAttemptUnsettled(
+                "settled response belongs to a different request; refusing reuse",
+                recoverable=False,
+            )
+        return content
+    return content
+
+
+def chat(
+    messages: list[dict],
+    settings: Settings,
+    prompt_version: str,
+    *,
+    budget: ReviewBudget | None = None,
+) -> str:
     """Return the assistant message content, cached to data/cache/.
 
-    Tries each route in settings.routes in order; the first to answer wins and
-    is cached under its own model id. Falls through to the next route only on
-    failure — a successful answer is never re-routed. For a group, any
-    member's cached answer is served before ranking: it bills $0 and
-    dominates any priced RPC, so a price flip reuses the already-paid
-    answer instead of re-billing, and an over-cap winner never strands
-    a free cached answer behind it. Open batch answers are reconciled
-    on entry, so an answer that landed since the last call is filed (and
-    served by this call's sweep) before anything new is billed.
+    Legacy calls try routes in order, serve the ordinary response cache,
+    and reconcile batch answers. Budgeted delivery calls recover only a
+    durable result whose fingerprint and attestation match; they bypass
+    the ordinary cache and batch path. A budgeted fallback is allowed
+    only before a send is reserved; a possibly-sent request stops the
+    chain until its spend is reconciled.
     """
     routes = settings.routes or (
         Route(provider="legacy", base_url=settings.base_url,
               models=(settings.model,), api_key=settings.api_key),
     )
+    if budget is not None:
+        cached = _recover_budgeted_response(
+            budget, routes, messages, prompt_version, settings.reasoning
+        )
+        if cached is not None:
+            return cached
     or_route = next((r for r in routes
                      if providers.is_openrouter(r.base_url)), None)
-    if or_route is not None:
+    if or_route is not None and budget is None:
         try:
             batch.reconcile(or_route.base_url, or_route.api_key)
         except Exception as e:  # noqa: BLE001 — ledger housekeeping never blocks
             logger.warning("batch reconcile failed (%s) — continuing", e)
     last_err: Exception | None = None
-    for route in routes:
-        for member in route.models:
-            hit = cache.read(cache.cache_key(member, prompt_version,
-                                             settings.reasoning, messages))
-            if hit is not None:
-                return hit
+    for route_index, route in enumerate(routes):
+        if budget is None:
+            for member in route.models:
+                hit = cache.read(
+                    cache.cache_key(
+                        member, prompt_version, settings.reasoning, messages
+                    )
+                )
+                if hit is not None:
+                    return hit
         try:
-            model, slug, rate = _resolve_target(route, messages)
-            content = _call_route(route, messages, settings, model, slug, rate,
-                                  prompt_version)
+            model, slug, rate = _resolve_target(route, messages, budget)
+            content = _call_route(
+                route,
+                messages,
+                settings,
+                model,
+                slug,
+                rate,
+                prompt_version,
+                budget,
+                route_index,
+            )
+        except SpendAttemptUnsettled:
+            raise
         except Exception as e:  # noqa: BLE001 — try the next route in the chain
             last_err = e
             logger.warning("route %s@%s failed (%s) — trying next route",

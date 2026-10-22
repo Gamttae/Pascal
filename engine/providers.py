@@ -79,10 +79,15 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import NamedTuple
+from urllib.parse import urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +109,51 @@ _CHARS_PER_TOKEN = 3
 # contract changes, not on a clock; an hour bounds staleness cheaply.
 CATALOG_TTL_S = 3600.0
 
+# Canonical-slug resolution: OpenRouter serves the dated snapshot
+# under a stable alias (z-ai/glm-5.3-flash -> ...-20260826) and
+# reports the canonical slug in generation records. Cached for the
+# catalog TTL; a failed lookup degrades to None so the attestation
+# falls back to the requested id alone.
+_canonical_slug_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
+
+
+def canonical_model_slug(base_url: str, model: str, api_key: str) -> str | None:
+    """The model's canonical (dated) slug, or None if unresolvable.
+
+    Only the legacy crash-recovery path for journals written before the
+    served-model names were journalled uses this; a live send reads its
+    accepted names from the catalog it already priced against.
+    """
+    if not is_openrouter(base_url):
+        return None
+    if not isinstance(model, str) or not model.strip():
+        return None
+    key = (base_url, model)
+    now = time.monotonic()
+    cached = _canonical_slug_cache.get(key)
+    if cached is not None and now - cached[0] < CATALOG_TTL_S:
+        return cached[1]
+    slug: str | None = None
+    try:
+        request = urllib.request.Request(
+            f"{base_url.rstrip('/')}/model/{model}",
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+        )
+        with open_no_redirect(request, timeout=_FETCH_TIMEOUT_S) as response:
+            payload = json.loads(response.read())
+        data = payload.get("data") if isinstance(payload, dict) else None
+        canonical = data.get("canonical_slug") if isinstance(data, dict) else None
+        if isinstance(canonical, str) and canonical.strip():
+            slug = canonical
+    except Exception as e:  # noqa: BLE001 — resolution is best-effort
+        logger.warning("canonical slug lookup failed for %s (%s)", model, e)
+    if slug is not None:
+        # Only successful resolution is cached; a transient lookup
+        # failure must not pin None for the whole TTL window, or
+        # every attestation in that window would fail closed.
+        _canonical_slug_cache[key] = (time.monotonic(), slug)
+    return slug
+
 _FETCH_TIMEOUT_S = 30.0
 
 # Upper bound on the parallel endpoints burst for a route group's cold
@@ -116,6 +166,105 @@ _catalog_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 
 class OverBudgetError(Exception):
     """A known blended rate exceeds the configured max — the route refuses."""
+
+
+class UnpriceableRoute(Exception):
+    """A route lacks a complete conservative price/capacity bound."""
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Prevent credential-bearing OpenRouter requests from following redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_no_redirect(request, *, timeout: float):
+    """Open a credential-bearing provider request without following redirects."""
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
+@dataclass(frozen=True)
+class ProviderCostBounds:
+    prompt_rate: Decimal
+    completion_rate: Decimal
+    max_prompt_tokens: int
+    # The attestation identity of the priced route. Both are required:
+    # a settled spend must be attributable to a price policy and a
+    # serving-quantization label, and a bound that could omit them
+    # would let an incomplete attestation be built by accident.
+    price_policy_id: str
+    quantization: str
+    completion_limit_parameter: str = "max_completion_tokens"
+    # The served-model names this route may report, as the live catalog
+    # names them. Empty for a direct route, where the served model must
+    # equal the requested model exactly.
+    served_model_names: tuple[str, ...] = ()
+    high_context_threshold: int | None = None
+    high_context_prompt_multiplier: Decimal = Decimal("1")
+    high_context_completion_multiplier: Decimal = Decimal("1")
+
+    def rates_for_prompt_tokens(self, prompt_tokens: int) -> tuple[Decimal, Decimal]:
+        if (
+            self.high_context_threshold is not None
+            and prompt_tokens > self.high_context_threshold
+        ):
+            return (
+                self.prompt_rate * self.high_context_prompt_multiplier,
+                self.completion_rate * self.high_context_completion_multiplier,
+            )
+        return self.prompt_rate, self.completion_rate
+
+    def _conservative_rates(self, prompt_tokens: int) -> tuple[Decimal, Decimal]:
+        scale = Decimal("1000000")
+        quantum = Decimal("0.000001")
+        prompt_rate, completion_rate = self.rates_for_prompt_tokens(prompt_tokens)
+        prompt = (prompt_rate * scale).quantize(quantum, rounding=ROUND_CEILING)
+        completion = (completion_rate * scale).quantize(
+            quantum, rounding=ROUND_CEILING
+        )
+        return prompt / scale, completion / scale
+
+    @property
+    def max_price_per_mtok(self) -> dict[str, float]:
+        scale = Decimal("1000000")
+        prompt_rate, completion_rate = self._conservative_rates(
+            self.max_prompt_tokens
+        )
+        return {
+            "prompt": float(prompt_rate * scale),
+            "completion": float(completion_rate * scale),
+        }
+
+    def maximum_charge(self, max_completion_tokens: int) -> Decimal:
+        if (
+            isinstance(max_completion_tokens, bool)
+            or not isinstance(max_completion_tokens, int)
+            or max_completion_tokens <= 0
+        ):
+            raise ValueError("max_completion_tokens must be a positive integer")
+        prompt_rate, completion_rate = self._conservative_rates(
+            self.max_prompt_tokens
+        )
+        return (
+            prompt_rate * self.max_prompt_tokens
+            + completion_rate * max_completion_tokens
+        )
+
+    def upper_charge(self, prompt_tokens: int, completion_tokens: int) -> Decimal:
+        if (
+            isinstance(prompt_tokens, bool)
+            or not isinstance(prompt_tokens, int)
+            or prompt_tokens < 0
+            or prompt_tokens > self.max_prompt_tokens
+            or isinstance(completion_tokens, bool)
+            or not isinstance(completion_tokens, int)
+            or completion_tokens < 0
+        ):
+            raise ValueError("usage tokens are outside the priced route bounds")
+        prompt_rate, completion_rate = self._conservative_rates(prompt_tokens)
+        return prompt_rate * prompt_tokens + completion_rate * completion_tokens
 
 
 class ModelOffer(NamedTuple):
@@ -137,7 +286,21 @@ class ModelOffer(NamedTuple):
 
 def is_openrouter(base_url: str) -> bool:
     """Whether a route endpoint speaks the OpenRouter API."""
-    return "openrouter.ai" in base_url
+    if not isinstance(base_url, str):
+        return False
+    try:
+        parsed = urlsplit(base_url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname == "openrouter.ai"
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        return False
 
 
 def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
@@ -159,7 +322,7 @@ def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
     url = f"{base_url.rstrip('/')}/models/{model}/endpoints"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
     try:
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_S) as resp:
+        with open_no_redirect(req, timeout=_FETCH_TIMEOUT_S) as resp:
             data = json.loads(resp.read())
         endpoints = data.get("data", {}).get("endpoints", [])
         return endpoints if isinstance(endpoints, list) else []
@@ -242,6 +405,12 @@ def check_rate(rate: float | None, max_rate: float | None) -> None:
             f"MAX_BLENDED_RATE ${max_rate * 1e6:.2f}/Mtok")
 
 
+def _endpoint_status_healthy(endpoint: dict) -> bool:
+    """Only the catalog's explicit integer status 0 denotes a healthy endpoint."""
+    status = endpoint.get("status")
+    return type(status) is int and status == 0
+
+
 def _provider_slug(endpoint: dict) -> str | None:
     """The provider slug for a ``provider.only`` pin.
 
@@ -256,6 +425,24 @@ def _provider_slug(endpoint: dict) -> str | None:
     if isinstance(name, str) and name.strip():
         return name.split(" | ", 1)[0].strip()
     return None
+
+
+def _served_model_name(endpoint: dict) -> str | None:
+    """The served model id the catalog names for this endpoint.
+
+    The catalog's endpoint ``name`` is ``<provider> | <served model>``,
+    where the served model is the dated snapshot (or the tier variant)
+    that actually ran — ``z-ai/glm-5.3-flash-20260826`` for the plain
+    route, ``minimax/minimax-m3.1-flash-20261019:free`` for the free
+    route. That is the exact string the generation record reports, so
+    the catalog is the authoritative source of the accepted names and
+    no post-billing lookup is needed.
+    """
+    name = endpoint.get("name")
+    if not isinstance(name, str) or " | " not in name:
+        return None
+    served = name.split(" | ", 1)[1].strip()
+    return served or None
 
 
 def _usable_capacity(endpoint: dict) -> int | None:
@@ -308,8 +495,8 @@ def _endpoint_candidates(endpoints, est_prompt_tokens: int | None = None,
     """Eligible endpoints as ``(rate, latency, throughput, slug)`` tuples,
     in catalog order.
 
-    Eligibility = has a slug, ``status`` 0, a finite blended rate, a
-    member of ``allowed_providers`` when that allowlist is non-empty
+    Eligibility = has a slug, an explicit integer ``status`` 0, a finite
+    blended rate, membership in ``allowed_providers`` when non-empty
     (matched case-insensitively — the catalog's provider names are
     display-cased), and stated capacity that fits the estimated prompt.
     The price cap is checked separately against the selected minimum:
@@ -325,7 +512,7 @@ def _endpoint_candidates(endpoints, est_prompt_tokens: int | None = None,
         if not isinstance(e, dict):
             continue
         slug = _provider_slug(e)
-        if slug is None or e.get("status"):
+        if slug is None or not _endpoint_status_healthy(e):
             continue
         if approved is not None and slug.lower() not in approved:
             continue
@@ -356,7 +543,8 @@ def cheapest_provider_slug(endpoints, est_prompt_tokens: int | None = None,
                            max_rate: float | None = None) -> str | None:
     """The cheapest eligible provider slug, or None if none is eligible.
 
-    Eligible = has a slug, ``status`` 0 (a disrupted provider plus
+    Eligible = has a slug and an explicit integer ``status`` 0 (a disrupted
+    provider plus
     ``allow_fallbacks: false`` strands the request), a finite blended
     rate, an allowed upstream when the allowlist is non-empty, and
     stated capacity that fits the estimated prompt. Price ties break on
@@ -466,3 +654,395 @@ def provider_pin(base_url: str, model: str, api_key: str,
     if slug is None:
         return None
     return {"provider": {"only": [slug], "allow_fallbacks": False}}
+
+
+OPENROUTER_PRICE_POLICY_ID = "openrouter:live-provider-catalog"
+# A provider pin selects the upstream, not a quantization, and OpenRouter's
+# generation record does not report which quantization served a request.
+# Attest a stable "not-reported" label rather than a claim that the serving
+# quantization was independently verified.
+OPENROUTER_QUANTIZATION = "not-reported"
+
+
+def openrouter_attestation_identity() -> tuple[str, str]:
+    """The (price_policy_id, quantization) attestation for an OpenRouter route.
+
+    The single owner of both values: the live bound and the offline crash
+    -recovery path read them here, so a settled row and a recovered row can
+    never disagree about the route's attestation identity. Both values are
+    route-invariant, so recovery needs no live catalog fetch.
+    """
+    return OPENROUTER_PRICE_POLICY_ID, OPENROUTER_QUANTIZATION
+
+
+def provider_cost_bounds(
+    base_url: str,
+    model: str,
+    provider_slug: str,
+    api_key: str,
+    allowed_providers=(),
+) -> ProviderCostBounds:
+    """Conservative price/token bounds for everything a provider pin may serve.
+
+    A provider can expose multiple quantizations with different prices. Since
+    ``provider.only`` pins the upstream but not a quantization, the bound uses
+    the maximum input and output rates and maximum stated prompt capacity among
+    every healthy endpoint for that exact model/provider. Any eligible endpoint
+    with missing prices or capacity makes the route unpriceable under a hard cap.
+    """
+    if not is_openrouter(base_url):
+        raise UnpriceableRoute("route has no supported pricing catalog")
+    if not isinstance(provider_slug, str) or not provider_slug.strip():
+        raise UnpriceableRoute("route is not pinned to one provider")
+    approved = {
+        str(p).strip().lower() for p in allowed_providers if str(p or "").strip()
+    }
+    if approved and provider_slug.lower() not in approved:
+        raise UnpriceableRoute("selected provider violates the route allowlist")
+
+    key = (base_url, model)
+    now = time.monotonic()
+    cached = _catalog_cache.get(key)
+    if cached is not None and now - cached[0] < CATALOG_TTL_S:
+        endpoints = cached[1]
+    else:
+        endpoints = fetch_endpoints(base_url, model, api_key)
+        _catalog_cache[key] = (time.monotonic(), endpoints)
+
+    possible = []
+    served_names: set[str] = set()
+    for endpoint in endpoints:
+        if not isinstance(endpoint, dict) or not _endpoint_status_healthy(endpoint):
+            continue
+        slug = _provider_slug(endpoint)
+        if slug is None or slug.lower() != provider_slug.lower():
+            continue
+        served = _served_model_name(endpoint)
+        if served is not None:
+            served_names.add(served)
+        pricing = endpoint.get("pricing")
+        if not isinstance(pricing, dict):
+            raise UnpriceableRoute("eligible provider endpoint has no pricing object")
+        try:
+            prompt = Decimal(str(pricing["prompt"]))
+            completion = Decimal(str(pricing["completion"]))
+        except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            raise UnpriceableRoute(
+                "eligible provider endpoint has incomplete pricing"
+            ) from exc
+        if (
+            not prompt.is_finite()
+            or not completion.is_finite()
+            or prompt < 0
+            or completion < 0
+        ):
+            raise UnpriceableRoute("eligible provider endpoint has invalid pricing")
+        capacity = _usable_capacity(endpoint)
+        if capacity is None:
+            raise UnpriceableRoute(
+                "eligible provider endpoint has no sound prompt-token bound"
+            )
+        supported = endpoint.get("supported_parameters")
+        if not isinstance(supported, list) or any(
+            not isinstance(param, str) for param in supported
+        ):
+            raise UnpriceableRoute(
+                "eligible provider endpoint has no supported-parameter list"
+            )
+        limits = set(supported) & {"max_completion_tokens", "max_tokens"}
+        if not limits:
+            raise UnpriceableRoute(
+                "eligible provider endpoint lacks a completion limit parameter"
+            )
+        possible.append((prompt, completion, capacity, limits))
+    if not possible:
+        raise UnpriceableRoute("no eligible endpoint for the selected provider")
+    common_limits = set.intersection(*(item[3] for item in possible))
+    if "max_completion_tokens" in common_limits:
+        limit_parameter = "max_completion_tokens"
+    elif "max_tokens" in common_limits:
+        limit_parameter = "max_tokens"
+    else:
+        raise UnpriceableRoute(
+            "eligible provider variants have no common completion limit parameter"
+        )
+    price_policy_id, quantization = openrouter_attestation_identity()
+    return ProviderCostBounds(
+        prompt_rate=max(item[0] for item in possible),
+        completion_rate=max(item[1] for item in possible),
+        max_prompt_tokens=max(item[2] for item in possible),
+        completion_limit_parameter=limit_parameter,
+        price_policy_id=price_policy_id,
+        # A provider pin selects the upstream, not a quantization, and the
+        # generation record does not report which quantization served the
+        # request. Attest a stable label — never a claim that the serving
+        # quantization was independently verified.
+        quantization=quantization,
+        # The catalog names the served model for this exact route, so the
+        # accepted names need no post-billing lookup: a generation record
+        # reporting the dated snapshot, the tier variant, or the requested
+        # alias is all attested by the same priced catalog entry.
+        served_model_names=tuple(sorted(served_names)),
+    )
+
+
+def _serialized_prompt_bound(messages: list[dict], route_label: str) -> int:
+    if not isinstance(messages, list) or not messages:
+        raise UnpriceableRoute(f"{route_label} pricing requires non-empty chat messages")
+    try:
+        encoded = json.dumps(
+            messages,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise UnpriceableRoute(f"{route_label} messages are not safely serializable") from exc
+    return len(encoded) + 128 * len(messages) + 4096
+
+
+def openai_cost_bounds(
+    base_url: str, model: str, messages: list[dict]
+) -> ProviderCostBounds:
+    """Bound direct GPT-6 Luna input by serialized bytes and price published rates."""
+    if base_url != "https://api.openai.com/v1" or model != "gpt-6-luna":
+        raise UnpriceableRoute("no verified direct-OpenAI price bound for this route")
+    prompt_bound = _serialized_prompt_bound(messages, "direct-OpenAI")
+    if prompt_bound > 1_050_000:
+        raise UnpriceableRoute("conservative prompt bound exceeds GPT-6 Luna context")
+    scale = Decimal("1000000")
+    return ProviderCostBounds(
+        prompt_rate=Decimal("0.10") / scale,
+        completion_rate=Decimal("0.50") / scale,
+        max_prompt_tokens=prompt_bound,
+        completion_limit_parameter="max_completion_tokens",
+        price_policy_id="openai:gpt-6-luna:standard-2026-10-19",
+        quantization="not-reported",
+        high_context_threshold=272_000,
+        high_context_prompt_multiplier=Decimal("2"),
+        high_context_completion_multiplier=Decimal("1.5"),
+    )
+
+
+def direct_cost_bounds(
+    provider: str, base_url: str, model: str, messages: list[dict]
+) -> ProviderCostBounds:
+    """Return a verified per-request bound for an exact direct route."""
+    if provider == "openai":
+        return openai_cost_bounds(base_url, model, messages)
+
+    prompt_bound = _serialized_prompt_bound(messages, f"{provider} direct-route")
+    if (
+        provider == "nvidia"
+        and base_url == "https://integrate.api.nvidia.com/v1"
+        and model
+        in {
+            "stepfun-ai/step-5-preview",
+            "z-ai/glm-5.3",
+            "z-ai/glm-5.3-flash",
+            "deepseek-ai/deepseek-v4.1-flash",
+        }
+    ):
+        return ProviderCostBounds(
+            prompt_rate=Decimal("0"),
+            completion_rate=Decimal("0"),
+            max_prompt_tokens=prompt_bound,
+            completion_limit_parameter="max_tokens",
+            price_policy_id="nvidia-nim-free-endpoint-prototyping-2026-10-19",
+            # NIM does not report serving quantization; the serving-identity
+            # check requires a stable non-empty label, same as direct OpenAI.
+            quantization="not-reported",
+        )
+    if (
+        provider == "nous"
+        and base_url == "https://inference-api.nousresearch.com/v1"
+        and model == "stepfun/step-5-preview:free"
+    ):
+        scale = Decimal("1000000")
+        return ProviderCostBounds(
+            prompt_rate=Decimal("1.00") / scale,
+            completion_rate=Decimal("2.70") / scale,
+            max_prompt_tokens=prompt_bound,
+            completion_limit_parameter="max_tokens",
+            price_policy_id="nous-portal-step-5-preview-uncached-2026-10-19",
+            # The Nous portal does not report the serving quantization; the
+            # serving-identity check requires a stable non-empty label,
+            # same as direct OpenAI and NIM.
+            quantization="not-reported",
+        )
+    if (
+        provider == "nvidia"
+        and base_url == "https://integrate.api.nvidia.com/v1"
+        and model == "moonshotai/kimi-k3"
+    ):
+        raise UnpriceableRoute(
+            "NVIDIA Kimi K3 free endpoint is deprecated; no partner-route price bound is configured"
+        )
+    raise UnpriceableRoute("no verified price bound for this direct provider/model route")
+
+
+def chat_temperature_for_request(
+    provider: str, base_url: str, model: str, reasoning: str | None
+) -> int | None:
+    """Return the supported Chat Completions temperature for a pinned route."""
+    if (
+        provider.casefold() == "openai"
+        and base_url == "https://api.openai.com/v1"
+        and model == "gpt-6-luna"
+        and reasoning != "none"
+    ):
+        # GPT-6 Luna rejects temperature when reasoning is enabled (including
+        # the default effort); omit it and let the model use its documented default.
+        return None
+    return 0
+
+
+def openrouter_inline_spend_facts(response: object, base_url: str) -> dict:
+    """Read the cost and serving identity OpenRouter returns with the completion.
+
+    OpenRouter's ``/generation`` record is eventually consistent: for a
+    review-sized request it can stay unavailable for 45-60 minutes, long past
+    any bounded wait. The chat-completion response itself already carries the
+    authoritative facts the spend attestation needs:
+
+    - ``usage.cost`` — the billed USD amount, at the provider's full
+      precision; the generation record reports the same amount truncated
+      to nine decimal places;
+    - ``provider`` — the upstream that served the request;
+    - ``openrouter_metadata.endpoints.available[].model`` — the served
+      model's canonical (dated) slug, which the generation record also
+      reports.
+
+    This is the immediate source of truth; the generation record remains the
+    independent cross-check and the crash-recovery source. A missing or
+    malformed field yields no facts, and the caller falls back to the record.
+    """
+    if not is_openrouter(base_url):
+        return {}
+    facts: dict = {}
+
+    usage = getattr(response, "usage", None)
+    raw_cost = getattr(usage, "cost", None) if usage is not None else None
+    if raw_cost is None and isinstance(usage, dict):
+        raw_cost = usage.get("cost")
+    if not isinstance(raw_cost, bool) and isinstance(raw_cost, (int, float, str)):
+        try:
+            amount = Decimal(str(raw_cost))
+        except (InvalidOperation, TypeError, ValueError):
+            amount = None
+        if amount is not None and amount.is_finite() and amount >= 0:
+            facts["total_cost"] = amount
+
+    provider = getattr(response, "provider", None)
+    if isinstance(provider, str) and provider.strip():
+        facts["provider_name"] = provider.strip()
+
+    metadata = getattr(response, "openrouter_metadata", None)
+    if isinstance(metadata, dict):
+        endpoints = metadata.get("endpoints")
+        if isinstance(endpoints, dict):
+            available = endpoints.get("available")
+            if isinstance(available, list):
+                entries = [entry for entry in available if isinstance(entry, dict)]
+                models = [
+                    entry["model"]
+                    for entry in entries
+                    if isinstance(entry.get("model"), str) and entry["model"].strip()
+                ]
+                if models:
+                    facts["served_models"] = models
+                # OpenRouter marks the endpoint it actually routed to. Prefer
+                # that one over the head of the list, which can name another
+                # upstream that was merely available.
+                selected = next(
+                    (
+                        entry["model"]
+                        for entry in entries
+                        if entry.get("selected") is True
+                        and isinstance(entry.get("model"), str)
+                        and entry["model"].strip()
+                    ),
+                    None,
+                )
+                if selected is not None:
+                    facts["selected_model"] = selected
+
+    prompt_tokens = getattr(usage, "prompt_tokens", None) if usage is not None else None
+    completion_tokens = (
+        getattr(usage, "completion_tokens", None) if usage is not None else None
+    )
+    if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool):
+        facts["inline_prompt_tokens"] = prompt_tokens
+    if isinstance(completion_tokens, int) and not isinstance(completion_tokens, bool):
+        facts["inline_completion_tokens"] = completion_tokens
+    return facts
+
+
+def get_generation_stats(
+    base_url: str, api_key: str, generation_id: str, *, wait_s: float = 62.0
+) -> dict:
+    """Read OpenRouter's authoritative USD cost/route record for one completion.
+
+    The generation cost record is eventually consistent: for a review-sized
+    request it can stay unavailable for 45-60 minutes after the completion
+    returns. A 404 is therefore the normal response while the record is
+    still being written, so ``wait_s`` bounds the total time spent waiting
+    for it: ``wait_s=0`` reads the record exactly once. Any failure other
+    than a 404 propagates.
+
+    The caller does not depend on this record for the cost or the serving
+    identity — the completion response already carries both (see
+    ``openrouter_inline_spend_facts``) — so a record that is not yet visible
+    does not fail the request. This record remains the independent
+    cross-check and the crash-recovery source. When both sources are
+    visible they must agree: the record reports the same billed amount
+    truncated to nine decimals, and the caller owns that comparison.
+    """
+    if not is_openrouter(base_url):
+        raise ValueError("generation statistics require an OpenRouter route")
+    if not isinstance(generation_id, str) or not re.fullmatch(
+        r"gen-[0-9A-Za-z-]+", generation_id
+    ):
+        raise ValueError("invalid OpenRouter generation id")
+    query = urlencode({"id": generation_id})
+    waited = 0.0
+    last_404: urllib.error.HTTPError | None = None
+    for delay in (0.0, 2.0, 4.0, 8.0, 16.0, 32.0):
+        if delay:
+            if waited + delay > wait_s:
+                raise last_404 if last_404 is not None else ValueError(
+                    "OpenRouter generation record is unavailable"
+                )
+            time.sleep(delay)
+            waited += delay
+        try:
+            request = urllib.request.Request(
+                f"{base_url.rstrip('/')}/generation?{query}",
+                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            )
+            with open_no_redirect(request, timeout=_FETCH_TIMEOUT_S) as response:
+                payload = json.loads(response.read(), parse_float=Decimal)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            last_404 = exc
+            continue
+        break
+    else:  # pragma: no cover — the loop always breaks or raises
+        if last_404 is not None:
+            raise last_404
+        raise ValueError("OpenRouter generation record is unavailable")
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or data.get("id") != generation_id:
+        raise ValueError("OpenRouter generation response does not match the request")
+    cost = data.get("total_cost")
+    if isinstance(cost, bool):
+        raise ValueError("OpenRouter generation cost is invalid")
+    try:
+        cost = cost if isinstance(cost, Decimal) else Decimal(str(cost))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("OpenRouter generation cost is unavailable") from exc
+    if not cost.is_finite() or cost < 0:
+        raise ValueError("OpenRouter generation cost is invalid")
+    return data | {"total_cost": cost}

@@ -261,7 +261,10 @@ def _resolve_routes(
 
 
 def load_dotenv(path: str | Path = ".env") -> None:
-    """Load KEY=VALUE lines from .env into os.environ. Real env wins."""
+    """Load KEY=VALUE lines from .env into os.environ.
+    Default configuration values (e.g., REVIEW_BASE_URL) are overridden by .env,
+    but real environment variables set before loading take precedence.
+    """
     p = Path(path)
     if not p.exists():
         return
@@ -270,8 +273,14 @@ def load_dotenv(path: str | Path = ".env") -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
+        key = key.strip()
         value = value.strip().strip('"').strip("'")
-        os.environ.setdefault(key.strip(), value)
+        # If the key is a known default that should be overridden by .env (currently only REVIEW_BASE_URL),
+        # we always set it. Otherwise we respect an existing real env var.
+        if key == "REVIEW_BASE_URL":
+            os.environ[key] = value
+        else:
+            os.environ.setdefault(key, value)
 
 
 @dataclass(frozen=True)

@@ -54,17 +54,14 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
     monkeypatch.setenv("OPENROUTER_API_KEY", "or")
     s = Settings.from_env()
     assert [(r.provider, r.model) for r in s.routes] == [
-        ("nvidia", "stepfun-ai/step-5-preview"),
-        ("nvidia", "moonshotai/kimi-k3"),
-        ("nvidia", "z-ai/glm-5.3"),
-        ("nvidia", "z-ai/glm-5.3-flash"),
-        ("nvidia", "deepseek-ai/deepseek-v4.1-flash"),
         # the OpenRouter route group — one chain position, mirror = first candidate
         ("openrouter", "z-ai/glm-5.3-flash"),
+        ("nvidia", "moonshotai/kimi-k3"),
+        ("nvidia", "z-ai/glm-5.3"),
+        ("nvidia", "deepseek-ai/deepseek-v4.1-flash"),
     ]
-    assert s.routes[-1].models == (
+    assert s.routes[0].models == (
         "z-ai/glm-5.3-flash",
-        "minimax/minimax-m3.1-flash:free",
         "deepseek/deepseek-v4.1-flash-1017",
         "meta/muse-spark-1.3-contributor",
         "anthropic/claude-haiku-5.5:batch",
@@ -72,7 +69,7 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
     # the unkeyed nous/experiential routes are skipped, not invented
     assert all(r.provider not in ("nous", "experiential") for r in s.routes)
     assert (s.model, s.base_url, s.api_key) == (
-        "stepfun-ai/step-5-preview", "https://integrate.api.nvidia.com/v1", "nv")
+        "z-ai/glm-5.3-flash", "https://openrouter.ai/api/v1", "or")
 
 
 def test_a_key_for_a_route_outside_the_table_never_opens_a_provider(
@@ -101,10 +98,14 @@ def test_review_model_pin_selects_in_set_route(tmp_path, monkeypatch):
     _clear_route_env(monkeypatch)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or")
     s = Settings.from_env(model="z-ai/glm-5.3-flash")
     assert s.model == "z-ai/glm-5.3-flash"
-    assert s.base_url == "https://integrate.api.nvidia.com/v1"
+    # the pin matches the OpenRouter group's first candidate: the whole group
+    # is promoted, never collapsed to the single pinned member
+    assert s.base_url == "https://openrouter.ai/api/v1"
     assert s.routes[0].model == "z-ai/glm-5.3-flash"
+    assert len(s.routes[0].models) == 4
     assert len(s.routes) > 1  # pinned primary still has the chain behind it
 
 

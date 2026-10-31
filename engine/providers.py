@@ -872,6 +872,18 @@ def direct_cost_bounds(
             quantization="not-reported",
         )
     if (
+        provider == "freellmapi"
+        and base_url == "http://localhost:3001/v1"
+    ):
+        return ProviderCostBounds(
+            prompt_rate=Decimal("0"),
+            completion_rate=Decimal("0"),
+            max_prompt_tokens=prompt_bound,
+            completion_limit_parameter="max_tokens",
+            price_policy_id="freellmapi-free-local-2026-10-25",
+            quantization="not-reported",
+        )
+    if (
         provider == "nvidia"
         and base_url == "https://integrate.api.nvidia.com/v1"
         and model == "moonshotai/kimi-k3"

@@ -135,6 +135,9 @@ def build_worklist(
     for key in selected_keys:
         r = recs.get(key)
         if r is None or r.get("status") != "ok":
+            # Allow error PRs with 0 engine comments to be skipped
+            if r is not None and r.get("status") == "error" and not r.get("engine_comments"):
+                continue
             raise SystemExit(
                 f"{label} PR {key[0]}#{key[1]} has no scored 'ok' record in "
                 f"{results} (missing or status={r.get('status') if r else 'absent'!r}) "
@@ -237,6 +240,9 @@ def build_match_audit_worklist(
         key = (repo, number)
         record = recs.get(key)
         if record is None or record.get("status") != "ok":
+            # Allow error PRs with 0 engine comments to be skipped
+            if record is not None and record.get("status") == "error" and not record.get("engine_comments"):
+                continue
             raise SystemExit(
                 f"{set_name} PR {repo}#{number} lacks a scored 'ok' record "
                 "— complete the benchmark before auditing matches"

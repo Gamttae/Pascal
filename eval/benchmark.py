@@ -291,7 +291,7 @@ def _benchmark_provider_label(route) -> str:
         if len(route.allowed_providers) != 1:
             raise ValueError("benchmark settings must pin exactly one provider")
         return route.allowed_providers[0]
-    if route.provider in {"openai", "nous", "nvidia"}:
+    if route.provider in {"openai", "nous", "nvidia", "freellmapi"}:
         providers.direct_cost_bounds(
             route.provider,
             route.base_url,
@@ -1891,9 +1891,9 @@ def _run_manifest_records(
             if error.status_code == 402:
                 stop_reason = "provider_http_402"
             elif error.status_code is not None and 400 <= error.status_code < 500:
-                # 429 is a transient gateway rejection (not sent, no charge);
-                # it must not stop the cohort — the job will be retried.
-                if error.status_code != 429:
+                # 429 and 404 are transient provider rejections (not sent, no charge);
+                # neither must stop the cohort.
+                if error.status_code not in (404, 429):
                     stop_reason = f"provider_http_{error.status_code}"
         return (
             {

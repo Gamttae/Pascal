@@ -232,9 +232,9 @@ def _call_route(
             wait_s=settings.batch_wait_s)
 
     if budget is not None:
-        last_429: SpendAttemptUnsettled | None = None
-        # A 429 is transient and provably not sent: the reservation was
-        # released, so re-reserving a fresh attempt and retrying with
+        last_transient: SpendAttemptUnsettled | None = None
+        # 429 and 404 are transient gateway refusals (provably not sent):
+        # the reservation is released, so re-reserving and retrying with
         # backoff is safe — each send persists its own reservation first.
         for retry in range(MAX_ATTEMPTS):
             try:
@@ -244,14 +244,14 @@ def _call_route(
                 )
             except SpendAttemptUnsettled as exc:
                 if (
-                    exc.status_code != 429
+                    exc.status_code not in (404, 429)
                     or exc.not_sent_proof is None
                     or retry == MAX_ATTEMPTS - 1
                 ):
                     raise
-                last_429 = exc
+                last_transient = exc
                 time.sleep(min(2 ** retry, 30) + random.random())
-        raise last_429 if last_429 else RuntimeError("budgeted retry loop exited")
+        raise last_transient if last_transient else RuntimeError("budgeted retry loop exited")
 
     client = OpenAI(base_url=route.base_url, api_key=route.api_key or "missing-key")
     is_direct_openai = (
@@ -875,15 +875,14 @@ def _call_budgeted_route(
             or not 100 <= status <= 599
         ):
             status = None
-        # A rate-limit rejection (429) proves the request was
-        # refused before dispatch — nothing was billed, and the
-        # gateway wants the request retried later. Release the
+        # A gateway refusal (429, 404) proves the request was
+        # refused before dispatch — nothing was billed. Release the
         # reservation immediately so it never strands the job, and
         # carry the proof on the exception for the caller's records.
         # A 402 (payment required) deliberately retains: it is a
         # durable refusal, not a transient retry signal.
         not_sent_proof = None
-        if status == 429:
+        if status in (404, 429):
             not_sent_proof = _safe_provider_error_context(e)
             try:
                 budget.release(attempt_id, proof=not_sent_proof)

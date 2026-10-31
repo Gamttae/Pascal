@@ -1165,7 +1165,7 @@ def test_week4_protocol_stops_when_version_store_query_fails(tmp_path):
 
 def test_week4_manifest_hash_guard_rejects_same_count_substitution(tmp_path):
     section = PLAN.read_text().split("### Authorized Week-4 fixed-set", 1)[1].split(
-        "## 4. The iteration harness", 1
+        "## Week 5 — repo-context arm", 1
     )[0]
     block_match = re.search(r"```bash\n(.*?)```", section, re.S)
     assert block_match
@@ -1212,7 +1212,7 @@ def test_verdict_union_aggregation_uses_atomic_noclobber(tmp_path):
         "### Authorized Week-4 fixed-set", 1
     )[0]
     fixed = text.split("### Authorized Week-4 fixed-set prompt-evidence experiment", 1)[1]
-    fixed = fixed.split("## 4. The iteration harness", 1)[0]
+    fixed = fixed.split("## Week 5 — repo-context arm", 1)[0]
     for section in (w35, full, fixed):
         blocks = re.findall(r"```bash\n(.*?)```", section, re.S)
         assert "set -o noclobber" in blocks[2]
@@ -1243,7 +1243,7 @@ def test_verdict_union_keeps_open_file_across_symlink_swap(tmp_path):
         "### Authorized Week-4 fixed-set", 1
     )[0]
     fixed = text.split("### Authorized Week-4 fixed-set prompt-evidence experiment", 1)[1]
-    fixed = fixed.split("## 4. The iteration harness", 1)[0]
+    fixed = fixed.split("## Week 5 — repo-context arm", 1)[0]
     cases = [
         (w35, "week35-openai-prompt-v2-blind-adjudication"),
         (full, "week4-full-v1-blind-adjudication"),
@@ -1296,7 +1296,7 @@ fi' DEBUG
 def test_week4_fixed_set_final_union_refuses_dangling_symlink(tmp_path):
     text = PLAN.read_text()
     section = text.split("### Authorized Week-4 fixed-set prompt-evidence experiment", 1)[1]
-    section = section.split("## 4. The iteration harness", 1)[0]
+    section = section.split("## Week 5 — repo-context arm", 1)[0]
     blocks = re.findall(r"```bash\n(.*?)```", section, re.S)
     assert len(blocks) == 3
     final_block = blocks[2]
@@ -1326,7 +1326,7 @@ def test_week4_fixed_set_final_union_refuses_dangling_symlink(tmp_path):
 
 def test_week4_fixed_set_protocol_pins_authorized_manifest_and_caps():
     section = PLAN.read_text().split("### Authorized Week-4 fixed-set", 1)[1].split(
-        "## 4. The iteration harness", 1
+        "## Week 5 — repo-context arm", 1
     )[0]
     blocks = re.findall(r"```bash\n(.*?)```", section, re.S)
     assert len(blocks) == 3, "fixed-set run and post-adjudication steps must be executable"
@@ -1360,7 +1360,7 @@ def test_week4_fixed_set_protocol_pins_authorized_manifest_and_caps():
 
 def test_week4_fixed_set_refuses_existing_store_version_before_budgeted_run(tmp_path):
     section = PLAN.read_text().split("### Authorized Week-4 fixed-set", 1)[1].split(
-        "## 4. The iteration harness", 1
+        "## Week 5 — repo-context arm", 1
     )[0]
     run_block = re.findall(r"```bash\n(.*?)```", section, re.S)[0]
     for package in ("eval", "delivery", "engine", "ingest"):
@@ -1430,7 +1430,7 @@ def test_week4_fixed_set_refuses_dangling_output_symlink_before_budgeted_run(
     tmp_path,
 ):
     section = PLAN.read_text().split("### Authorized Week-4 fixed-set", 1)[1].split(
-        "## 4. The iteration harness", 1
+        "## Week 5 — repo-context arm", 1
     )[0]
     run_block = re.findall(r"```bash\n(.*?)```", section, re.S)[0]
     for package in ("eval", "delivery", "engine", "ingest"):
@@ -1486,7 +1486,7 @@ def test_week4_fixed_set_refuses_dangling_output_symlink_before_budgeted_run(
 
 def test_week4_fixed_set_stops_if_store_versions_query_fails(tmp_path):
     section = PLAN.read_text().split("### Authorized Week-4 fixed-set", 1)[1].split(
-        "## 4. The iteration harness", 1
+        "## Week 5 — repo-context arm", 1
     )[0]
     run_block = re.findall(r"```bash\n(.*?)```", section, re.S)[0]
     for package in ("eval", "delivery", "engine", "ingest"):
@@ -1536,7 +1536,7 @@ def test_week4_fixed_set_stops_if_store_versions_query_fails(tmp_path):
 
 def test_week4_empty_retry_artifact_rejects_symlink_inserted_after_preflight(tmp_path):
     section = PLAN.read_text().split("### Authorized Week-4 fixed-set", 1)[1].split(
-        "## 4. The iteration harness", 1
+        "## Week 5 — repo-context arm", 1
     )[0]
     run_block = re.findall(r"```bash\n(.*?)```", section, re.S)[0]
     assert "set -o noclobber" in run_block

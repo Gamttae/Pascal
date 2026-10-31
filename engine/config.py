@@ -54,12 +54,44 @@ ROUTES: list[RouteSpec] = [
     #     "stepfun/step-5-preview:free",
     #     "NOUS_API_KEY",
     # ),
-    RouteSpec(
-        "nvidia",
-        "https://integrate.api.nvidia.com/v1",
-        "stepfun-ai/step-5-preview",
-        "NVIDIA_API_KEY",
+    #  RouteSpec(
+    #     "freellmapi",
+    #     "http://localhost:3001/v1",
+    #     "auto",
+    #     "FREELLMAPI_API_KEY",
+    # ),
+    # RouteSpec(
+    #     "nvidia",
+    #     "https://integrate.api.nvidia.com/v1",
+    #     "z-ai/glm-5.3-flash",
+    #     "NVIDIA_API_KEY",
+    # ),
+        RouteSpec(
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        [
+            "z-ai/glm-5.3-flash",
+            "deepseek/deepseek-v4.1-flash-1017",
+            "meta/muse-spark-1.3-contributor",
+            "anthropic/claude-haiku-5.5:batch",
+        ],
+        "OPENROUTER_API_KEY",
+        (),
     ),
+    # RouteSpec(
+    #     "openrouter",
+    #     "https://openrouter.ai/api/v1",
+    #     "deepseek/deepseek-v4.1-flash-1017",
+    #     "OPENROUTER_API_KEY",
+    #     (),
+    # ),
+    # RouteSpec(
+    #     "openrouter",
+    #     "https://openrouter.ai/api/v1",
+    #     "meta/muse-spark-1.3-contributor",
+    #     "OPENROUTER_API_KEY",
+    #     (),
+    # ),
     RouteSpec(
         "nvidia",
         "https://integrate.api.nvidia.com/v1",
@@ -73,12 +105,6 @@ ROUTES: list[RouteSpec] = [
         "NVIDIA_API_KEY",
     ),
     # RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-1017", "EXPERIENTIAL_API_KEY"),
-    RouteSpec(
-        "nvidia",
-        "https://integrate.api.nvidia.com/v1",
-        "z-ai/glm-5.3-flash",
-        "NVIDIA_API_KEY",
-    ),
     RouteSpec(
         "nvidia",
         "https://integrate.api.nvidia.com/v1",
@@ -98,21 +124,6 @@ ROUTES: list[RouteSpec] = [
     #     "nvidia/nemotron-3-ultra-550b-a55b",
     #     "NVIDIA_API_KEY",
     # ),
-    RouteSpec(
-        "openrouter",
-        "https://openrouter.ai/api/v1",
-        [
-            "z-ai/glm-5.3-flash",
-            # "deepseek/deepseek-v4.1-flash",
-            # "xiaomi/mimo-v2.6-flash",
-            "minimax/minimax-m3.1-flash:free",
-            "deepseek/deepseek-v4.1-flash-1017",
-            "meta/muse-spark-1.3-contributor",
-            "anthropic/claude-haiku-5.5:batch",
-        ],
-        "OPENROUTER_API_KEY",
-        (),
-    ),
 ]
 
 # Legacy single-route knobs (kept working: they pin the chain to one entry).

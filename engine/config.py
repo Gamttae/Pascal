@@ -301,6 +301,7 @@ class Settings:
     # and the answer is filed by a later reconcile.
     batch_wait_s: float = 1800.0
     repo_context: bool = False
+    verify: bool = False
 
     def __post_init__(self) -> None:
         for name in (
@@ -371,4 +372,5 @@ class Settings:
             ),
             repo_context=os.environ.get("REVIEW_REPO_CONTEXT", "false").lower()
             == "true",
+            verify=os.environ.get("REVIEW_VERIFY", "false").lower() == "true",
         )

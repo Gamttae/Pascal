@@ -73,7 +73,8 @@ def _apply_verification(
         if v == "confirmed" and ev in source_blobs:
             kept.append(c)
     if not kept:
-        return []
+        pr["verify_failed"] = True
+        return comments
     return kept
 
 

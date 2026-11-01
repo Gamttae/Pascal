@@ -2076,7 +2076,7 @@ Matched-pair audit 0/100 — pair verdicts missing `issue_id` fields, causing va
 ## Week 7 — combine verification + best tier + evidence-quote prompt
 
 **Option A (preferred) — complete pair audit, then combine best factors:**
-1. Fix pair audit: regenerate worklist with `issue_id` fields by modifying `scripts/adjudicate_worklist.py build_match_audit_worklist` to include the GT issue's `id` in each worklist row (it currently carries only the engine comment's `comment_index`; the matcher pairs by `issue_id` so the worklist must carry it forward). Re-run pair auditors with strict brief (same/different/ambiguous). This fixes the `issue_id` mismatch that blocked `validate-matched` in Week 6.
+1. Fix pair audit: the worklist already carries `issue_id` (via `build_match_audit_worklist`), but the pair auditors' verdicts omitted it. Re-run pair auditors with a strict brief that requires `issue_id` in every verdict row (matching the worklist's `issue_id`). This fixes the `issue_id` mismatch that blocked `validate-matched` in Week 6.
 2. If Arm V blind tp_rate 0.717 holds with full adjudication: combine verification + best tier (glm-5.3-flash — it maintained volume floors where DeepSeek did not) + evidence-quote prompt v7 (see below).
 3. If verification pass + best tier + v7 pushes true precision ≥ 0.85 AND noise ≤ 0.163: advance to Week 8 for corpus-scale eval.
 

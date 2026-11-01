@@ -311,6 +311,7 @@ class Settings:
     batch_wait_s: float = 1800.0
     repo_context: bool = False
     verify: bool = False
+    prompt_version: str = "v6"
 
     def __post_init__(self) -> None:
         for name in (
@@ -382,4 +383,5 @@ class Settings:
             repo_context=os.environ.get("REVIEW_REPO_CONTEXT", "false").lower()
             == "true",
             verify=os.environ.get("REVIEW_VERIFY", "false").lower() == "true",
+            prompt_version=os.environ.get("REVIEW_PROMPT_VERSION") or "v6",
         )

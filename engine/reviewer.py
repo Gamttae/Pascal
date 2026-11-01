@@ -7,7 +7,7 @@ import math
 from .client import chat
 from .config import Settings
 from .gate import apply_gate, filter_added_line_comments
-from .prompt import PROMPT_VERSION, build_messages
+from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, build_messages, SYSTEM_V7
 from .schema import Comment
 from .verify import VERIFY_PROMPT_VERSION, build_verify_messages
 
@@ -124,9 +124,13 @@ def to_comment(d: dict) -> Comment | None:
 
 def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     """pr: one record from data/prs.jsonl (title, body, files)."""
-    messages = build_messages(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
+    prompt_version = settings.prompt_version
+    if prompt_version == "v7":
+        messages = build_messages_v7(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
+    else:
+        messages = build_messages(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
     kwargs = {"budget": budget} if budget is not None else {}
-    text = chat(messages, settings, PROMPT_VERSION, **kwargs)
+    text = chat(messages, settings, prompt_version, **kwargs)
     comments = [c for c in (to_comment(d) for d in parse_findings(text)) if c is not None]
     comments, _ = filter_added_line_comments(comments, pr.get("files") or [])
     comments = sorted(

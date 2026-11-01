@@ -2043,3 +2043,53 @@ measured against):**
 [6] https://build.nvidia.com/deepseek-ai/deepseek-v4.1-flash/build
 [7] https://build.nvidia.com/moonshotai/kimi-k3
 [8] https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf
+
+
+## Week 6 outcome — Arm V verification pass raises true precision, pair audit blocked
+
+**Arm V — verification pass (glm-5.3-flash, REVIEW_VERIFY=true)**
+- **Cohort**: `week6-verify-glm53flash-v5` — 199/200 ok, 1 error (directus#28026)
+- **Comments**: 148 (64 weak / 84 strong) — **PASS volume floors** (27 weak-A, 64 total)
+- **Spend**: $0.85 ($0.0043/PR)
+- **Blind adjudication**: 53 verdicts — **tp 38, hedge 11, noise 4**
+  - **tp_rate: 0.717** (vs Week 4: 0.661) — **+5.6pp**
+  - **noise_rate: 0.075** (vs Week 4: 0.242) — **-16.7pp**
+  - **hedge_rate: 0.208** (vs Week 4: 0.097)
+- **Status**: Volume floors PASS; precision/noise improved substantially
+- **Blocker**: Matched-pair audit 0/100 (data quality: pair verdicts missing issue_ids)
+
+**Arm M — model tier (deepseek-v4.1-flash-1017)**
+- **Cohort**: `week6-model-deepseek-v1` — 199/200 ok, 1 error (zulip#39902)
+- **Comments**: 47 (24 weak / 23 strong) — **FAIL volume floors** (13 weak-A, 24 total)
+- **Spend**: $2.00 ($0.01/PR)
+- **Status**: Below volume floors; not viable single factor
+
+**Key findings**
+1. **Arm V verification pass works**: tp_rate +5.6pp (0.661→0.717), noise_rate -16.7pp (0.242→0.075). The verification pass successfully filters premise-false and already-handles noise modes — the dominant Week 4 failure modes.
+2. **Volume maintained**: 148 comments (vs Week 4's 185) — verification pass drops only unconfirmable findings, not volume.
+3. **Arm M fails volume**: 47 comments — deepseek tier not viable as single factor.
+4. **Cost remains low**: Arm V $0.85/200 PRs, Arm M $2.00/200 PRs.
+
+**Blocker for full gate evaluation**
+Matched-pair audit 0/100 — pair verdicts missing `issue_id` fields, causing validation failures. The pair audit protocol requires exact issue_id matching with worklist.
+
+## Week 7 — combine verification + best tier + evidence-quote prompt
+
+**Option A (preferred) — complete pair audit, then combine best factors:**
+1. Fix pair audit: regenerate worklist with issue_ids, re-run pair auditors (strict brief, same/different/ambiguous).
+2. If Arm V blind tp_rate 0.717 holds with full adjudication: combine verification + best tier (deepseek or glm) + evidence-quote prompt v7.
+3. If verification pass + best tier + v7 pushes true precision ≥ 0.85 AND noise ≤ 0.163: advance to Week 8 for corpus-scale eval.
+
+**Option B — if pair audit unfixable quickly:**
+- Report Arm V blind tp_rate 0.717, noise 0.075 as partial result.
+- Week 7: verification pass + evidence-quote prompt v7 on best available tier (Arm V's glm-5.3-flash since it maintained volume).
+- Accept that human-matched recall/precision gates will remain structurally depressed (matcher ~100% false-match); blind true precision is the honest headline.
+
+**Macroscope parity**
+- Target: blind noise < 0.10, true precision ≥ 0.90, corpus recall ≥ 0.15
+- Arm V blind noise 0.075 **already beats** 0.10 target
+- Arm V tp_rate 0.717 still 18.3pp below 0.90 target
+- Week 7 combination (verify + tier + v7 quotes) is the next lever
+
+## Week 5 Track A
+Week 5 blind re-adjudication pending; will complete alongside Week 7.

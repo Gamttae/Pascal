@@ -2076,20 +2076,22 @@ Matched-pair audit 0/100 — pair verdicts missing `issue_id` fields, causing va
 ## Week 7 — combine verification + best tier + evidence-quote prompt
 
 **Option A (preferred) — complete pair audit, then combine best factors:**
-1. Fix pair audit: regenerate worklist with issue_ids, re-run pair auditors (strict brief, same/different/ambiguous).
-2. If Arm V blind tp_rate 0.717 holds with full adjudication: combine verification + best tier (deepseek or glm) + evidence-quote prompt v7.
+1. Fix pair audit: regenerate worklist with `issue_id` fields by modifying `scripts/adjudicate_worklist.py build_match_audit_worklist` to include the GT issue's `id` in each worklist row (it currently carries only the engine comment's `comment_index`; the matcher pairs by `issue_id` so the worklist must carry it forward). Re-run pair auditors with strict brief (same/different/ambiguous). This fixes the `issue_id` mismatch that blocked `validate-matched` in Week 6.
+2. If Arm V blind tp_rate 0.717 holds with full adjudication: combine verification + best tier (glm-5.3-flash — it maintained volume floors where DeepSeek did not) + evidence-quote prompt v7 (see below).
 3. If verification pass + best tier + v7 pushes true precision ≥ 0.85 AND noise ≤ 0.163: advance to Week 8 for corpus-scale eval.
 
 **Option B — if pair audit unfixable quickly:**
 - Report Arm V blind tp_rate 0.717, noise 0.075 as partial result.
-- Week 7: verification pass + evidence-quote prompt v7 on best available tier (Arm V's glm-5.3-flash since it maintained volume).
+- Week 7: verification pass + evidence-quote prompt v7 on glm-5.3-flash (the tier that maintained volume floors).
 - Accept that human-matched recall/precision gates will remain structurally depressed (matcher ~100% false-match); blind true precision is the honest headline.
+
+**Evidence-quote prompt v7 (new):** a prompt version that requires every finding to quote the exact source line(s) from the supplied diff or context that ground the finding; the parser mechanically checks quote existence in the supplied source blobs and discards findings whose quote is absent. Implementation: new `PROMPT_VERSION = "v7"` in `engine/prompt.py`; add quote-existence guard in `engine/reviewer.py` (parallel to verification's quote check). Estimated build: half day.
 
 **Macroscope parity**
 - Target: blind noise < 0.10, true precision ≥ 0.90, corpus recall ≥ 0.15
-- Arm V blind noise 0.075 **already beats** 0.10 target
+- Arm V blind noise 0.075 **already beats** 0.10 target (on 53-verdict sample; full-corpus confirmation pending Week 8)
 - Arm V tp_rate 0.717 still 18.3pp below 0.90 target
-- Week 7 combination (verify + tier + v7 quotes) is the next lever
+- Week 7 combination (verify + best tier + v7 quotes) is the next lever
 
-## Week 5 Track A
+**Week 5 Track A**
 Week 5 blind re-adjudication pending; will complete alongside Week 7.

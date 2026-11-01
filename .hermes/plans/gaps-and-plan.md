@@ -2057,9 +2057,10 @@ measured against):**
   - **hedge_rate: 0.208** (vs Week 4: 0.097)
 - **Status**: Volume floors PASS; precision/noise improved substantially
 - **Blocker**: Matched-pair audit 0/100 (data quality: pair verdicts missing issue_ids)
+- **Provider note**: "Sail Research" is an upstream provider on OpenRouter; `--provider-only "Sail Research"` pins to that upstream. It is not a `RouteSpec` entry in `engine/config.py` but a dynamic provider selection at call time.
 
 **Arm M — model tier (deepseek-v4.1-flash-1017)**
-- **Cohort**: `week6-model-deepseek-v1` — 199/200 ok, 1 error (zulip#39902)
+- **Cohort**: `week6-model-deepseek-v1` — 200/200 ok, 0 errors
 - **Comments**: 47 (24 weak / 23 strong) — **FAIL volume floors** (13 weak-A, 24 total)
 - **Spend**: $2.00 ($0.01/PR)
 - **Status**: Below volume floors; not viable single factor

@@ -90,6 +90,46 @@ def parse_findings(text: str) -> list[dict]:
     return [d for d in data if isinstance(d, dict)]
 
 
+def parse_findings_v7(text: str, pr: dict) -> list[dict]:
+    """Parse v7 findings with verbatim evidence_quote validation.
+
+    v7 requires every finding to include an 'evidence_quote' field that
+    appears verbatim in the supplied diff or source_context. Findings
+    without a valid quote are discarded.
+    """
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end <= start:
+        return []
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+
+    # Build source blobs from diff + context for verbatim check
+    source_blobs = []
+    for f in pr.get("files", []):
+        if f.get("patch"):
+            source_blobs.append(f["patch"])
+        if f.get("context"):
+            source_blobs.append(f["context"])
+    source_text = "\n".join(source_blobs)
+
+    valid = []
+    for d in data:
+        if not isinstance(d, dict):
+            continue
+        ev = d.get("evidence_quote")
+        if not isinstance(ev, str) or not ev.strip():
+            continue
+        # Verbatim check: quote must appear in source text
+        if ev not in source_text:
+            continue
+        valid.append(d)
+    return valid
+
+
 def to_comment(d: dict) -> Comment | None:
     """Map one raw model dict to a Comment, clamping junk values."""
     path = d.get("path")
@@ -131,7 +171,10 @@ def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
         messages = build_messages(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
     kwargs = {"budget": budget} if budget is not None else {}
     text = chat(messages, settings, prompt_version, **kwargs)
-    comments = [c for c in (to_comment(d) for d in parse_findings(text)) if c is not None]
+    if prompt_version == "v7":
+        comments = [c for c in (to_comment(d) for d in parse_findings_v7(text, pr)) if c is not None]
+    else:
+        comments = [c for c in (to_comment(d) for d in parse_findings(text)) if c is not None]
     comments, _ = filter_added_line_comments(comments, pr.get("files") or [])
     comments = sorted(
         apply_gate(comments, settings.min_confidence, settings.allow_nits),

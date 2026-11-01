@@ -568,7 +568,7 @@ def validate(worklist: list[dict], verdict_rows: list[dict]) -> list[str]:
             errors.append(
                 f"verdict title does not match worklist identity on "
                 f"{v['repo']}#{v['number']} index={v['comment_index']}: "
-                f"{v.get('title')!r}"
+                f"{expected_titles[key]!r} (wl) vs {v.get('title')!r} (v)"
             )
         if key in expected_refs:
             base_sha, head_sha = expected_refs[key]

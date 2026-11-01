@@ -7,7 +7,7 @@ import math
 from .client import chat
 from .config import Settings
 from .gate import apply_gate, filter_added_line_comments
-from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, build_messages, SYSTEM_V7
+from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, build_messages, build_messages_v7, SYSTEM_V7
 from .schema import Comment
 from .verify import VERIFY_PROMPT_VERSION, build_verify_messages
 

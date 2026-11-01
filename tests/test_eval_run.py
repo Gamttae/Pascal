@@ -41,6 +41,7 @@ def _write_prs(tmp_path):
 def test_run_writes_report_and_log(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NVIDIA_API_KEY", "test-only-key")
+    monkeypatch.setenv("REVIEW_PROMPT_VERSION", "v6")
     _write_prs(tmp_path)
     payload = json.dumps(
         [

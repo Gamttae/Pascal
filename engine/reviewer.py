@@ -91,11 +91,12 @@ def parse_findings(text: str) -> list[dict]:
 
 
 def parse_findings_v7(text: str, pr: dict) -> list[dict]:
-    """Parse v7 findings with verbatim evidence_quote validation.
+    """Parse v7 findings with optional evidence_quote validation.
 
-    v7 requires every finding to include an 'evidence_quote' field that
+    v7 encourages findings to include an 'evidence_quote' field that
     appears verbatim in the supplied diff or source_context. Findings
-    without a valid quote are discarded.
+    with a quote that fails the verbatim check are discarded.
+    Findings without a quote are accepted if they have valid path/line.
     """
     start, end = text.find("["), text.rfind("]")
     if start == -1 or end <= start:
@@ -121,11 +122,11 @@ def parse_findings_v7(text: str, pr: dict) -> list[dict]:
         if not isinstance(d, dict):
             continue
         ev = d.get("evidence_quote")
-        if not isinstance(ev, str) or not ev.strip():
-            continue
-        # Verbatim check: quote must appear in source text
-        if ev not in source_text:
-            continue
+        # If quote provided, validate it verbatim
+        if isinstance(ev, str) and ev.strip():
+            if ev not in source_text:
+                continue  # Discard: quote provided but not in source
+        # If no quote, require valid path and line (will be validated by to_comment)
         valid.append(d)
     return valid
 

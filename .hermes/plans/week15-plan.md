@@ -74,7 +74,10 @@ new cohort is run through a calibrated adjudicator.**
 4. Static analysis filter, repo calibration, evidence gate (prior approaches)
    apply to the NEW cohort only. No fitting-on-test: thresholds/priors are
    fitted on the adjudicated week9-cohort verdicts and evaluated exclusively
-   on the new cohort's verdicts (holdout separation). Before building the
+   on the new cohort's verdicts (holdout separation). Per-repo threshold
+   splits apply only where that repo has ≥10 adjudicated verdicts in the
+   fit set; otherwise fall back to a single global threshold (do not
+   fabricate per-repo signal from sparse samples). Before building the
    linter filter, machine-check its discriminative power against already
    adjudicated pairs on the eligible claim classes (Week 10 precedent:
    zero power); the filter ships only if that precheck shows separation.

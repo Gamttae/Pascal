@@ -1,4 +1,42 @@
-# Week 15 Plan: Closing the Gap to Macroscope Benchmarks
+# Week 15 Plan: Fix the Instrument Before Reading the Gauge
+
+## CRITICAL FINDING (2026-11-06, supersedes all prior trajectory)
+
+No new engine cohort has been run since the week9 GLM run
+(`week9-verify-v6-glm53flash-v1-complete.jsonl`, Nov 2). Weeks 10-14 blind and
+matched worklists are **byte-identical** (md5-verified) regenerations from that
+one cohort. The reported week-over-week trajectory was re-adjudication of the
+SAME 31 blind comments and SAME 101 matched pairs — i.e. adjudicator noise,
+not engine change:
+
+- Same 31 comments scored: w10 0.355, w11 0.677, w12 0.677, w13 0.387, w14 0.710
+- Same 101 pairs scored: w13 25 same/16 ambiguous, w14 41 same/0 ambiguous
+- The Week 13 "regression" and Week 14 "restoration" were measurement artifacts
+  of different subagent adjudication waves (one wave wrote 12 all-ambiguous
+  shard-03 verdicts and another later re-audited the same shard to 2/10; a
+  stale path-matching subagent silently overwrote a completed semantic audit).
+
+**Implication: every precision/agreement figure since week 9 measures the
+adjudicator, not the engine. Do not compare against Macroscope targets until a
+new cohort is run through a calibrated adjudicator.**
+
+## Week 15 Actions (re-ranked)
+
+1. **Re-adjudicate poisoned shards** (semantic, source-grounded per brief):
+   week13 shard-03 (12 all-ambiguous) and shard-05 (path-match);
+   week14 shard-03 and shard-04 (path-match). week13/14 shard-08 already
+   re-audited by hand against fetched head source (2 same / 10 different).
+2. **Calibrate the adjudicator**: duplicate-adjudicate 15 blind comments and
+   20 matched pairs with two independent subagent waves; report inter-wave
+   agreement. Trust any metric only if retest agreement >= 80%; otherwise fix
+   the brief (tighter same/different definitions) before spending on cohorts.
+3. **Run a genuinely new cohort** (new 200-PR window and/or the DeepSeek arm)
+   with the pinned manifest; only its worklists are valid inputs to targets.
+4. Static analysis filter, repo calibration, evidence gate (prior approaches)
+   apply to the NEW cohort, evaluated against adjudicator-noise tolerance from
+   step 2 — a +5pp target is meaningless while the instrument wanders +-16pp.
+
+## Prior Analysis (retained for the new-cohort baseline)
 
 ## Current State vs. Macroscope Targets
 

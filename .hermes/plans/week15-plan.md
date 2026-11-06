@@ -26,14 +26,24 @@ new cohort is run through a calibrated adjudicator.**
 
 ## Week 15 Actions (re-ranked)
 
-1. **Re-adjudicate poisoned shards** (semantic, source-grounded per brief):
-   week13 shard-03 (12 all-ambiguous) and shard-05 (path-match);
-   week14 shard-03 and shard-04 (path-match). week13/14 shard-08 already
-   re-audited by hand against fetched head source (2 same / 10 different).
-2. **Calibrate the adjudicator**: duplicate-adjudicate 15 blind comments and
-   20 matched pairs with two independent subagent waves; report inter-wave
-   agreement. Trust any metric only if retest agreement >= 80%; otherwise fix
-   the brief (tighter same/different definitions) before spending on cohorts.
+1. **Re-adjudicate poisoned shards** — dispatch deleg_83b1ae06 IN FLIGHT (2026-11-06).
+   Final inventory: week13 and week14 matched shards are byte-identical copies;
+   week14-matched-audit is the canonical dir, week13's copies are moot.
+   Poisoned: week14 shard-03, 04, 09 (path-membership "same" verdicts, ~30
+   inflated `same` of the 41 in the validated union) — being replaced from
+   `poisoned-wave-backup/` originals preserved; week13 shard-03 (12 all-ambig)
+   and 05 (path-match) superseded by the canonical dir. Clean waves: 05 (11
+   different, semantic), 06 (3/9/0), 07 (2/10/0, source-verified), 08 (2/10,
+   hand-audited). Root cause fixed: terse child dispatches let children copy
+   the repo-root path-matching scripts (since archived); the full brief is now
+   git-tracked at `week14-matched-audit/pair-auditor-brief.md` (local
+   fetched/ only, network forbidden, path-membership explicitly forbidden)
+   and every dispatch must point at it.
+2. **Calibrate the adjudicator** — IN FLIGHT: independent second-wave audit of
+   shard-06 in `week14-matched-calib/` vs the accepted week14 shard-06
+   (3 same/9 different). Per-pair agreement there is the first clean
+   inter-wave noise estimate; gate all later metrics on >= 80% retest
+   agreement, else tighten the brief before spending on cohorts.
 3. **Run a genuinely new cohort** (new 200-PR window and/or the DeepSeek arm)
    with the pinned manifest; only its worklists are valid inputs to targets.
 4. Static analysis filter, repo calibration, evidence gate (prior approaches)

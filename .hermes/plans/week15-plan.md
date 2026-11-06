@@ -15,6 +15,11 @@ not engine change:
   (child claim) vs 8/2/2 (on-disk wave); shard-02 11/1/0 vs 12/0/0; shard-03
   4/1/2 vs 2/1/4. Raw rows of the losing wave are unrecoverable (transcript
   truncation), so waves must be preserved as files at write time, not re-harvested.
+- Matched-wave flip with stated cause: pytest#15011/ci0 judged `different` in
+  week13 vs `same` in the week14 wave; the week14 auditor grounded it in the GT
+  anchor (lc9 at line 162, two lines from the engine comment) — evidence
+  quality, not randomness, but it confirms per-pair inter-wave rates must be
+  measured (calib twin of shard-06 in progress).
 - The Week 13 "regression" and Week 14 "restoration" were measurement artifacts
   of different subagent adjudication waves (one wave wrote 12 all-ambiguous
   shard-03 verdicts and another later re-audited the same shard to 2/10; a

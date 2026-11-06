@@ -31,6 +31,11 @@ comment_index, path, line, title, body, confidence.
    - New-vs-preexisting: the defect must be introduced or left by THIS diff
      at head, not a preexisting unrelated condition the comment misattributed.
 3. Verdict:
+   - Where the claim is about RUNTIME/rendered behavior (template output,
+     import resolution, warning duplication, signal handling), EXECUTE a
+     minimal probe reproducing it (python/jinja2/node snippet in scratch)
+     and quote the probe result in evidence; a static reading that a
+     renderable claim "would" fail is not tp/noise-grade evidence.
    - tp — defect real at head, traced, mechanism holds.
    - noise — premise false / already handled / unreachable / stale-vs-head /
      fabricated. Say which in evidence.

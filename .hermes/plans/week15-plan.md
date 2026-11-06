@@ -57,6 +57,14 @@ new cohort is run through a calibrated adjudicator.**
    (lost-transcript chain) — archived to `superseded-waves/` and being
    re-judged fresh under the new tracked `blind-judge-brief.md`
    (deleg_f6b2e039); report blind precision only after it lands.
+   Blind-side calibration (week13 wave vs the source-probed week14 wave on the
+   identical 19 shard-01/03 comments): **12/19 = 0.63 — FAILS the 0.80 gate**
+   (shard-01 0.83, shard-03 0.29; five flips incl. tp->noise on a claim the
+   week14 wave refuted by executing the jinja2 template). The week14 wave is
+   accepted as best-evidenced (executed probes, concrete refutations), but
+   blind precision must be reported as a range until a probe-mandating brief
+   re-raises wave agreement >= 80%; the matched-side 83% does not transfer —
+   pair-auditing and blind defect-verification are different instruments.
 3. **Run a genuinely new cohort** (new 200-PR window and/or the DeepSeek arm)
    with the pinned manifest; only its worklists are valid inputs to targets.
 4. Static analysis filter, repo calibration, evidence gate (prior approaches)

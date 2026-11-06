@@ -142,6 +142,7 @@ new cohort is run through a calibrated adjudicator.**
   - Per-file timeout (e.g., 10s), output cap (1MB), memory cap (RLIMIT_AS=512MB on Linux; skip on macOS where unreliable), network deny
   - Run in temp dir with no network, no repo config
   - **Symlink safety**: resolve symlinks and copy only regular files to temp dir before linting
+  - **Version policy**: pin for reproducibility, but treat the pinned versions as a floor to bump — do not let the pin freeze in parser CVEs; re-evaluate quarterly against current releases.
   - **Auto-noise rule**: exact (file, line-range, diagnostic-code) match — engine cites a specific location as buggy with a **lint-detectable claim** (e.g., unused import, syntax error, style violation); linter runs clean on that exact location (no diagnostic for the claimed issue type) → auto-noise; linter output at other lines ignored
     - *Example*: engine claims "unused import at src/foo.py:42", linter reports **no issue** at src/foo.py:42 → auto-noise (engine is wrong); linter reports issue at line 100 → ignored
     - Scope limitation: only auto-noises claims about **lint-detectable** issues (syntax, style, imports); does NOT apply to logic bugs, algorithm errors, security vulnerabilities — for those the linter will be silent and the claim remains unaffected

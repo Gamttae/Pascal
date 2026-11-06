@@ -124,7 +124,7 @@ new cohort is run through a calibrated adjudicator.**
 
 | # | Approach | Precision Δ | Recall Δ | Cost | Effort | Notes |
 |---|----------|-------------|----------|------|--------|-------|
-| **1** | **Static analysis filter** (ruff/pyflakes on cited files) | +5-8pp | ↔ | +30% tokens | Low | Highest ROI, parse-only, no RCE risk (with hardening) |
+| **1** | **Static analysis filter** (ruff/pyflakes on cited files) | +5-8pp | ↔ | +CPU wall-clock (local), not tokens | Low | Highest ROI, parse-only, no RCE risk (with hardening) |
 | **2** | **Repo-specific confidence calibration** | ↔ | ↔ (branch-split) | Same | Low | Lowers threshold (0.45) for high-confidence repos → adds recall at precision cost; raises (0.65) on low-confidence repos → reduces noise, cuts recall. Net recall effect is repo-mix dependent, not signed. |
 | **3** | **Evidence quality gate** (stricter evidence requirements) | +3-5pp | ↔ | Same | Low | Reject vague evidence |
 | **4** | **Selective repo context** (only high-confidence repos) | +3-5pp | +5-8pp | +20% tokens | Medium | Re-enable context selectively |
@@ -138,17 +138,32 @@ new cohort is run through a calibrated adjudicator.**
 - **No ESLint** — repo-supplied eslint.config.js is executable JS and poses RCE risk on untrusted PRs
 - **Hardening for ruff/pyflakes**:
   - Pin tool versions (e.g., `ruff==0.3.0`, `pyflakes==3.1.0`)
-  - **ruff**: run with `--isolated` (ignore repo config); **pyflakes**: run as `python -m pyflakes <file>` in temp dir (no config loading, no --isolated needed)
+  - **ruff**: run with `--isolated` (ignore repo config), cwd = the temp dir
+    containing only the copied regular file, so ruff's module-resolution
+    walk is bounded to that dir; **pyflakes**: run as `python -m pyflakes
+    <file>` in the same temp dir (no config loading, no --isolated needed;
+    pyflakes parses the single file — pin the interpreter environment so
+    transitive imports like pycodestyle do not influence results)
   - Per-file timeout (e.g., 10s), output cap (1MB), memory cap (RLIMIT_AS=512MB on Linux; skip on macOS where unreliable), network deny
   - Run in temp dir with no network, no repo config
   - **Symlink safety**: resolve symlinks and copy only regular files to temp dir before linting
   - **Version policy**: pin for reproducibility, but treat the pinned versions as a floor to bump — do not let the pin freeze in parser CVEs; re-evaluate quarterly against current releases.
-  - **Auto-noise rule**: exact (file, line-range, diagnostic-code) match — engine cites a specific location as buggy with a **lint-detectable claim** (e.g., unused import, syntax error, style violation); linter runs clean on that exact location (no diagnostic for the claimed issue type) → auto-noise; linter output at other lines ignored
-    - *Example*: engine claims "unused import at src/foo.py:42", linter reports **no issue** at src/foo.py:42 → auto-noise (engine is wrong); linter reports issue at line 100 → ignored
-    - Scope limitation: only auto-noises claims about **lint-detectable** issues (syntax, style, imports); does NOT apply to logic bugs, algorithm errors, security vulnerabilities — for those the linter will be silent and the claim remains unaffected
-    - Linter failures (timeout, crash, config error) → hedge
-    - Note: auto-noise is precision-only; recall-neutral by construction (rejects comments the engine already produced); only applies to the lint-eligible subset of claims
-- Conservative: linter failure → hedge (not noise)
+  - **Auto-noise rule** (lint-detectable claims ONLY): engine cites a specific
+    location asserting a lint-detectable defect (unused import F401, undefined
+    name F821, syntax error) and the pinned tool runs clean at that exact
+    (file, line, code) with NO such diagnostic → auto-noise (the linter
+    disproves the specific claim). If the tool reports the SAME diagnostic
+    there, that CORROBORATES the claim — verdict unchanged (not noise). For
+    all non-lint claims (logic, security, algorithm, concurrency) the linter
+    can never disprove the claim, so the rule does not fire and the verdict
+    is unchanged. Linter failures (timeout, crash, config error) → hedge.
+  - Note: applies only to the lint-eligible subset; precision-only, recall-
+    neutral by construction. It ships only if the precheck (action 4) shows
+    discriminative power on adjudicated pairs — Week 10 showed zero, so a
+    "this-should-work" rationale is not sufficient.
+- Run lint on the exact PR-head blob the engine was scored against (fetch
+  via the pinned SHA / git show), not a working-tree file — otherwise line
+  drift makes every (file,line) match false.
 - Expected: +5-8pp precision, noise reduction
 
 **Secondary: Repo-specific confidence calibration (2)**

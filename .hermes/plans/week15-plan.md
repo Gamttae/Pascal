@@ -11,6 +11,10 @@ not engine change:
 
 - Same 31 comments scored: w10 0.355, w11 0.677, w12 0.677, w13 0.387, w14 0.710
 - Same 101 pairs scored: w13 25 same/16 ambiguous, w14 41 same/0 ambiguous
+- Direct wave-vs-wave on the identical week14 blind shards: shard-01 10-tp/0-0
+  (child claim) vs 8/2/2 (on-disk wave); shard-02 11/1/0 vs 12/0/0; shard-03
+  4/1/2 vs 2/1/4. Raw rows of the losing wave are unrecoverable (transcript
+  truncation), so waves must be preserved as files at write time, not re-harvested.
 - The Week 13 "regression" and Week 14 "restoration" were measurement artifacts
   of different subagent adjudication waves (one wave wrote 12 all-ambiguous
   shard-03 verdicts and another later re-audited the same shard to 2/10; a

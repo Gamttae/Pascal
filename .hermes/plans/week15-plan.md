@@ -31,7 +31,7 @@ new cohort is run through a calibrated adjudicator.**
 
 ## Week 15 Actions (re-ranked)
 
-1. **Re-adjudicate poisoned shards** — dispatch deleg_83b1ae06 IN FLIGHT (2026-11-06).
+1. **Re-adjudicate poisoned shards** — DONE (2026-11-06, deleg_83b1ae06).
    Final inventory: week13 and week14 matched shards are byte-identical copies;
    week14-matched-audit is the canonical dir, week13's copies are moot.
    Poisoned: week14 shard-03, 04, 09 (path-membership "same" verdicts, ~30
@@ -44,11 +44,15 @@ new cohort is run through a calibrated adjudicator.**
    git-tracked at `week14-matched-audit/pair-auditor-brief.md` (local
    fetched/ only, network forbidden, path-membership explicitly forbidden)
    and every dispatch must point at it.
-2. **Calibrate the adjudicator** — IN FLIGHT: independent second-wave audit of
-   shard-06 in `week14-matched-calib/` vs the accepted week14 shard-06
-   (3 same/9 different). Per-pair agreement there is the first clean
-   inter-wave noise estimate; gate all later metrics on >= 80% retest
-   agreement, else tighten the brief before spending on cohorts.
+2. **Calibrate the adjudicator** — DONE (2026-11-06). Independent twin audit of
+   shard-06 under the hardened brief vs the accepted wave: per-pair agreement
+   **10/12 = 83.3% >= 80% gate — PASS**. Both disagreements are borderline
+   same/different pairs (kedro#5561/ci0, polars#17324/ci0); evidence quality on
+   both sides was concrete and source-grounded. Under this brief the canonical
+   matched union re-validates at **24 same / 77 different / 0 ambiguous
+   (23.8%)**; per-pair noise implies ~±4 `same` on a 101-pair union — far
+   tighter than the pre-calibration ±16pp swings. Marginal `same` calls within
+   the noise band must be reported as a range, not a point.
 3. **Run a genuinely new cohort** (new 200-PR window and/or the DeepSeek arm)
    with the pinned manifest; only its worklists are valid inputs to targets.
 4. Static analysis filter, repo calibration, evidence gate (prior approaches)

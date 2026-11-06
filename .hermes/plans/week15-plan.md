@@ -67,11 +67,24 @@ new cohort is run through a calibrated adjudicator.**
    pair-auditing and blind defect-verification are different instruments.
 3. **Run a genuinely new cohort** (new 200-PR window and/or the DeepSeek arm)
    with the pinned manifest; only its worklists are valid inputs to targets.
+   The new blind set must be sized to resolve the effects claimed (n=31
+   resolves nothing finer than ~±8pp — pool adjudicated verdicts or enlarge
+   the set), and rollback triggers may only fire on measurements from a
+   calibrated instrument over a stated window.
 4. Static analysis filter, repo calibration, evidence gate (prior approaches)
-   apply to the NEW cohort, evaluated against adjudicator-noise tolerance from
-   step 2 — a +5pp target is meaningless while the instrument wanders +-16pp.
+   apply to the NEW cohort only. No fitting-on-test: thresholds/priors are
+   fitted on the adjudicated week9-cohort verdicts and evaluated exclusively
+   on the new cohort's verdicts (holdout separation). Before building the
+   linter filter, machine-check its discriminative power against already
+   adjudicated pairs on the eligible claim classes (Week 10 precedent:
+   zero power); the filter ships only if that precheck shows separation.
 
 ## Prior Analysis (retained for the new-cohort baseline)
+
+> **SUPERSEDED (2026-11-06):** every figure below measures the pre-calibration
+> instrument. Matched agreement on the canonical week9 cohort is 23.8% ± 4pp
+> (24 same / 101), not 50.5%; blind precision is a range, not 71%. Retained
+> only as the methodology baseline the new cohort is compared against.
 
 ## Current State vs. Macroscope Targets
 

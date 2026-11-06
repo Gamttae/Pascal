@@ -53,6 +53,10 @@ new cohort is run through a calibrated adjudicator.**
    (23.8%)**; per-pair noise implies ~±4 `same` on a 101-pair union — far
    tighter than the pre-calibration ±16pp swings. Marginal `same` calls within
    the noise band must be reported as a range, not a point.
+   Blind side: week14 blind shard-02 was a hand-reconstructed 12/12-tp file
+   (lost-transcript chain) — archived to `superseded-waves/` and being
+   re-judged fresh under the new tracked `blind-judge-brief.md`
+   (deleg_f6b2e039); report blind precision only after it lands.
 3. **Run a genuinely new cohort** (new 200-PR window and/or the DeepSeek arm)
    with the pinned manifest; only its worklists are valid inputs to targets.
 4. Static analysis filter, repo calibration, evidence gate (prior approaches)

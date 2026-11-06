@@ -65,6 +65,17 @@ new cohort is run through a calibrated adjudicator.**
    blind precision must be reported as a range until a probe-mandating brief
    re-raises wave agreement >= 80%; the matched-side 83% does not transfer —
    pair-auditing and blind defect-verification are different instruments.
+   Update (deleg_f6b2e039, strict+probe brief): shard-02 settled at 8 tp /
+   1 hedge / 3 noise (vs an archived 12-tp reconstruction, 8/12 agreement);
+   validated 31-row blind union is **18 tp / 4 hedge / 9 noise = 58.1%**
+   (fixed-31). The three demotions are each probe-refuted premises
+   (typing.get_origin on List returns `list` not None; cargo fixture's
+   leading newline puts `println!` on line 4 so the breakpoint is correct;
+   sklearn decorator governed `cluster_optics_xi`, not `cluster_optics_dbscan`,
+   and `Integral(1,∞,neither)` ≡ the old interval) — evidence-grade flips,
+   not hedging. No second probe-brief twin has been run, so **blind precision
+   is still a range, not a point**: 58.1% (this wave) bounded by the 63%
+   cross-wave gate failure until a twin probe wave passes >= 80%.
 3. **Run a genuinely new cohort** (new 200-PR window and/or the DeepSeek arm)
    with the pinned manifest; only its worklists are valid inputs to targets.
    The new blind set must be sized to resolve the effects claimed (n=31

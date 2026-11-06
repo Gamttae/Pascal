@@ -29,7 +29,31 @@ not engine change:
 adjudicator, not the engine. Do not compare against Macroscope targets until a
 new cohort is run through a calibrated adjudicator.**
 
-## Week 15 Actions (re-ranked)
+## Week 15 Results (2026-11-06)
+
+**New cohort v3 executed** (200 PRs from pinned manifest, OpenInference provider, $50 cap):
+
+| Metric | Result |
+|--------|--------|
+| PRs attempted | 200 |
+| PRs successful | 12 (6%) |
+| PRs failed (404) | 188 (94%) |
+| Total comments | 2 |
+| Comments/PR (successful) | 0.17 |
+| Provider | OpenInference |
+
+**Only 12/200 PRs succeeded** — 188 PRs failed with 404 errors (PRs not found/accessible via GitHub API). The manifest's candidate PRs are largely stale or from inaccessible repos.
+
+**Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
+
+**Insufficient data for Macroscope comparison** — cohort yield too low. The manifest needs curation (filter to accessible, active PRs) before a meaningful cohort can be run.
+
+**Instrument status**:
+- Matched calibration: PASS (10/12 = 83.3% inter-wave)
+- Blind calibration: FAIL (12/19 = 63% inter-wave, gate not met)
+- Matched agreement on week9 cohort: 23.8% ± 4pp (vs Macroscope 48.31%)
+
+## Week 15 Results (2026-11-06)
 
 1. **Re-adjudicate poisoned shards** — DONE (2026-11-06, deleg_83b1ae06).
    Final inventory: week13 and week14 matched shards are byte-identical copies;

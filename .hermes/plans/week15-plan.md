@@ -78,6 +78,9 @@ new cohort is run through a calibrated adjudicator.**
    linter filter, machine-check its discriminative power against already
    adjudicated pairs on the eligible claim classes (Week 10 precedent:
    zero power); the filter ships only if that precheck shows separation.
+   Approaches are NOT additively credited: the linter filter and evidence
+   gate overlap on vague-comment classes, so ship them one at a time with
+   the new cohort measured between each, never as a combined +Npp claim.
 
 ## Prior Analysis (retained for the new-cohort baseline)
 

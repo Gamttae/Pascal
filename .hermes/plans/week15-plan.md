@@ -95,7 +95,7 @@ new cohort is run through a calibrated adjudicator.**
 |--------|---------|------------------------|-----|
 | Blind precision | 71.0% (22/31) | 78.4% | -7.4pp |
 | Recall (not measured) | — | 76.4% | Unknown |
-| Detection rate (matched) | 50.5% | 48.31% | ✅ +2.2pp |
+| Detection rate (matched) | 50.5% | 48.31% | not comparable (levels differ) |
 | Comments/PR (noise proxy) | 2.0 | 2.55 | ✅ |
 | Cost/review | ~$0.0005 | $0.95 avg | ✅ 1,900x cheaper |
 
@@ -112,9 +112,9 @@ new cohort is run through a calibrated adjudicator.**
 - We only measure precision on engine comments; recall on ground-truth bugs unknown
 - Need recall measurement protocol
 
-**Tertiary gap: Detection rate (+2.2pp above GLM 5.3 max tool)**
+**Tertiary gap: Detection rate**
 - Our matched agreement: 50.5% vs Macroscope 48.31% (tool-level)
-- Actually ahead on this metric ✅
+- Comment-level vs tool-level — **not comparable**; no claim either way
 
 ## Ranked Approaches for Week 15
 
@@ -154,7 +154,9 @@ new cohort is run through a calibrated adjudicator.**
 
 **Tertiary: Evidence quality gate (3)**
 - Reject evidence without file paths/line numbers
-- Require actual quoted snippets (min 10 chars)
+- Require verbatim snippet match: quoted evidence must appear in the cited
+  file at the cited lines (a length floor is free to satisfy and enforces
+  nothing)
 - Auto-flag generic phrases as insufficient
 
 ## Week 15 Actions

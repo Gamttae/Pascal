@@ -104,6 +104,7 @@ new cohort is run through a calibrated adjudicator.**
 **Primary gap: Precision (-7.4pp to GLM 5.3 max)**
 - Current: 71.0% (22 TP, 3 hedge, 6 noise)
 - Need: +7.4pp to reach 78.4%
+- **Denominator convention: fixed-31 (baseline 22/31 = 71.0%).** Noise-reduction-only gains materialize post-filter (22/28 = 78.6%); hedge-conversion-only would be 25/31 = 80.6%. Any post-baseline figure must state its denominator or it is not comparable to 78.4%.
 - Current noise: 19.4% (6/31) — above target bar (≤15%)
 - Current hedge: 9.7% (3/31) — convertible to TP with better evidence
 
@@ -121,7 +122,7 @@ new cohort is run through a calibrated adjudicator.**
 | # | Approach | Precision Δ | Recall Δ | Cost | Effort | Notes |
 |---|----------|-------------|----------|------|--------|-------|
 | **1** | **Static analysis filter** (ruff/pyflakes on cited files) | +5-8pp | ↔ | +30% tokens | Low | Highest ROI, parse-only, no RCE risk (with hardening) |
-| **2** | **Repo-specific confidence calibration** | ↔ | +5-10pp | Same | Low | Lowers threshold (0.45) for high-confidence repos to increase recall; raises (0.65) for low-confidence to reduce noise |
+| **2** | **Repo-specific confidence calibration** | ↔ | ↔ (branch-split) | Same | Low | Lowers threshold (0.45) for high-confidence repos → adds recall at precision cost; raises (0.65) on low-confidence repos → reduces noise, cuts recall. Net recall effect is repo-mix dependent, not signed. |
 | **3** | **Evidence quality gate** (stricter evidence requirements) | +3-5pp | ↔ | Same | Low | Reject vague evidence |
 | **4** | **Selective repo context** (only high-confidence repos) | +3-5pp | +5-8pp | +20% tokens | Medium | Re-enable context selectively |
 | **5** | **Ensemble consensus** (2 judges, majority vote) | +5-8pp | +5-8pp | 2x cost | Medium | Better precision but costly |

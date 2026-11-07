@@ -728,7 +728,13 @@ def _call_budgeted_route(
 
     try:
         response = client.chat.completions.create(**kwargs, timeout=settings.timeout_s)
-        content = response.choices[0].message.content or ""
+        choice = response.choices[0]
+        content = choice.message.content or ""
+        # A completion cut off at the token cap is not a review: its JSON is
+        # missing or half-written, and silently parsing it as "no findings"
+        # corrupts the cohort. The refusal is raised after settlement below,
+        # since the tokens were genuinely billed.
+        truncated = getattr(choice, "finish_reason", None) == "length"
         generation_id = getattr(response, "id", None)
         if not isinstance(generation_id, str) or not generation_id:
             raise ValueError("provider response has no generation id")
@@ -883,6 +889,12 @@ def _call_budgeted_route(
                 recoverable=False,
             )
         budget.settle(attempt_id, actual_cost, details=details)
+        if truncated:
+            raise SpendAttemptUnsettled(
+                f"completion truncated at max_completion_tokens="
+                f"{budget.max_completion_tokens}; spend settled, review refused",
+                recoverable=False,
+            )
         if not details["attestation_valid"]:
             if details.get("cost_basis") == COST_SOURCES_DISAGREE_BASIS:
                 reason = "the response and the generation record report different costs"
@@ -1306,15 +1318,16 @@ def chat(
                 route_index,
             )
         except SpendAttemptUnsettled as exc:
-                # A provably-not-sent 404/429 releases the reservation;
-                # fall back to the next route in the chain instead of halting.
-                if exc.recoverable and exc.status_code in (404, 429):
-                    logger.warning(
-                        "route %s@%s provably-not-sent %s (%s) — trying next route",
-                        route.model, route.provider, exc.status_code, exc.not_sent_proof
-                    )
-                    continue
-                raise
+            # A provably-not-sent 404/429 releases the reservation;
+            # fall back to the next route in the chain instead of halting.
+            if exc.recoverable and exc.status_code in (404, 429):
+                logger.warning(
+                    "route %s@%s provably-not-sent %s (%s) — trying next route",
+                    route.model, route.provider, exc.status_code, exc.not_sent_proof
+                )
+                last_err = exc
+                continue
+            raise
         except Exception as e:  # noqa: BLE001 — try the next route in the chain
             last_err = e
             logger.warning("route %s@%s failed (%s) — trying next route",

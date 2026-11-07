@@ -232,12 +232,34 @@ _EVALUATION_INSTALLATION_ID = 1  # local spend-ledger placeholder, never used by
 
 
 def pin_benchmark_provider(settings: Settings, provider_slug: str) -> Settings:
-    """Constrain one evaluation run to one explicitly priced model/provider."""
-    if (
-        not isinstance(provider_slug, str)
-        or not provider_slug
-        or provider_slug != provider_slug.strip()
-    ):
+    """Constrain one evaluation run to one explicitly priced model/provider.
+
+    If provider_slug is empty or "auto", don't pin — use the route's
+    configured allowed_providers (empty = all providers for OpenRouter).
+    """
+    if not isinstance(provider_slug, str):
+        raise ValueError("provider_only must be a string")
+    model = settings.model
+    # Allow empty or "auto" to mean "don't pin provider"
+    if provider_slug == "" or provider_slug.lower() == "auto":
+        # Narrow to the single OpenRouter route that has the model, but don't pin provider
+        openrouter_candidates = [
+            route
+            for route in settings.routes
+            if providers.is_openrouter(route.base_url) and model in route.models
+        ]
+        if len(openrouter_candidates) != 1:
+            raise ValueError("benchmark provider/model route is not configured uniquely")
+        route = openrouter_candidates[0]
+        return replace(
+            settings,
+            base_url=route.base_url,
+            api_key=route.api_key,
+            model=model,
+            routes=(replace(route, models=(model,)),),
+        )
+
+    if not provider_slug or provider_slug != provider_slug.strip():
         raise ValueError("provider_only must be a non-empty exact provider slug")
 
     model = settings.model
@@ -277,6 +299,8 @@ def pin_benchmark_provider(settings: Settings, provider_slug: str) -> Settings:
     if len(openrouter_candidates) != 1:
         raise ValueError("benchmark provider/model route is not configured uniquely")
     route = openrouter_candidates[0]
+    # An explicitly requested provider pins the OpenRouter route to it;
+    # "auto" is handled above and never reaches here.
     return replace(
         settings,
         base_url=route.base_url,
@@ -288,6 +312,8 @@ def pin_benchmark_provider(settings: Settings, provider_slug: str) -> Settings:
 
 def _benchmark_provider_label(route) -> str:
     if providers.is_openrouter(route.base_url):
+        if not route.allowed_providers:
+            return "auto"
         if len(route.allowed_providers) != 1:
             raise ValueError("benchmark settings must pin exactly one provider")
         return route.allowed_providers[0]

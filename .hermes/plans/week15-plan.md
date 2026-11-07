@@ -48,10 +48,21 @@ new cohort is run through a calibrated adjudicator.**
 
 **Insufficient data for Macroscope comparison** — cohort yield too low. The manifest needs curation (filter to accessible, active PRs) before a meaningful cohort can be run.
 
+**Stability fix deployed** (commit `b90deb6`): route fallback on provably-not-sent 404/429; OpenRouter provider fallback enabled.
+
+| Metric | Result |
+|--------|--------|
+| Stability smoke test (5 PRs) | 5/5 success |
+| Provider used | OpenInference (pinned) |
+| Total comments | 2 (pytest#10927) |
+| Route fallback | Working (tested via Relace→OpenInference fallback in earlier runs) |
+
 **Instrument status**:
 - Matched calibration: PASS (10/12 = 83.3% inter-wave)
 - Blind calibration: FAIL (12/19 = 63% inter-wave, gate not met)
 - Matched agreement on week9 cohort: 23.8% ± 4pp (vs Macroscope 48.31%)
+
+**Known issue**: some PRs hit max_completion_tokens=32768 cap even with OpenInference; separate issue to address completion-cap handling.
 
 ## Week 15 Results (2026-11-06)
 

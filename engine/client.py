@@ -1279,8 +1279,16 @@ def chat(
                 budget,
                 route_index,
             )
-        except SpendAttemptUnsettled:
-            raise
+        except SpendAttemptUnsettled as exc:
+                # A provably-not-sent 404/429 releases the reservation;
+                # fall back to the next route in the chain instead of halting.
+                if exc.recoverable and exc.status_code in (404, 429):
+                    logger.warning(
+                        "route %s@%s provably-not-sent %s (%s) — trying next route",
+                        route.model, route.provider, exc.status_code, exc.not_sent_proof
+                    )
+                    continue
+                raise
         except Exception as e:  # noqa: BLE001 — try the next route in the chain
             last_err = e
             logger.warning("route %s@%s failed (%s) — trying next route",

@@ -190,6 +190,7 @@ def _call_route(
     slug: str | None,
     rate: float | None,
     prompt_version: str,
+    routes: list[Route],
     budget: ReviewBudget | None = None,
     route_index: int = 0,
 ) -> str:
@@ -232,26 +233,50 @@ def _call_route(
             wait_s=settings.batch_wait_s)
 
     if budget is not None:
-        last_transient: SpendAttemptUnsettled | None = None
-        # 429 and 404 are transient gateway refusals (provably not sent):
-        # the reservation is released, so re-reserving and retrying with
-        # backoff is safe — each send persists its own reservation first.
-        for retry in range(MAX_ATTEMPTS):
+        # Budgeted path: try each route in sequence, falling back on 404/429
+        or_route = next((r for r in routes if providers.is_openrouter(r.base_url)), None)
+        if or_route is not None:
             try:
-                return _call_budgeted_route(
-                    route, messages, settings, model, slug, prompt_version,
-                    budget, route_index,
-                )
-            except SpendAttemptUnsettled as exc:
-                if (
-                    exc.status_code not in (404, 429)
-                    or exc.not_sent_proof is None
-                    or retry == MAX_ATTEMPTS - 1
-                ):
-                    raise
-                last_transient = exc
-                time.sleep(min(2 ** retry, 30) + random.random())
-        raise last_transient if last_transient else RuntimeError("budgeted retry loop exited")
+                batch.reconcile(or_route.base_url, or_route.api_key)
+            except Exception as e:  # noqa: BLE001 — ledger housekeeping never blocks
+                logger.warning("batch reconcile failed (%s) — continuing", e)
+
+        last_transient: SpendAttemptUnsettled | None = None
+        for route_index, route in enumerate(routes):
+            for retry in range(MAX_ATTEMPTS):
+                try:
+                    return _call_budgeted_route(
+                        route, messages, settings, model, slug, prompt_version,
+                        budget, route_index,
+                    )
+                except SpendAttemptUnsettled as exc:
+                    if (
+                        exc.status_code not in (404, 429)
+                        or exc.not_sent_proof is None
+                        or retry == MAX_ATTEMPTS - 1
+                    ):
+                        # Non-recoverable error, or max retries reached for this route
+                        # If this was a 404/429 on the last retry, try next route
+                        if exc.recoverable and exc.status_code in (404, 429) and route_index < len(routes) - 1:
+                            logger.warning(
+                                "route %s@%s provably-not-sent %s (%s) — trying next route",
+                                route.model, route.provider, exc.status_code, exc.not_sent_proof
+                            )
+                            break  # break retry loop, continue to next route
+                        raise
+                    last_transient = exc
+                    time.sleep(min(2 ** retry, 30) + random.random())
+            else:
+                # All retries exhausted for this route, try next route
+                if route_index < len(routes) - 1:
+                    logger.warning(
+                        "route %s@%s exhausted retries — trying next route",
+                        route.model, route.provider
+                    )
+                    continue
+                # Last route exhausted
+                raise last_transient if last_transient else RuntimeError("all routes exhausted retries")
+        raise last_transient if last_transient else RuntimeError("no routes configured")
 
     client = OpenAI(base_url=route.base_url, api_key=route.api_key or "missing-key")
     is_direct_openai = (
@@ -1276,6 +1301,7 @@ def chat(
                 slug,
                 rate,
                 prompt_version,
+                list(routes),
                 budget,
                 route_index,
             )

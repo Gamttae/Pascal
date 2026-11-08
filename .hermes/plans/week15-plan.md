@@ -219,6 +219,34 @@ work or ensemble — neither is a config knob), or (b) the fixed-set sizing is
 retuned to the low-yield engine's reality (smaller-n, wider CI, but measurable
 now). This is the strategic fork that gates week 16.
 
+## Ensemble arm RESULT (2026-11-07): +59% detection, but does NOT break the wall
+
+`reasoning=low` fixed DeepSeek's truncation too (v12: 0/188 truncated — the
+cap fix is model-agnostic). DeepSeek alone: yield 0.324 ≈ GLM's 0.326, prec
+0.475. Offline union of GLM(v8)+DeepSeek(v12) over 187 shared PRs
+(`scripts/ensemble_union.py`, reuses stored match decisions, no re-score):
+
+| model | comments | inline prec | matched_gt |
+|-------|----------|-------------|------------|
+| GLM alone | 59 | 0.576 | 34 |
+| DeepSeek alone | 61 | 0.475 | 29 |
+| **UNION** | 104 | 0.538 | **54 (+59% vs GLM)** |
+
+The detectors are genuinely **complementary**: DeepSeek recovered GT on 14 PRs
+where GLM found nothing; union matched_gt (54) exceeds either alone. So #5
+ensemble is a **real recall lever** (first positive one found). BUT union yield
+only reaches 0.56 comments/PR → fills **10/100** strong PRs (vs 3 alone). The
+wall holds: no ensemble depth closes a 12× detection gap to Macroscope's 48%.
+
+**Consolidated honest state (ship config, inline deterministic match):**
+detection = matched_gt/gt_issues = 54/1440 = **3.8% of human-raised issues**
+(union); precision 0.538. Against Macroscope's 48% this is ~12× — and the plan
+notes the definitions differ, so it is not an apples-to-apples parity claim,
+but the *direction* is unambiguous: **we are recall-limited by an order of
+magnitude, not tuning-limited.** Closing it needs a fundamentally more thorough
+review pass (denser prompting / multi-agent decomposition / per-file review),
+not a config knob or a second opinion.
+
 **Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
 
 **Insufficient data for Macroscope comparison** — cohort yield too low. The manifest needs curation (filter to accessible, active PRs) before a meaningful cohort can be run.

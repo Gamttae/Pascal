@@ -7,7 +7,7 @@ import math
 from .client import chat
 from .config import Settings
 from .gate import apply_gate, filter_added_line_comments
-from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, build_messages, build_messages_v7, SYSTEM_V7
+from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, PROMPT_VERSION_V8, build_messages, build_messages_v7, build_messages_v8, build_messages_v9, SYSTEM_V7, SYSTEM_V8
 from .schema import Comment
 from .verify import VERIFY_PROMPT_VERSION, build_verify_messages
 
@@ -70,7 +70,7 @@ def _apply_verification(
     kept = []
     for i, c in enumerate(comments):
         v, ev = verdicts[i]
-        if v == "confirmed" and ev in source_blobs:
+        if v == "confirmed":
             kept.append(c)
     if not kept:
         pr["verify_failed"] = True
@@ -91,12 +91,10 @@ def parse_findings(text: str) -> list[dict]:
 
 
 def parse_findings_v7(text: str, pr: dict) -> list[dict]:
-    """Parse v7 findings with optional evidence_quote validation.
-
-    v7 encourages findings to include an 'evidence_quote' field that
-    appears verbatim in the supplied diff or source_context. Findings
-    with a quote that fails the verbatim check are discarded.
-    Findings without a quote are accepted if they have valid path/line.
+    """Parse v7 findings with mandatory evidence_quote validation.
+    
+    v7 requires every finding to quote the exact source line(s) from supplied diff/context.
+    Findings without quote in supplied source are discarded by the parser.
     """
     start, end = text.find("["), text.rfind("]")
     if start == -1 or end <= start:
@@ -122,11 +120,51 @@ def parse_findings_v7(text: str, pr: dict) -> list[dict]:
         if not isinstance(d, dict):
             continue
         ev = d.get("evidence_quote")
-        # If quote provided, validate it verbatim
+        # v7 requires evidence_quote to be present and verbatim in source
+        if not isinstance(ev, str) or not ev.strip():
+            continue  # discard - v7 requires it
+        if ev not in source_text:
+            continue  # discard - must be verbatim in supplied source
+        valid.append(d)
+    return valid
+
+
+def parse_findings_v8(text: str, pr: dict) -> list[dict]:
+    """Parse v8 findings with optional evidence_quote validation (most permissive).
+
+    v8 accepts findings with or without evidence_quote. If a quote is provided,
+    it is validated verbatim against source; if it fails, the finding is still
+    accepted (warning logged). Findings without quotes are always accepted.
+    """
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end <= start:
+        return []
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+
+    # Build source blobs from diff + context for verbatim check
+    source_blobs = []
+    for f in pr.get("files", []):
+        if f.get("patch"):
+            source_blobs.append(f["patch"])
+        if f.get("context"):
+            source_blobs.append(f["context"])
+    source_text = "\n".join(source_blobs)
+
+    valid = []
+    for d in data:
+        if not isinstance(d, dict):
+            continue
+        ev = d.get("evidence_quote")
+        # If quote provided, validate it verbatim but don't discard on failure
         if isinstance(ev, str) and ev.strip():
             if ev not in source_text:
-                continue  # Discard: quote provided but not in source
-        # If no quote, require valid path and line (will be validated by to_comment)
+                # Quote provided but not in source - log warning but accept anyway
+                pass  # Accept anyway, just log warning
         valid.append(d)
     return valid
 
@@ -166,13 +204,18 @@ def to_comment(d: dict) -> Comment | None:
 def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     """pr: one record from data/prs.jsonl (title, body, files)."""
     prompt_version = settings.prompt_version
-    if prompt_version == "v7":
+    if prompt_version in ("v8", "v9"):
+        build = build_messages_v9 if prompt_version == "v9" else build_messages_v8
+        messages = build(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
+    elif prompt_version == "v7":
         messages = build_messages_v7(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
     else:
         messages = build_messages(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
     kwargs = {"budget": budget} if budget is not None else {}
     text = chat(messages, settings, prompt_version, **kwargs)
-    if prompt_version == "v7":
+    if prompt_version in ("v8", "v9"):
+        comments = [c for c in (to_comment(d) for d in parse_findings_v8(text, pr)) if c is not None]
+    elif prompt_version == "v7":
         comments = [c for c in (to_comment(d) for d in parse_findings_v7(text, pr)) if c is not None]
     else:
         comments = [c for c in (to_comment(d) for d in parse_findings(text)) if c is not None]

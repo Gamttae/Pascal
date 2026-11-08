@@ -76,7 +76,7 @@ ROUTES: list[RouteSpec] = [
             "anthropic/claude-haiku-5.5:batch",
         ],
         "OPENROUTER_API_KEY",
-        ("openinference",),
+        (),  # all OpenRouter providers eligible; blended-rate cap picks the cheapest
     ),
     # RouteSpec(
     #     "openrouter",

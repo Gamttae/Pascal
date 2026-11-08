@@ -247,6 +247,29 @@ magnitude, not tuning-limited.** Closing it needs a fundamentally more thorough
 review pass (denser prompting / multi-agent decomposition / per-file review),
 not a config knob or a second opinion.
 
+## v9 PROMPT BREAKTHROUGH (2026-11-07): the silence was largely a prompt artifact
+
+v8 told the model twice that silence is correct — "Most PRs have 0-3 real
+issues; some have none, and [] is a correct answer" and "An empty array [] is
+a valid and often correct answer." v9 (`f58d9db`) deletes both anchors and
+mandates per-file diligence before any clean verdict; payload + parser
+untouched. Same cohort, same ship config, one variable (`v13`):
+
+| | v8 | v9 | Δ |
+|---|---|---|---|
+| yield/PR | 0.326 | **0.823** | **2.5×** |
+| total comments | 62 | 153 | +147% |
+| matched_gt (inline) | 35 | **83** | **+57%** — beats the 2-model union (54) at half the cost |
+| inline prec | 0.565 | 0.516 | −4.9pp (inline is a floor; adjudication is the gold standard) |
+| zero-comment PRs | 138/190 | 85/190 | −53 |
+| eval pools strong / weak-A / weak-B | 3 / 3 / 93 | 22 / 5 / 57 | wall cracked, not cleared (100 still unfilled) |
+
+Two sentences of prompt were suppressing ~2/3 of findings. The "order of
+magnitude recall wall" is now: prompt density (largely fixed, −12×→−5×),
+with ensemble stacking on top as the remaining multiplier. Week 16 shape:
+v9 as the new ship arm, v9+DeepSeek-v9 union, then adjudicate the v9
+worklists (gold-standard precision at the higher yield).
+
 **Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
 
 **Insufficient data for Macroscope comparison** — cohort yield too low. The manifest needs curation (filter to accessible, active PRs) before a meaningful cohort can be run.

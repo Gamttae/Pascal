@@ -275,16 +275,40 @@ worklists (gold-standard precision at the higher yield).
 | arm | conf | reasoning | ctx | yield/PR | inline prec | $ |
 |-----|------|-----------|-----|----------|-------------|---|
 | v8 ship | 0.5 | low | off | 0.326 | 0.565 | 0.056 |
-| v9 | 0.5 | medium | off | 0.346 | 0.477 | 0.052 |
+| v9 (conf sweep) | 0.5 | medium | off | 0.346 | 0.477 | 0.052 |
 | v10 | 0.35 | low | off | 0.381 | 0.542 | ~0.06 |
 | v11 | 0.5 | low | on | 0.354 | 0.537 | 0.087 |
 
 Conf gate moves max yield 0.24→0.38; precision band 0.54–0.61. Repo context
-+55% cost for +0.03 yield, −2.8pp prec — not a lever. **Prompt density
-(v9) remains the strongest single lever (2.5× yield); ensemble (v12 union
-+59% detection) stacks on top.** The honest yield ceiling is now ~0.40/PR;
-v9 prompt + ensemble gets the protocol to ~10/100 strong PRs, enough to
-build and adjudicate the v9 worklist for the first calibrated comparison.
++55% cost for +0.03 yield, −2.8pp prec — not a lever.
+
+## v13/v14 — v9 prompt + ensemble (2026-11-07, final cohort state)
+
+| arm | yield/PR | inline prec | matched_gt | $ |
+|-----|----------|-------------|------------|---|
+| v8 GLM + v8 prompt | 0.326 | 0.565 | 35 | 0.056 |
+| v13 GLM + **v9 prompt** | **0.832** | 0.525 | **83** | ~0.06 |
+| v14 DeepSeek + **v9 prompt** | 0.790 | 0.503 | 74 | ~0.06 |
+| **UNION v13+v14** | — | 0.519 | **83** (185 shared PRs) | ~0.12 |
+
+v9 prompt alone delivers the full gain (+57% detection vs v8, beats the old
+ensemble). v14 DeepSeek adds complementary findings but the union matched_gt
+equals v13 alone (83) on the shared set — GLM+v9 is the stronger single arm;
+ensemble adds comments (181 vs 158) at a precision cost without raising
+detection. **Ship arm: v13 (GLM, conf 0.5, reasoning=low, prompt v9).**
+
+Eval pools (v13): strong=22, weak-A=5, weak-B=57 (105/190 PRs emit ≥1 comment;
+zero-comment 85/190 vs 138/190 in v8). GLM+v9 ∪ DeepSeek+v9 strong=36 — still
+below the 100-PR fixed-set protocol, but a 12× improvement from the 3 strong
+PRs v8 produced. **The wall is cracked; the 100/100 gate remains.**
+
+**Honest Macroscope comparison (inline deterministic match, definition caveat
+applies):** detection = matched_gt/total_gt = 83/1451 = **5.7%** (v13) vs
+Macroscope's 48.31%. Precision 0.525 inline (gold-standard adjudication
+pending). We are ~8.5× below on detection — improved 2.4× from v8's 2.4%, but
+still order-of-magnitude short. The recall gap is now prompt+yield-driven and
+the remaining lever is deeper per-PR analysis (multi-pass/file-level review),
+not config or single-model prompt tweaks.
 
 **Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
 

@@ -270,6 +270,22 @@ with ensemble stacking on top as the remaining multiplier. Week 16 shape:
 v9 as the new ship arm, v9+DeepSeek-v9 union, then adjudicate the v9
 worklists (gold-standard precision at the higher yield).
 
+## v10/v11 final sweep — conf gate and context (2026-11-07)
+
+| arm | conf | reasoning | ctx | yield/PR | inline prec | $ |
+|-----|------|-----------|-----|----------|-------------|---|
+| v8 ship | 0.5 | low | off | 0.326 | 0.565 | 0.056 |
+| v9 | 0.5 | medium | off | 0.346 | 0.477 | 0.052 |
+| v10 | 0.35 | low | off | 0.381 | 0.542 | ~0.06 |
+| v11 | 0.5 | low | on | 0.354 | 0.537 | 0.087 |
+
+Conf gate moves max yield 0.24→0.38; precision band 0.54–0.61. Repo context
++55% cost for +0.03 yield, −2.8pp prec — not a lever. **Prompt density
+(v9) remains the strongest single lever (2.5× yield); ensemble (v12 union
++59% detection) stacks on top.** The honest yield ceiling is now ~0.40/PR;
+v9 prompt + ensemble gets the protocol to ~10/100 strong PRs, enough to
+build and adjudicate the v9 worklist for the first calibrated comparison.
+
 **Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
 
 **Insufficient data for Macroscope comparison** — cohort yield too low. The manifest needs curation (filter to accessible, active PRs) before a meaningful cohort can be run.

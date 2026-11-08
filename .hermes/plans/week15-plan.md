@@ -193,6 +193,32 @@ analysis filter, #3 evidence gate) are precision-side; #5 ensemble is the only
 untried recall lever (2× cost, now ~$0.11/cohort). **The honest read: further
 recall gains need a prompt/model change or the ensemble, not another knob.**
 
+## WALL (2026-11-07): recall ceiling now blocks the Macroscope measurement itself
+
+The fixed-set eval protocol (`eval/sets.py`) hard-requires **100 strong + 100
+weak** PRs to build the adjudication worklist that produces the
+Macroscope-comparable detection number. The v8 ship cohort physically cannot
+populate it:
+
+| set pool (v8 ship config) | available | required |
+|---|---|---|
+| strong (≥2 com, prec≥.5, gt≥4) | **3** | 100 |
+| weak-A (confident-wrong) | **3** | ~60 |
+| weak-B (silent where humans rich) | **93** | ~40 |
+| PRs emitting ≥1 comment | **52 / 190** | — |
+
+**138 of 190 PRs produce zero comments.** The 100/100 protocol was designed on
+a high-yield engine; a 0.33-comments/PR engine is too silent to build a "strong
+(confident-good-review)" set at all. The recall ceiling is no longer just the
+gap-to-target — it is the reason we still cannot emit the honest comparable
+number after two weeks. This is a real blocker, not a knob.
+
+**Consequence for the loop:** we cannot reach or measure Macroscope parity until
+either (a) engine yield rises enough to fill the eval sets (needs prompt/model
+work or ensemble — neither is a config knob), or (b) the fixed-set sizing is
+retuned to the low-yield engine's reality (smaller-n, wider CI, but measurable
+now). This is the strategic fork that gates week 16.
+
 **Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
 
 **Insufficient data for Macroscope comparison** — cohort yield too low. The manifest needs curation (filter to accessible, active PRs) before a meaningful cohort can be run.

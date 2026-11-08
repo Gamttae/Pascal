@@ -42,7 +42,134 @@ new cohort is run through a calibrated adjudicator.**
 | Comments/PR (successful) | 0.17 |
 | Provider | OpenInference |
 
-**Only 12/200 PRs succeeded** — 188 PRs failed with 404 errors (PRs not found/accessible via GitHub API). The manifest's candidate PRs are largely stale or from inaccessible repos.
+**Only 12/200 PRs succeeded** — ~~stale PRs~~ **CORRECTED 2026-11-07: the 188
+404s were OpenRouter provider-side refusals (model request never dispatched,
+reservation released, zero billed), NOT inaccessible PRs.** Proven by rerun:
+the same manifest PRs return 200s through the fixed route (v5/v6 cohorts).
+Root causes found and fixed since:
+
+1. **Silent truncation (worst)** — `finish_reason=length` responses parsed as
+   valid empty reviews: 10/12 v3 "successes" were `completion_tokens` pinned
+   at the 16k/32k cap with 0 comments, logged `ok`. Fix `811423c`: a
+   length-truncated completion now settles its billed spend and is REFUSED
+   (recorded as a retriable error), never a bogus ok. Test added; 524 pass.
+2. **Provider pinning fragility** — pinning OpenInference alone produced a
+   mid-run 404 wave (v4: 171/195 rows). Fix `65d9087`: OpenRouter route
+   unpinned; blended-rate cap selects cheapest eligible endpoint per call.
+3. **Route-fallback bug** — exhausted chains raised bogus "no routes
+   configured" instead of the real exception; fixed in `811423c`.
+
+**Arm choice (v6)**: DeepSeek v4.1-flash at 131k cap truncated ~24% of
+attempts (reasoning loops) at ~3 rows/h/8 workers (partial preserved:
+`week15-cohort-v5-deepseek-partial.jsonl`). GLM-5.3-flash completes in
+8–33k tokens, 6/6 ok in first 5 min at 16 workers
+(`week15-cohort-v6-glm`, the cohort that will be scored).
+
+## v6 Cohort RESULT (2026-11-07) — first clean cohort since week 9
+
+200 PRs, GLM-5.3-flash, conf 0.7, 131k cap, providers unpinned, 16 workers,
+**$0.43 total** (~$0.50/cohort — cost is a rounding error; arms are cheap):
+
+| Status | n | Notes |
+|--------|---|-------|
+| ok | 153 | 100% served by Relace under the blended cap |
+| error | 38 | **all** reasoning-truncation at 131k (finish_reason=length, refused, spend settled) |
+| no-ground-truth | 9 | manifest rows lacking pinned GT |
+
+- **0 × 404s, 0 × silent empties** — both stability fixes confirmed at cohort scale.
+- **Yield: 0.24 comments/PR** (36 total) — 8× below week9's ~2.0. Inline
+  deterministic-match: precision 0.61 (22/36), 22 GT pairs found.
+- **Diagnosis: the conf gate, not the model.** v6 and week9 differ in exactly
+  one scope knob: min_confidence 0.7 vs 0.5 (same prompt v8, same model, same
+  repo_context=false). v7 = identical cohort at conf 0.5, single-variable test
+  in flight (`week15-cohort-v7-glm-conf05`).
+- Truncation by repo: pytest 10/30, starlette 3/17 — loops concentrate on
+  small/no-bug diffs (deliberation over nothing). week9 "succeeded" on the
+  same PRs by truncating silently at 16k; v6 exposes the failure instead of
+  scoring it. A `REVIEW_REASONING=low` arm is the candidate fix (separate
+  scope tag, never blended).
+- gt_issues totals (1167) are per-repo pinned trackers, not PR-scoped bug
+  counts — recall against them undercounts; the adjudicated matched-pair rate
+  remains the Macroscope-comparable metric.
+
+## Truncation SOLVED — `REVIEW_REASONING=low` (2026-11-07)
+
+Re-ran the exact 38 v6-truncated PRs with `reasoning=low` (scope
+`week15-v6trunc-reasoninglow`), single variable vs v6 on those rows:
+
+| | v6 default reasoning | reasoning=low |
+|---|---|---|
+| the 38 small-diff PRs | 0 completed, 38 truncated | **38/38 ok, 0 truncated** |
+| max completion tokens | 131072 (cap) | **7371** (18× less) |
+| comments | 0 (all refused) | **16** |
+| inline match precision | — | **0.81 (13/16)**, above v6's 0.61 |
+| cost | 38 PRs burned to cap | **$0.01 for all 38** |
+
+The unbounded GLM reasoning looped on thinking tokens over small/no-bug diffs
+and never emitted the review. Bounding the effort eliminates the truncation
+failure mode entirely at ~1/18 cost with *higher* inline precision. **This
+becomes the default arm for all subsequent cohorts.** Combined with the conf
+test (v7), the full-cohort config is reasoning=low + the conf v7 validates.
+
+## v8 Cohort RESULT (2026-11-07) — clean run, ship config so far
+
+200 PRs, GLM, **conf 0.5 + reasoning=low**, providers unpinned, 16 workers:
+
+| Status | n |
+|--------|---|
+| ok | 190 |
+| error | 1 (GitHub `pulls/files` fetch transient, not the engine) |
+| no-ground-truth | 9 |
+
+- **0 truncations, 0 404s, 0 silent empties, $0.056 total** — the fully
+  reliable instrument. Cost is now noise; arms are ~free.
+- **Yield 0.33 comments/PR (62 total)**, inline precision 0.565, 35 GT pairs.
+- Per-PR: 138/190 emit 0 comments, 52 emit ≥1. Median completion 703 tokens.
+
+## BASELINE CORRECTION — week9 was 0.77/PR, not 2.0
+
+The plan's "comments/PR 2.0" (and the Current-State table) was never backed by
+the week9 artifact. Re-measured `week9-verify-v6-glm53flash-v1-complete.jsonl`
+directly: **198 ok, 153 comments, 0.77/PR**, provider Wafer, default reasoning,
+maxc 16384. So the true yield trajectory is 0.77 (w9) → 0.24 (v6, conf 0.7 +
+truncation) → 0.33 (v8, conf 0.5 + reasoning low). **Open question: does
+reasoning=low cost recall (0.33 vs 0.77), or was week9's 0.77 inflated by
+truncated partial reviews that the pre-fix code counted as complete?** The
+week9 median completion was 2184 with max 16384 — some rows pinned at the cap.
+Single-variable test `REVIEW_REASONING=medium` (`week15-cohort-v9-glm-med-conf05`):
+if yield recovers toward ~0.7 with 0 truncations, medium is the ship config;
+if truncation returns, low stands and the 0.33 is real, making the recall lever
+the conf/context knobs — not reasoning depth.
+
+## Reasoning + conf sweeps complete (2026-11-07) — bottleneck is context, not gates
+
+Both sweeps on the full 200-PR pinned cohort, GLM, providers unpinned, all
+with **0 truncations, 0 404s** (instrument is fully reliable now):
+
+| conf | reasoning | yield/PR | inline prec | $ |
+|------|-----------|----------|-------------|---|
+| 0.7 | default | 0.24 | 0.61 | 0.43 (v6) |
+| 0.5 | medium | 0.346 | 0.477 | 0.052 (v9) |
+| 0.5 | **low** | **0.326** | **0.565** | **0.056 (v8, SHIP)** |
+| 0.35 | low | 0.381 | 0.542 | ~0.06 (v10) |
+
+**Conclusions:**
+1. **Ship config = conf 0.5 + reasoning=low.** reasoning=low ties medium on
+   yield at 8.8pp better precision and equal cost; 0.35 buys +0.05 yield for
+   −2.3pp precision — not worth it. reasoning depth is NOT a recall lever.
+2. **The gate is weak.** Across conf 0.35–0.7 yield only moves 0.38→0.24; the
+   ~70% of PRs that get zero comments are the *model* deciding "clean," not
+   the conf gate suppressing findings. Lowering conf cannot manufacture recall.
+3. **Week9's 0.77/PR is not reproducible** and was partly truncated-partial
+   inflation (pre-fix). Honest current yield ceiling is ~0.33–0.38/PR.
+4. **The recall bottleneck is what the model sees, not how it's tuned:**
+   selective repo-context (plan approach #4 — cross-file context so the model
+   can find bugs a bare diff hides) is now the top-ranked remaining lever.
+   Conf/reasoning/cap are all exhausted as levers.
+
+**Cost revolution:** a full 200-PR cohort went from $0.43 (default reasoning)
+to $0.056 (reasoning=low) — 7.6× cheaper, ~25 min at 16 workers. Arms are now
+cheap enough to explore context variants aggressively.
 
 **Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
 

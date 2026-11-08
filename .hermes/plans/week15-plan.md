@@ -171,6 +171,28 @@ with **0 truncations, 0 404s** (instrument is fully reliable now):
 to $0.056 (reasoning=low) — 7.6× cheaper, ~25 min at 16 workers. Arms are now
 cheap enough to explore context variants aggressively.
 
+## Repo-context arm RESULT (2026-11-07) — marginal, not the lever
+
+Full cohort, ship config + `REVIEW_REPO_CONTEXT=true` (`v11`):
+
+| | v8 no-ctx | v11 ctx | Δ |
+|---|---|---|---|
+| yield/PR | 0.326 | 0.354 | +0.028 (marginal) |
+| inline prec | 0.565 | 0.537 | −2.8pp |
+| cost | $0.056 | $0.087 | +55% |
+
+Context retrieval fired (1350 files fetched/retrieved) but yielded almost no
+new findings — cross-file context does not reveal enough extra bugs to pay its
+55% cost and −2.8pp precision. **Approach #4 eliminated as the recall lever.**
+
+**Recall-lever status across all six ranked approaches:** conf gate, reasoning
+depth, completion cap, and repo-context are ALL empirically exhausted/negligible
+as recall drivers. The engine's ~0.33-0.38/PR ceiling is the model+prompt saying
+"clean" on most diffs — not a tuning artifact. Remaining approaches (#1 static-
+analysis filter, #3 evidence gate) are precision-side; #5 ensemble is the only
+untried recall lever (2× cost, now ~$0.11/cohort). **The honest read: further
+recall gains need a prompt/model change or the ensemble, not another knob.**
+
 **Only 2 comments total** — both from `pytest-dev/pytest#14807` (config parsing bugs, both blockers).
 
 **Insufficient data for Macroscope comparison** — cohort yield too low. The manifest needs curation (filter to accessible, active PRs) before a meaningful cohort can be run.

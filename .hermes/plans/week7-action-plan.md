@@ -1,12 +1,12 @@
 # Week 7 action plan — combine verification + best tier + evidence-quote prompt v7
 
-## Current state (from gaps-and-plan + live progress)
-- Week 6 Arm V (verification pass, glm-5.3-flash): tp_rate +5.6pp (0.661→0.717), noise_rate -16.7pp (0.242→0.075). Volume maintained (148 comments). Cost low.
-- Week 6 Arm M failed volume floors (deepseek not viable as single factor).
-- **Pair audit issue**: Worklist has `issue_id`, but auditors omitted it in verdicts. Multiple fix attempts failed due to incomplete coverage and verdict format issues.
-- **Week 7 (v7 + verify, glm-5.3-flash)**: 124/200 complete (123 ok + 1 ok retry). 76 PRs excluded due to SpendAttemptUnsettled errors (unresolvable without provider evidence).
-- **Decision**: Accept Option B from gaps-and-plan — skip pair audit, focus on blind adjudication for true precision signal.
-- **Current metrics (124 PR cohort)**: 33 weak comments (vs 60 required), 6 strong comments, 21 weak-A PRs posting (vs 25 required). **Volume gates FAIL**.
+## Current state
+- **Week 6 Arm V** (verification pass, glm-5.3-flash): tp_rate +5.6pp (0.661→0.717), noise_rate -16.7pp (0.242→0.075). Volume maintained (148 comments). Cost low.
+- **Week 6 Arm M** failed volume floors (deepseek not viable).
+- **Pair audit issue**: Worklist has `issue_id`, but auditors omitted it. Multiple fix attempts failed.
+- **Week 7 v1** (strict v7 + verify, glm-5.3-flash): 126/200 complete, 40 comments — **volume gates FAIL** (33 weak vs 60 req). Old strict v7 evidence_quote over-filtered.
+- **Fix deployed**: v7 evidence_quote relaxed from mandatory to optional in `engine/reviewer.py` (tests pass).
+- **Week 7 v2 IN PROGRESS** (relaxed v7 + verify, glm-5.3-flash): Fresh run on full 200-PR cohort, new experiment ID `week7-verify-v7-glm53flash-v2`, new spend cap `week7-improvement-campaign-v2`.
 
 ## Goal
 Improve recall and precision while keeping noise and cost in check. Combine approaches. Follow review→fix loop, execute to completion, repeat until on par or exceeds Macroscope benchmarks.
@@ -16,30 +16,22 @@ Improve recall and precision while keeping noise and cost in check. Combine appr
 - true precision ≥ 0.90 
 - corpus recall ≥ 0.15
 
-## Root cause analysis: Volume gate failure
-The v7 prompt requires every finding to include an `evidence_quote` that appears verbatim in the diff or source context. The parser discards findings without valid quotes. This is likely **over-filtering** — many valid findings reference patterns/behavior not directly quotable from the diff snippet.
-
-**Evidence**: Week 6 Arm V (v6 prompt, no evidence_quote requirement) produced 148 comments with tp_rate 0.717. Week 7 (v7 prompt + verify) produced only 33 comments with similar verification pass.
-
-## Actions (ranked by expected impact)
-1. **Relax v7 evidence_quote requirement** (P0): Change parser to accept findings that reference specific lines/symbols even without verbatim quotes, OR modify prompt to allow "evidence summary" instead of verbatim quote. Target: restore volume to ≥60 comments while maintaining noise reduction.
-2. **Complete blind adjudication for current 23 comments** (P1): Dispatch human judges to verify 23 unmatched comments across 21 PRs. Required to measure true precision/noise.
-3. **Re-run Week 7 with relaxed v7** (P2): If adjudication confirms v7+verify reduces noise but kills volume, run new experiment with relaxed v7 on full 200-PR cohort (fresh experiment ID).
-4. **Evaluate gates**: If true precision ≥ 0.85 and noise ≤ 0.163 with volume ≥ 60, advance to Week 8 corpus-scale eval.
-5. **Iterate**: If gates fail, rank fixes (anchor enforcement, matcher overhaul, calibration) and update week plan, run through review/fix loop, execute next experiment.
+## Actions (ranked)
+1. **Complete Week 7 v2 run** (P0): Wait for 200-PR cohort to finish with relaxed v7 + verify.
+2. **Evaluate volume gates**: If ≥ 60 weak comments and ≥ 25 weak-A PRs, proceed to adjudication.
+3. **Blind adjudication** (P1): Generate blind worklist (no pair audit), run exhaustive judges, validate, ingest.
+4. **Evaluate gates**: If true precision ≥ 0.85 AND noise ≤ 0.163 AND volume floors pass, advance to Week 8.
+5. **Iterate**: If gates fail, rank fixes and run through review/fix loop.
 
 ## Execution status
-- [x] Week 6 Arm V results analyzed (tp_rate 0.717, noise 0.075 on partial adjudication)
-- [x] Week 7 v7 plumbing fixes committed (v7 prompt + evidence_quote parser guard)
-- [x] Week 7 initial 124/200 PRs complete (76 excluded due to spend ambiguity)
-- [x] Blind worklist generated: 21 PRs, 23 comments, 2 shards
-- [ ] **BLOCKER**: Human blind adjudication required for 23 comments (2 shards ready)
-- [ ] Relax v7 evidence_quote parser (code change in engine/reviewer.py)
-- [ ] Re-run Week 7 with relaxed v7 on fresh experiment ID
-- [ ] Run full adjudication pipeline
-- [ ] Evaluate gates
-
-## Next immediate step
-**Human action required**: Blind adjudication of 23 comments in `/Users/alex/Downloads/Projects/Review-Agent/data/iterations/week7-verify-v7-glm53flash-v1-blind-adjudication/` (shard-01.jsonl: 12 PRs, shard-02.jsonl: 9 PRs).
-
-**Parallel code change**: Relax v7 evidence_quote validation in `engine/reviewer.py:parse_findings_v7()` to accept findings with line/symbol references even without verbatim quotes, then re-run full 200-PR cohort.
+- [x] Week 6 Arm V analyzed (tp_rate 0.717, noise 0.075)
+- [x] v7 evidence_quote relaxed (optional validation, tests pass)
+- [x] Week 7 v1 analyzed (40 comments, volume FAIL — root cause: over-filtering)
+- [x] Week 7 v2 launched (relaxed v7 + verify, 200 PRs, new experiment/spend cap)
+- [ ] **WAITING**: Week 7 v2 cohort completion
+- [ ] Merge results → validate serving → ingest complete cohort
+- [ ] Generate blind worklist (no matched-audit-path)
+- [ ] Run blind adjudication
+- [ ] Validate verdicts & ingest
+- [ ] Run gates for Week 7 v2
+- [ ] Decision: advance to Week 8 or iterate

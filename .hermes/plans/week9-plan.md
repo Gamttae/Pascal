@@ -34,17 +34,22 @@
 1. **Implement static‑analysis filter (C)**:
    - Run `ruff` / `flake8` / language‑specific linters on the files referenced by each comment.
    - If the linter reports a contradictory rule (e.g., “unused import” where comment claims a missing import), mark as *noise* automatically.
+   - **Guard**: If a linter fails to run on a file, treat the comment as *hedge* (conservative).
 2. **Add repo‑specific confidence calibration (D)**:
    - Compute per‑repo average confidence from Week 8 judgments.
    - Set a per‑repo cutoff at the 75th‑percentile of that distribution.
-3. **Lower DeepSeek confidence cutoff to 0.45 for low‑risk repos (A)** – apply only to repos with historically low noise.
+   - **Fallback**: If a repo has < 10 historical comments, use the global threshold (0.55).
+3. **Lower DeepSeek confidence cutoff to 0.45 for low‑risk repos (A)** – apply only to repos with historically low noise (< 10 %).
+   - **Ceiling**: Stop applying the lower threshold if overall noise exceeds 15 % of comments.
 4. **Increase shard size from 12 to 20 (G)** – modify `scripts/adjudicate_worklist.py` `--shard-size` flag.
 5. **Run a pilot ensemble for one high‑traffic repo (B)** – pick `apache/airflow`; compare union of DeepSeek and Llama‑3.1 comments.
 6. **Collect metrics** after the run: TP, hedge, noise, API spend.
+   - **Budget cap**: Keep total API spend ≤ $100 for the Week 9 audit; if exceeded, halt and review.
 7. **Review loop**:
-   - Open a PR with the updated pipeline (`/review` command simulated by creating a PR) and attach the metric summary.
+   - Open a PR with the updated pipeline (local commit with plan) and attach the metric summary.
    - Iterate until no findings (e.g., linter false positives, threshold mis‑config).
 8. **Execute the full Week 9 audit** once the review passes.
+9. **Rollback plan**: If any change causes precision to drop below 50 % or noise above 20 %, revert to Week 8 settings for the affected repo/approach.
 
 ## Follow‑up for future weeks
 - If static‑analysis filter shows > 10 % noise reduction, keep permanently.

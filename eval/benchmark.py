@@ -936,6 +936,7 @@ class BenchmarkSpend:
             "provider_only": self.provider_label,
             "max_completion_tokens": self.max_completion_tokens,
             "review_budget_usd": str(self.review_budget_usd),
+            "pass_mode": self.settings.pass_mode,
         }
         if self.budget_manifest_sha256 is not None:
             payload["budget_manifest_sha256"] = self.budget_manifest_sha256

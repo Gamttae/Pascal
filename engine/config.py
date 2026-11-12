@@ -70,6 +70,7 @@ ROUTES: list[RouteSpec] = [
         "openrouter",
         "https://openrouter.ai/api/v1",
         [
+            "baidu/ernie-5.5-flash-preview:free",
             "z-ai/glm-5.3-flash",
             "deepseek/deepseek-v4.1-flash-1017",
             "meta/muse-spark-1.3-contributor",
@@ -95,20 +96,26 @@ ROUTES: list[RouteSpec] = [
     RouteSpec(
         "nvidia",
         "https://integrate.api.nvidia.com/v1",
-        "moonshotai/kimi-k3",
+        "moonshotai/kimi-k3.1-pro",
         "NVIDIA_API_KEY",
     ),
     RouteSpec(
         "nvidia",
         "https://integrate.api.nvidia.com/v1",
-        "z-ai/glm-5.3",
+        "deepseek-ai/deepseek-v4.1-flash",
         "NVIDIA_API_KEY",
     ),
     # RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-1017", "EXPERIENTIAL_API_KEY"),
     RouteSpec(
         "nvidia",
         "https://integrate.api.nvidia.com/v1",
-        "deepseek-ai/deepseek-v4.1-flash",
+        "z-ai/glm-5-3-flash",
+        "NVIDIA_API_KEY",
+    ),
+    RouteSpec(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "stepfun-ai/step-5-preview",
         "NVIDIA_API_KEY",
     ),
     # RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-uncensored", "EXPERIENTIAL_API_KEY"),
@@ -312,6 +319,7 @@ class Settings:
     repo_context: bool = False
     verify: bool = False
     prompt_version: str = "v6"
+    pass_mode: str = "single"  # "single" | "per_file"
 
     def __post_init__(self) -> None:
         for name in (
@@ -384,4 +392,5 @@ class Settings:
             == "true",
             verify=os.environ.get("REVIEW_VERIFY", "false").lower() == "true",
             prompt_version=os.environ.get("REVIEW_PROMPT_VERSION") or "v6",
+            pass_mode=os.environ.get("REVIEW_PASS_MODE") or "single",
         )

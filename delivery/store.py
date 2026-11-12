@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS review_jobs (
     head_sha        TEXT NOT NULL,
     installation_id INTEGER NOT NULL CHECK (installation_id > 0),
     prompt_version  TEXT NOT NULL,
+    pass_mode       TEXT NOT NULL DEFAULT 'single',
     state           TEXT NOT NULL CHECK (state IN
                         ('queued', 'processing', 'complete', 'blocked', 'failed')),
     created_at      REAL NOT NULL,
@@ -33,7 +34,7 @@ CREATE TABLE IF NOT EXISTS review_jobs (
     lease_owner     TEXT,
     lease_token     TEXT,
     lease_until     REAL,
-    UNIQUE (repo, number, head_sha, prompt_version)
+    UNIQUE (repo, number, head_sha, prompt_version, pass_mode)
 );
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
     delivery_id    TEXT PRIMARY KEY,
@@ -219,6 +220,31 @@ class DeliveryStore:
                 conn.rollback()
                 raise
 
+        # Migration: add pass_mode column to review_jobs if it doesn't exist
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                job_columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(review_jobs)")
+                }
+                if "pass_mode" not in job_columns:
+                    conn.execute(
+                        "ALTER TABLE review_jobs ADD COLUMN pass_mode TEXT NOT NULL DEFAULT 'single'"
+                    )
+                    # The table already has a UNIQUE constraint with the old 4 columns
+                    # We need to drop it and add the new one with pass_mode
+                    conn.execute(
+                        "DROP INDEX IF EXISTS uq_review_jobs_unique"
+                    )
+                    conn.execute(
+                        "CREATE UNIQUE INDEX uq_review_jobs_unique "
+                        "ON review_jobs(repo, number, head_sha, prompt_version, pass_mode)"
+                    )
+                    conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
     def _connect(self) -> sqlite3.Connection:
         if self.read_only:
             uri = f"{self.path.resolve().as_uri()}?mode=ro"
@@ -284,6 +310,7 @@ class DeliveryStore:
         head_sha: str,
         installation_id: int,
         prompt_version: str,
+        pass_mode: str = "single",
         received_at: float | None = None,
     ) -> EnqueueResult:
         """Persist a webhook delivery and one job per PR head/prompt version."""
@@ -317,16 +344,16 @@ class DeliveryStore:
 
             row = conn.execute(
                 "SELECT job_id FROM review_jobs WHERE repo = ? AND number = ? "
-                "AND head_sha = ? AND prompt_version = ?",
-                (repo, number, head_sha, prompt_version),
+                "AND head_sha = ? AND prompt_version = ? AND pass_mode = ?",
+                (repo, number, head_sha, prompt_version, pass_mode),
             ).fetchone()
             created = row is None
             if created:
                 job_id = uuid.uuid4().hex
                 conn.execute(
                     "INSERT INTO review_jobs "
-                    "(job_id, repo, number, head_sha, installation_id, prompt_version, "
-                    "state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                    "(job_id, repo, number, head_sha, installation_id, prompt_version, pass_mode, "
+                    "state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         job_id,
                         repo,
@@ -334,6 +361,8 @@ class DeliveryStore:
                         head_sha,
                         installation_id,
                         prompt_version,
+                        pass_mode,
+                        "queued",
                         now,
                         now,
                     ),

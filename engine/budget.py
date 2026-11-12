@@ -82,6 +82,7 @@ class ReviewBudget:
     job_id: str
     max_completion_tokens: int
     max_rpc_cost_usd: Decimal | None = None
+    pass_mode: str = "single"
 
     def __post_init__(self) -> None:
         if not isinstance(self.job_id, str) or not self.job_id:
@@ -172,3 +173,20 @@ class ReviewBudget:
                     recoverable=False,
                 )
         return None
+
+    def for_batch(self, num_batches: int) -> "ReviewBudget":
+        """Create a budget for one batch of a multi-batch review.
+        
+        The total budget is divided equally among batches.
+        """
+        from decimal import Decimal
+        batch_rpc_cost = None
+        if self.max_rpc_cost_usd is not None:
+            batch_rpc_cost = self.max_rpc_cost_usd / Decimal(str(num_batches))
+        return ReviewBudget(
+            ledger=self.ledger,
+            job_id=self.job_id,
+            max_completion_tokens=self.max_completion_tokens,
+            max_rpc_cost_usd=batch_rpc_cost,
+            pass_mode=self.pass_mode,
+        )

@@ -96,6 +96,7 @@ def handle_webhook(
             head_sha=head_sha,
             installation_id=installation_id,
             prompt_version=PROMPT_VERSION,
+            pass_mode="single",
         )
     except DeliveryConflict:
         return _response(409, "delivery_conflict")

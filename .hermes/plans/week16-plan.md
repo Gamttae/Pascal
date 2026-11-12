@@ -61,29 +61,13 @@ def review_pr_per_file(pr, settings, budget):
 
 ## Week 16 Execution Plan
 
-### Phase 1: Complete Per-File Probe (Days 1-2)
-- [ ] Add exponential backoff + rate limiting to per-file probe
-- [ ] Complete 25-PR sample with 3s delay between calls
-- [ ] Quantify: lift, cost/PR, latency, precision/recall delta
-- [ ] Decision gate: if per-file lift < 2× → pivot to checklist-driven pass
+### Phase 1: Per-File Probe (v16 deliverable)
+- [ ] Add exponential backoff + 3s base delay to per-file probe
+- [ ] Complete 25-PR sample
+- [ ] Quantify: comment lift, GT match delta, cost/PR, latency, precision
+- [ ] Decision gate: if per-file lift < 2× → pivot to checklist-driven pass; else plan Phase 2
 
-### Phase 2: Implement Per-File Pass v2 (Days 3-5)
-- [ ] Add `REVIEW_PASS_MODE=single|per_file|checklist` config
-- [ ] Implement file grouping logic in `engine/reviewer.py`
-- [ ] Add union/dedupe post-processing
-- [ ] Add per-call budget splitting (total budget / n_calls)
-- [ ] Unit tests for grouping, dedupe, budget splitting
-
-### Phase 3: Cohort Validation (Days 6-8)
-- [ ] Run 25-PR validation cohort (per-file v9)
-- [ ] Run 200-PR full cohort (per-file v9 + ensemble)
-- [ ] Compare: detection, precision, cost, latency vs v13 baseline
-- [ ] Adjudication worklist generation for gold-standard eval
-
-### Phase 4: Decision & Iterate (Days 9-10)
-- [ ] If detection ≥ 15% (2.6× lift): iterate on pass depth (2-pass, checklist)
-- [ ] If detection < 10%: investigate checklist-driven / multi-pass
-- [ ] Document findings, update plan for Week 17
+Phase 2+ (implement per-file pass, 200-PR cohort, ensemble) deferred to Week 17 contingent on probe lift ≥ 2×.
 
 ---
 

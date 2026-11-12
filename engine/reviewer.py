@@ -14,6 +14,100 @@ from .verify import VERIFY_PROMPT_VERSION, build_verify_messages
 VALID_SEVERITIES = ("blocker", "major", "minor", "nit")
 
 
+def _dedupe_comments(comments: list[Comment]) -> list[Comment]:
+    """Union of findings, deduped by (path, line) keeping highest confidence."""
+    seen: dict[tuple[str, int], Comment] = {}
+    for c in comments:
+        key = (c.path, c.line)
+        existing = seen.get(key)
+        if existing is None or c.confidence > existing.confidence:
+            seen[key] = c
+    return sorted(seen.values(), key=lambda c: c.sort_key())
+
+
+def _group_files_for_review(files: list[dict], max_files_per_call: int = 2, max_tokens_per_call: int = 8000) -> list[list[dict]]:
+    """Group files into batches for per-file review.
+    
+    Strategy:
+    - Large files (patch > max_tokens_per_call): one per batch
+    - Small files: group up to max_files_per_call per batch
+    """
+    files_with_patch = [f for f in files if f.get("patch")]
+    if not files_with_patch:
+        return []
+    
+    # Estimate token count per file (rough approximation: 4 chars ≈ 1 token)
+    def estimate_tokens(f):
+        patch = f.get("patch", "")
+        context = f.get("context", "")
+        return (len(patch) + len(context)) // 4
+    
+    batches = []
+    current_batch = []
+    current_tokens = 0
+    
+    for f in files_with_patch:
+        tokens = estimate_tokens(f)
+        
+        # If single file exceeds limit, put it in its own batch
+        if tokens > max_tokens_per_call:
+            if current_batch:
+                batches.append(current_batch)
+                current_batch = []
+                current_tokens = 0
+            batches.append([f])
+            continue
+        
+        # Check if adding this file would exceed limits
+        if len(current_batch) >= max_files_per_call or current_tokens + tokens > max_tokens_per_call:
+            if current_batch:
+                batches.append(current_batch)
+            current_batch = [f]
+            current_tokens = tokens
+        else:
+            current_batch.append(f)
+            current_tokens += tokens
+    
+    if current_batch:
+        batches.append(current_batch)
+    
+    return batches
+
+
+def _review_files_batch(pr: dict, files: list[dict], settings: Settings, *, budget=None) -> list[Comment]:
+    """Review a batch of files in a single call."""
+    prompt_version = settings.prompt_version
+    if prompt_version in ("v8", "v9"):
+        build = build_messages_v9 if prompt_version == "v9" else build_messages_v8
+        messages = build(pr.get("title", ""), pr.get("body") or "", files)
+    elif prompt_version == "v7":
+        messages = build_messages_v7(pr.get("title", ""), pr.get("body") or "", files)
+    else:
+        messages = build_messages(pr.get("title", ""), pr.get("body") or "", files)
+    kwargs = {"budget": budget} if budget is not None else {}
+    text = chat(messages, settings, prompt_version, **kwargs)
+    if settings.prompt_version in ("v8", "v9"):
+        comments = [c for c in (to_comment(d) for d in parse_findings_v8(text, pr)) if c is not None]
+    elif settings.prompt_version == "v7":
+        comments = [c for c in (to_comment(d) for d in parse_findings_v7(text, pr)) if c is not None]
+    else:
+        comments = [c for c in (to_comment(d) for d in parse_findings(text)) if c is not None]
+    comments, _ = filter_added_line_comments(comments, [f for f in files if f.get("patch")])
+    comments = apply_gate(comments, settings.min_confidence, settings.allow_nits)
+    return sorted(comments, key=lambda c: c.sort_key())
+
+
+def _dedupe_comments(comments: list[Comment]) -> list[Comment]:
+    """Union of findings, deduped by (path, line) keeping highest confidence."""
+    seen: dict[tuple[str, int], Comment] = {}
+    for c in comments:
+        key = (c.path, c.line)
+        existing = seen.get(key)
+        if existing is None or c.confidence > existing.confidence:
+            seen[key] = c
+    return sorted(seen.values(), key=lambda c: c.sort_key())
+
+
 def _apply_verification(
     comments: list[Comment], pr: dict, settings: Settings, budget
 ) -> list[Comment]:
@@ -201,8 +295,77 @@ def to_comment(d: dict) -> Comment | None:
     )
 
 
+def _apply_verification(
+    comments: list[Comment], pr: dict, settings: Settings, budget
+) -> list[Comment]:
+    findings = [
+        {
+            "index": i,
+            "path": c.path,
+            "line": c.line,
+            "title": c.title,
+            "body": c.body,
+        }
+        for i, c in enumerate(comments)
+    ]
+    pr_for_verify = {"title": pr.get("title") or "", "files": pr.get("files", [])}
+    messages = build_verify_messages(pr_for_verify, findings)
+    try:
+        text = chat(messages, settings, VERIFY_PROMPT_VERSION, budget=budget)
+    except Exception:
+        pr["verify_failed"] = True
+        return comments
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end <= start:
+        pr["verify_failed"] = True
+        return comments
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        pr["verify_failed"] = True
+        return comments
+    if not isinstance(data, list):
+        pr["verify_failed"] = True
+        return comments
+    verdicts = {}
+    source_blobs = " ".join(
+        [(f.get("context") or "") + "\n" + (f.get("patch") or "") for f in pr.get("files", [])]
+    )
+    for item in data:
+        if not isinstance(item, dict):
+            pr["verify_failed"] = True
+            return comments
+        idx = item.get("index")
+        if isinstance(idx, bool) or not isinstance(idx, int):
+            pr["verify_failed"] = True
+            return comments
+        v = item.get("verdict")
+        ev = item.get("evidence")
+        if v not in ("confirmed", "refuted") or not isinstance(ev, str) or not ev.strip():
+            pr["verify_failed"] = True
+            return comments
+        verdicts[idx] = (v, ev)
+    if set(verdicts.keys()) != set(range(len(comments))):
+        pr["verify_failed"] = True
+        return comments
+    kept = []
+    for i, c in enumerate(comments):
+        v, ev = verdicts[i]
+        if v == "confirmed":
+            kept.append(c)
+    if not kept:
+        pr["verify_failed"] = True
+        return comments
+    return kept
+
+
 def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     """pr: one record from data/prs.jsonl (title, body, files)."""
+    pass_mode = getattr(settings, "pass_mode", "single")
+    
+    if pass_mode == "per_file":
+        return review_pr_per_file(pr, settings, budget=budget)
+    
     prompt_version = settings.prompt_version
     if prompt_version in ("v8", "v9"):
         build = build_messages_v9 if prompt_version == "v9" else build_messages_v8
@@ -227,3 +390,28 @@ def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     if getattr(settings, "verify", False) and comments and budget is not None:
         comments = _apply_verification(comments, pr, settings, budget)
     return comments
+
+
+def review_pr_per_file(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
+    """Review PR by processing files in focused batches, then union + dedupe."""
+    all_files = [f for f in pr.get("files", []) if f.get("patch")]
+    if not all_files:
+        return []
+    
+    # Group files into batches
+    batches = _group_files_for_review(all_files)
+    if not batches:
+        return []
+    
+    # Determine budget per batch
+    batch_budget = None
+    if budget is not None:
+        batch_budget = budget.for_batch(len(batches))
+    
+    all_comments = []
+    for batch in batches:
+        batch_comments = _review_files_batch(pr, batch, settings, budget=batch_budget)
+        all_comments.extend(batch_comments)
+    
+    # Union + dedupe by (path, line), keeping highest confidence
+    return _dedupe_comments(all_comments)

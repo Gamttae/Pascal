@@ -627,6 +627,7 @@ def _budget_request_fingerprint(
     max_completion_tokens: int,
     limit_parameter: str,
     temperature: int | None,
+    pass_mode: str = "single",
 ) -> str:
     request = {
         "cache_key": cache.cache_key(model, prompt_version, reasoning, messages),
@@ -634,6 +635,7 @@ def _budget_request_fingerprint(
         "max_completion_tokens": max_completion_tokens,
         "limit_parameter": limit_parameter,
         "temperature": temperature,
+        "pass_mode": pass_mode,
     }
     encoded = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
@@ -675,6 +677,7 @@ def _call_budgeted_route(
         budget.max_completion_tokens,
         bounds.completion_limit_parameter,
         temperature,
+        getattr(settings, "pass_mode", "single"),
     )
 
     from openai import DefaultHttpxClient, OpenAI
@@ -1246,6 +1249,7 @@ def _recover_budgeted_response(
             budget.max_completion_tokens,
             details.get("completion_limit_parameter", ""),
             temperature,
+            budget.pass_mode,
         )
         if (
             details.get("temperature") != temperature

@@ -465,17 +465,19 @@ Output ONLY a JSON array — no prose, no markdown fences:
 # v11 relaxes the nit suppression to capture findings that human reviewers
 # actually flag (comments, docstrings, naming, style). The v9/v10 prompts
 # explicitly suppressed these ("Do NOT report: style, formatting, naming..."),
-# but the GT composition shows 32% of human comments are findings-class and
+# but the GT composition shows 26.3% of v13 cohort comments are findings-class
+# (imperative fix language, bug vocabulary, GitHub suggestion blocks) and
 # the 25-PR probe found 75% of GT issues are nits. The model was correctly
 # following the prompt but the prompt was misaligned with the evaluation target.
 #
-# v11 keeps the defect focus but allows reporting of maintainability issues
-# that a senior engineer would insist on fixing before merge.
+# v11 targets the finding-class: issues with imperative fix language, bug
+# vocabulary, or GitHub suggestion blocks — the class of issues the
+# gt_composition.py classifier identifies as "finding" (26.3% of human
+# comments on the v13 cohort, 6.4% recall baseline).
 PROMPT_VERSION_V11 = "v11"
 
 SYSTEM_V11 = """You are a senior code reviewer preparing a PR for merge. You review one
-pull request's diff and report the issues a senior engineer would insist
-on fixing before merge.
+pull request's diff and report the issues that require a fix before merge.
 
 Your mandate is precision, not silence. Work through every changed file
 methodically and actively hunt for defects: do not conclude a file is clean

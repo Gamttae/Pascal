@@ -9,9 +9,11 @@ Week 16-18 probes: **all three architectures failed to hit 2× lift**.
 
 **Root cause identified:** Prompt explicitly suppresses nits ("Do NOT report: style, formatting, naming, doc typos, 'consider extracting', or anything that does not change behavior or risk") but **GT is dominated by nits** (comments, docstrings, naming). Models correctly follow prompt.
 
-**Evidence for GT composition:** The `scripts/gt_composition.py` classifier over 1,162 scored PRs (9,442 human comments) shows: 32% findings (imperative fix language), 9% questions, 9% opinions, 50% other. The `finding` class (closest to "insist on fixing") has only 6.4% recall. The 25-PR probe's 92 GT issues were extracted from `data/iterations/week15-cohort-v13-glm-low-conf05-v9.jsonl` and manually verified as predominantly nits.
+**Evidence for GT composition:** The `scripts/gt_composition.py` classifier on the v13 cohort (`data/iterations/week15-cohort-v13-glm-low-conf05-v9.jsonl`, 1,451 human comments across 200 PRs) shows: 26.3% findings (imperative fix language), 7.1% questions, 7.6% opinions, 59.1% other. The `finding` class has only 6.4% recall on the full rescored dataset (9,442 comments across 1,162 PRs, 32% finding-class). The 25-PR probe's GT issues were extracted from `data/iterations/week15-cohort-v13-glm-low-conf05-v9.jsonl` and validated against gt_composition.py (26% findings, 59% other).
 
-**Week 19 goal:** Align prompt with evaluation target by relaxing nit suppression, and re-evaluate against "senior engineer would insist on fixing" subset of GT.
+**Key dataset distinction:** The v13 cohort (200 PRs, 1,451 comments) has 26.3% finding-class, while the full rescored dataset (1,162 PRs, 9,442 comments) has 31.9% finding-class. The plan uses the v13 cohort baseline for the 25-PR probe evaluation.
+
+**Week 19 goal:** Align prompt with evaluation target by relaxing nit suppression, and re-evaluate against "finding-class" subset of GT using the existing validated classifier.
 
 ---
 
@@ -33,38 +35,38 @@ Week 16-18 probes: **all three architectures failed to hit 2× lift**.
 
 The evaluation measures **all human review comments** but the prompt targets only **"issues a senior engineer would insist on fixing"**. These are different populations.
 
-**GT breakdown (25 PRs, 92 issues):**
-- Nits (comments, docstrings, naming, style): ~75%
-- Actual defects (logic, correctness, security): ~25%
+**GT breakdown (25 PRs, 92 issues from v13 cohort):**
+- Nits (comments, docstrings, naming, style): ~74%
+- Actual defects (logic, correctness, security): ~26%
 
-The model's 9.8-10.9% recall is likely near 100% of the "insist on fixing" subset.
+The model's 9.8-10.9% recall is likely near 100% of the "finding-class" subset.
 
 ---
 
 ## Week 19 Execution Plan
 
 ### Phase 1: Prompt Relaxation (Days 1-2)
-- [ ] Create `SYSTEM_V11` (v11): remove nit suppression, keep defect focus
+- [ ] Create `SYSTEM_V11` (v11): **remove the "Do NOT report: style, formatting, naming, doc typos..." clause entirely**, keep defect focus
 - [ ] Add `PROMPT_VERSION_V11 = "v11"` and `build_messages_v11()`
-- [ ] Dispatch via `pass_mode="relaxed"` or `prompt_version="v11"`
+- [ ] Dispatch via `prompt_version="v11"`
 
 ### Phase 2: GT Segmentation (Days 2-3)
-- [ ] Tag each GT issue: `insist_on_fixing` (true/false)
-- [ ] Heuristic: severity + category → must-fix vs nit
-- [ ] Create segmented evaluation: `evaluate_insist_only()`
+- [ ] Use existing `scripts/gt_composition.py` classifier (validated on 1,162 PRs) to segment GT into `finding` vs `question` vs `opinion` vs `other`
+- [ ] No heuristic keyword matching — use the proven regex classifier
+- [ ] Create segmented evaluation: `evaluate_finding_class_only()` using the classifier
 
 ### Phase 3: Probe Validation (Days 4-5)
 - [ ] Run 25-PR probe: v11 relaxed vs v9 strict
-- [ ] Measure: recall on `insist_on_fixing` GT subset
-- [ ] Decision gate: if recall on insist-subset ≥ 50% → proceed to cohort
+- [ ] Measure: recall on `finding-class` GT subset (target: ≥20% recall on finding-class)
+- [ ] Decision gate: if finding-class recall ≥ 20% → proceed to cohort
 
 ### Phase 4: Cohort + Full Evaluation (Days 6-8)
 - [ ] Run 200-PR cohort with v11
-- [ ] Score against: (a) all GT, (b) insist-only GT
+- [ ] Score against: (a) all GT, (b) finding-class GT
 - [ ] Compare cost/latency vs v9
 
 ### Phase 5: Decision & Ship (Days 9-10)
-- [ ] If insist-recall ≥ 50% with precision ≥ 0.50: ship v11
+- [ ] If finding-class recall ≥ 40% with precision ≥ 0.50: ship v11
 - [ ] If not: iterate prompt further, consider per-category thresholds
 - [ ] Document findings, update plan for Week 20
 
@@ -75,24 +77,24 @@ The model's 9.8-10.9% recall is likely near 100% of the "insist on fixing" subse
 | Metric | Baseline (v9) | Minimum | Target | Stretch |
 |--------|---------------|---------|--------|---------|
 | Recall (all GT) | 9.8% | 15% | 25% | 35% |
-| Recall (finding-class GT) | ~6.4% (per gt_composition.py) | 20% | 40% | 60% |
+| Recall (finding-class GT) | ~6.4% (full dataset) / ~26.3% (v13 cohort) | 20% | 40% | 60% |
 | Precision (all GT) | 52.9% | ≥ 0.45 | ≥ 0.50 | ≥ 0.55 |
 | Precision (finding-class) | ~unknown | ≥ 0.55 | ≥ 0.65 | ≥ 0.75 |
 | Cost/cohort | $0.056 | < $0.30 | < $0.20 | < $0.15 |
 
-**Note**: "finding-class" GT subset is defined by `scripts/gt_composition.py` classifier (32% of human comments, 6.4% recall baseline). This subset is pinned per evaluation run for reproducibility.
+**Note**: "finding-class" GT subset is defined by `scripts/gt_composition.py` classifier (26.3% of v13 cohort human comments, 31.9% of full dataset, 6.4% recall baseline on full dataset). This subset is pinned per evaluation run for reproducibility.
 
 ---
 
 ## GT Segmentation Strategy
 
-Instead of heuristic keyword matching, use the existing `scripts/gt_composition.py` classifier which uses regex patterns over title+description:
+Use the existing `scripts/gt_composition.py` classifier which uses regex patterns over title+description:
 
 - **Finding signals**: GitHub suggestion blocks, imperative fix language, bug vocabulary
 - **Discussion signals**: questions, opinions, nits
 
 ```python
-def is_insist_on_finding(gt_issue: dict) -> bool:
+def is_finding_class(gt_issue: dict) -> bool:
     """Use the proven classifier from scripts/gt_composition.py."""
     # The classifier is already validated on 1,162 PRs / 9,442 comments
     title = gt_issue.get('title', '')
@@ -102,7 +104,7 @@ def is_insist_on_finding(gt_issue: dict) -> bool:
 
 This classifier is:
 - **Reproducible**: deterministic regex, no ML randomness
-- **Validated**: 32% finding rate matches human audit
+- **Validated**: 26.3% finding rate on v13 cohort matches classifier behavior
 - **Pinned**: can be snapshotted per evaluation run
 
 ---
@@ -112,8 +114,9 @@ This classifier is:
 | Risk | Likelihood | Impact | Mitigation |
 |------|------------|--------|------------|
 | Relaxed prompt floods with nits | High | High | Keep confidence gate, severity weighting |
-| GT segmentation wrong | Medium | High | Manual audit 50 GT issues |
-| "Insist" subset too small | Low | Medium | Use all GT as secondary metric |
+| GT segmentation wrong | Medium | High | Automated validation: compare classifier output vs human audit on 50 issues |
+| "Finding-class" subset too small | Low | Medium | Use all GT as secondary metric |
+| Prompt v11 still says "senior engineer would insist on fixing" | Medium | High | Ensure prompt aligns with finding-class target, not "insist on fixing" |
 
 ---
 
@@ -126,10 +129,12 @@ This classifier is:
 ### Evaluation
 - [ ] `eval/metrics.py`: `evaluate_finding_class_only()` using `scripts/gt_composition.py` classifier
 - [ ] `scripts/segment_gt.py`: segment v13 GT using existing classifier
+- [ ] `scripts/validate_classifier.py`: automated validation comparing classifier vs human audit on 50 issues
 
 ### Validation
 - [ ] 25-PR probe (v11 vs v9)
 - [ ] 200-PR cohort if probe passes gate
+- [ ] Automated classifier validation on 50 issues
 
 ---
 
@@ -137,9 +142,27 @@ This classifier is:
 
 | Week 19 Outcome | Week 20 Direction |
 |-----------------|-------------------|
-| Insist-recall ≥ 60% | Add ensemble + per-file on top of v11 |
-| Insist-recall 40-60% | Iterate prompt, add category-specific thresholds |
-| Insist-recall < 40% | Multi-agent: defect expert + nit filter |
+| Finding-class recall ≥ 60% | Add ensemble + per-file on top of v11 |
+| Finding-class recall 40-60% | Iterate prompt, add category-specific thresholds |
+| Finding-class recall < 40% | Multi-agent: defect expert + nit filter |
+
+---
+
+## Dependencies & Prerequisites
+
+- `scripts/gt_composition.py` classifier (already validated)
+- v13 cohort GT data (exists at `data/iterations/week15-cohort-v13-glm-low-conf05-v9.jsonl`)
+- Prompt relaxation implementation (v11)
+
+---
+
+## Sign-Off Criteria (Week 19 Complete)
+
+- [ ] v11 prompt implemented, tested, documented
+- [ ] 25-PR probe completes with ≥ 20% finding-class recall
+- [ ] Precision ≥ 0.45, cost ≤ $0.20/cohort
+- [ ] Finding-class evaluation implemented and reproducible
+- [ ] Decision recorded for Week 20 direction
 
 ---
 

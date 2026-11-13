@@ -124,15 +124,36 @@ def review_per_file(pr: dict[str, Any], settings: Settings) -> list[dict[str, An
         raise
 
 
-def review_checklist(pr: dict[str, Any], settings: Settings) -> list[dict[str, Any]]:
-    """Run checklist-driven review (v10 prompt) via the engine's dispatch path."""
+def review_ensemble(pr: dict[str, Any], settings: Settings) -> list[dict[str, Any]]:
+    """Run ensemble review across 3 models, union + dedupe findings."""
     from dataclasses import replace
-    cf_settings = replace(settings, pass_mode="checklist")
-    try:
-        comments: list[Comment] = review_pr(pr, settings=cf_settings)
-        return [c.__dict__ for c in comments]
-    except Exception:
-        raise
+    
+    # Three diverse models from our routes
+    models = [
+        "deepseek/deepseek-v4.1-flash-1017",
+        "z-ai/glm-5.3-flash",
+        "baidu/ernie-5.5-flash-preview:free",
+    ]
+    
+    all_findings: list[Comment] = []
+    for model in models:
+        model_settings = replace(settings, model=model)
+        try:
+            comments: list[Comment] = review_pr(pr, settings=model_settings)
+            all_findings.extend(comments)
+        except Exception:
+            # If one model fails, continue with others
+            continue
+    
+    # Dedupe by (path, line), keeping highest confidence
+    seen: dict[tuple[str, int], Comment] = {}
+    for c in all_findings:
+        key = (c.path, c.line)
+        existing = seen.get(key)
+        if existing is None or c.confidence > existing.confidence:
+            seen[key] = c
+    
+    return [c.__dict__ for c in seen.values()]
 
 
 def match_comments(engine_comments: list[dict[str, Any]], gt_issues: list[dict[str, Any]]) -> int:
@@ -215,9 +236,9 @@ def run_probe(
             per_file_comments = review_per_file(pr, settings)
             per_file_matched = match_comments(per_file_comments, gt_issues)
             
-            # Checklist review (new)
-            checklist_comments = review_checklist(pr, settings)
-            checklist_matched = match_comments(checklist_comments, gt_issues)
+            # Ensemble review (new)
+            ensemble_comments = review_ensemble(pr, settings)
+            ensemble_matched = match_comments(ensemble_comments, gt_issues)
             
             latency = time.time() - start_time
             
@@ -227,10 +248,10 @@ def run_probe(
                 status="ok",
                 single_pass_comments=single_comments,
                 per_file_comments=per_file_comments,
-                checklist_comments=checklist_comments,
+                checklist_comments=ensemble_comments,
                 single_pass_matched=single_matched,
                 per_file_matched=per_file_matched,
-                checklist_matched=checklist_matched,
+                checklist_matched=ensemble_matched,
                 single_pass_gt=len(gt_issues),
                 per_file_gt=len(gt_issues),
                 checklist_gt=len(gt_issues),
@@ -240,8 +261,8 @@ def run_probe(
             results.append(result)
             save_results(results, results_path)
             
-            print(f"  ✓ single={len(single_comments)} per_file={len(per_file_comments)} checklist={len(checklist_comments)} "
-                  f"matched={single_matched}/{per_file_matched}/{checklist_matched} gt={len(gt_issues)} "
+            print(f"  ✓ single={len(single_comments)} per_file={len(per_file_comments)} ensemble={len(ensemble_comments)} "
+                  f"matched={single_matched}/{per_file_matched}/{ensemble_matched} gt={len(gt_issues)} "
                   f"files={files} latency={latency:.1f}s", flush=True)
             
             # Reset delay on success

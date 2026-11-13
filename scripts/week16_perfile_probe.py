@@ -41,10 +41,13 @@ class ProbeResult:
     error: str | None = None
     single_pass_comments: list[dict[str, Any]] = field(default_factory=list)
     per_file_comments: list[dict[str, Any]] = field(default_factory=list)
+    checklist_comments: list[dict[str, Any]] = field(default_factory=list)
     single_pass_matched: int = 0
     per_file_matched: int = 0
+    checklist_matched: int = 0
     single_pass_gt: int = 0
     per_file_gt: int = 0
+    checklist_gt: int = 0
     files: int = 0
     latency_seconds: float = 0.0
 
@@ -71,10 +74,13 @@ def save_results(results: list[ProbeResult], path: Path) -> None:
                     "error": r.error,
                     "single_pass_comments": r.single_pass_comments,
                     "per_file_comments": r.per_file_comments,
+                    "checklist_comments": r.checklist_comments,
                     "single_pass_matched": r.single_pass_matched,
                     "per_file_matched": r.per_file_matched,
+                    "checklist_matched": r.checklist_matched,
                     "single_pass_gt": r.single_pass_gt,
                     "per_file_gt": r.per_file_gt,
+                    "checklist_gt": r.checklist_gt,
                     "files": r.files,
                     "latency_seconds": r.latency_seconds,
                 }
@@ -113,6 +119,17 @@ def review_per_file(pr: dict[str, Any], settings: Settings) -> list[dict[str, An
     pf_settings = replace(settings, pass_mode="per_file")
     try:
         comments: list[Comment] = review_pr(pr, settings=pf_settings)
+        return [c.__dict__ for c in comments]
+    except Exception:
+        raise
+
+
+def review_checklist(pr: dict[str, Any], settings: Settings) -> list[dict[str, Any]]:
+    """Run checklist-driven review (v10 prompt) via the engine's dispatch path."""
+    from dataclasses import replace
+    cf_settings = replace(settings, pass_mode="checklist")
+    try:
+        comments: list[Comment] = review_pr(pr, settings=cf_settings)
         return [c.__dict__ for c in comments]
     except Exception:
         raise
@@ -194,9 +211,13 @@ def run_probe(
             single_comments = review_single_pass(pr, settings)
             single_matched = match_comments(single_comments, gt_issues)
             
-            # Per-file review (placeholder for now)
+            # Per-file review (for comparison)
             per_file_comments = review_per_file(pr, settings)
             per_file_matched = match_comments(per_file_comments, gt_issues)
+            
+            # Checklist review (new)
+            checklist_comments = review_checklist(pr, settings)
+            checklist_matched = match_comments(checklist_comments, gt_issues)
             
             latency = time.time() - start_time
             
@@ -206,18 +227,21 @@ def run_probe(
                 status="ok",
                 single_pass_comments=single_comments,
                 per_file_comments=per_file_comments,
+                checklist_comments=checklist_comments,
                 single_pass_matched=single_matched,
                 per_file_matched=per_file_matched,
+                checklist_matched=checklist_matched,
                 single_pass_gt=len(gt_issues),
                 per_file_gt=len(gt_issues),
+                checklist_gt=len(gt_issues),
                 files=files,
                 latency_seconds=latency,
             )
             results.append(result)
             save_results(results, results_path)
             
-            print(f"  ✓ single={len(single_comments)} per_file={len(per_file_comments)} "
-                  f"matched={single_matched}/{per_file_matched} gt={len(gt_issues)} "
+            print(f"  ✓ single={len(single_comments)} per_file={len(per_file_comments)} checklist={len(checklist_comments)} "
+                  f"matched={single_matched}/{per_file_matched}/{checklist_matched} gt={len(gt_issues)} "
                   f"files={files} latency={latency:.1f}s", flush=True)
             
             # Reset delay on success

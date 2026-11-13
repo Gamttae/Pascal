@@ -7,7 +7,7 @@ import math
 from .client import chat
 from .config import Settings
 from .gate import apply_gate, filter_added_line_comments
-from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, PROMPT_VERSION_V8, build_messages, build_messages_v7, build_messages_v8, build_messages_v9, SYSTEM_V7, SYSTEM_V8
+from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, PROMPT_VERSION_V8, PROMPT_VERSION_CHECKLIST, build_messages, build_messages_v7, build_messages_v8, build_messages_v9, build_messages_checklist, SYSTEM_V7, SYSTEM_V8, SYSTEM_V9, SYSTEM_V10
 from .schema import Comment
 from .verify import VERIFY_PROMPT_VERSION, build_verify_messages
 
@@ -367,21 +367,23 @@ def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
         return review_pr_per_file(pr, settings, budget=budget)
     
     prompt_version = settings.prompt_version
-    if prompt_version in ("v8", "v9"):
+    if prompt_version == "v10":
+        build = build_messages_checklist
+        parse = parse_findings_v8
+    elif prompt_version in ("v8", "v9"):
         build = build_messages_v9 if prompt_version == "v9" else build_messages_v8
-        messages = build(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
+        parse = parse_findings_v8
     elif prompt_version == "v7":
-        messages = build_messages_v7(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
+        build = build_messages_v7
+        parse = parse_findings_v7
     else:
-        messages = build_messages(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
+        build = build_messages
+        parse = parse_findings_v8  # v8 parser tolerates findings without quotes
+    
+    messages = build(pr.get("title", ""), pr.get("body") or "", pr.get("files", []))
     kwargs = {"budget": budget} if budget is not None else {}
     text = chat(messages, settings, prompt_version, **kwargs)
-    if prompt_version in ("v8", "v9"):
-        comments = [c for c in (to_comment(d) for d in parse_findings_v8(text, pr)) if c is not None]
-    elif prompt_version == "v7":
-        comments = [c for c in (to_comment(d) for d in parse_findings_v7(text, pr)) if c is not None]
-    else:
-        comments = [c for c in (to_comment(d) for d in parse_findings(text)) if c is not None]
+    comments = [c for c in (to_comment(d) for d in parse(text, pr)) if c is not None]
     comments, _ = filter_added_line_comments(comments, pr.get("files") or [])
     comments = sorted(
         apply_gate(comments, settings.min_confidence, settings.allow_nits),

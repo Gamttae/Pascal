@@ -319,7 +319,7 @@ class Settings:
     repo_context: bool = False
     verify: bool = False
     prompt_version: str = "v6"
-    pass_mode: str = "single"  # "single" | "per_file"
+    pass_mode: str = "single"  # "single" | "per_file" | "checklist"
 
     def __post_init__(self) -> None:
         for name in (

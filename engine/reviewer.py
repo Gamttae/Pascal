@@ -7,7 +7,7 @@ import math
 from .client import chat
 from .config import Settings
 from .gate import apply_gate, filter_added_line_comments
-from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, PROMPT_VERSION_V8, PROMPT_VERSION_CHECKLIST, build_messages, build_messages_v7, build_messages_v8, build_messages_v9, build_messages_checklist, SYSTEM_V7, SYSTEM_V8, SYSTEM_V9, SYSTEM_V10
+from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, PROMPT_VERSION_V8, PROMPT_VERSION_V11, PROMPT_VERSION_CHECKLIST, build_messages, build_messages_v7, build_messages_v8, build_messages_v9, build_messages_v11, build_messages_checklist, SYSTEM_V7, SYSTEM_V8, SYSTEM_V9, SYSTEM_V10, SYSTEM_V11
 from .schema import Comment
 from .verify import VERIFY_PROMPT_VERSION, build_verify_messages
 
@@ -367,7 +367,10 @@ def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
         return review_pr_per_file(pr, settings, budget=budget)
     
     prompt_version = settings.prompt_version
-    if prompt_version == "v10":
+    if prompt_version == "v11":
+        build = build_messages_v11
+        parse = parse_findings_v8
+    elif prompt_version == "v10":
         build = build_messages_checklist
         parse = parse_findings_v8
     elif prompt_version in ("v8", "v9"):

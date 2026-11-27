@@ -7,6 +7,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# curl backs the HEALTHCHECK and the entrypoint's readiness wait
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY . .
 
 # data dir for the SQLite ledger (REVIEW_DELIVERY_DB)

@@ -82,14 +82,20 @@ ROUTES: list[RouteSpec] = [
     #     "http://localhost:3001/v1",
     #     "auto",
     #     "FREELLMAPI_API_KEY",
-    # ),
-    # RouteSpec(
-    #     "nvidia",
-    #     "https://integrate.api.nvidia.com/v1",
-    #     "z-ai/glm-5.3-flash",
-    #     "NVIDIA_API_KEY",
-    # ),
-    RouteSpec(
+        # ),
+        # RouteSpec(
+        #     "nvidia",
+        #     "https://integrate.api.nvidia.com/v1",
+        #     "z-ai/glm-5.3-flash",
+        #     "NVIDIA_API_KEY",
+        # ),
+        RouteSpec(
+            "freellmapi",
+            "http://localhost:3001/v1",
+            "auto",
+            "FREELLMAPI_API_KEY",
+        ),
+        RouteSpec(
         "openrouter",
         "https://openrouter.ai/api/v1",
         [

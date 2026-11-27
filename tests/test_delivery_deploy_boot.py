@@ -1,0 +1,61 @@
+"""Deploy-path boot contract: what delivery/entrypoint.sh wires together.
+
+These tests pin the two processes the entrypoint starts — the webhook server
+must answer /healthz and the worker must exit cleanly on an empty queue —
+so a Docker deploy can trust the shell wrapper without a Docker host.
+"""
+
+import http.client
+import threading
+from typing import Any, cast
+
+from delivery.github import GitHubApp
+from delivery.server import create_server
+from delivery.store import DeliveryStore
+from delivery.worker import DeliveryWorker
+from engine.config import Settings
+
+SECRET = "webhook-secret-for-tests"
+
+
+def _serve(store):
+    server = create_server(store=store, secret=SECRET, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def test_healthz_ok(tmp_path):
+    """The health endpoint the entrypoint waits on returns 200."""
+    store = DeliveryStore(str(tmp_path / "delivery.sqlite3"))
+    server, _ = _serve(store)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/healthz")
+        resp = conn.getresponse()
+        assert resp.status == 200
+        conn.close()
+    finally:
+        server.server_close()
+
+
+def test_worker_once_empty_queue_exits_cleanly(tmp_path, monkeypatch):
+    """The worker (--once) with no queued jobs returns without error.
+
+    This is the entrypoint's foreground process: on an empty ledger it must
+    loop once, find nothing, and exit 0 — a fresh deploy should not spin or
+    crash before the first webhook lands.
+    """
+    store = DeliveryStore(str(tmp_path / "delivery.sqlite3"))
+    # empty queue: github/settings are never touched, so cast stands in for the
+    # real GitHubApp/Settings the entrypoint would construct from env
+    worker = DeliveryWorker(
+        store,
+        github=cast(GitHubApp, None),
+        settings=cast(Settings, None),
+        budget_usd="1.0",
+        max_completion_tokens=1000,
+        dry_run=True,
+    )
+    result = worker.run_once(worker_id="boot-check")
+    assert result is None

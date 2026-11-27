@@ -73,3 +73,32 @@ def test_added_line_can_contain_leading_plus_characters():
 
     assert kept == [comment]
     assert rejected == []
+
+
+def test_expert_agreement_keeps_only_multi_expert_findings():
+    """Two experts on the same line/title survive; a lone expert does not."""
+    from engine.gate import filter_expert_agreement
+
+    a = _c(line=10, title="same bug", expert_origin="correctness")
+    b = _c(line=11, title="same bug", expert_origin="security")   # within ±3, same title
+    lone = _c(line=50, title="only one saw this", expert_origin="testing")
+
+    out = filter_expert_agreement([a, b, lone], min_experts=2)
+
+    assert {c.expert_origin for c in out} == {"correctness"}
+    assert lone not in out
+
+
+def test_expert_agreement_min_experts_one_is_identity():
+    from engine.gate import filter_expert_agreement
+
+    a = _c(line=10, title="bug", expert_origin="correctness")
+    assert filter_expert_agreement([a], min_experts=1) == [a]
+
+
+def test_expert_agreement_passes_unattributed_comments_through():
+    """Comments with no expert_origin (single-review path) are unaffected."""
+    from engine.gate import filter_expert_agreement
+
+    plain = _c(line=10, title="plain")
+    assert filter_expert_agreement([plain], min_experts=2) == [plain]

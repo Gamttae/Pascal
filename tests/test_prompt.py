@@ -38,7 +38,7 @@ def test_long_patch_truncated():
     msgs = build_messages("t", "b", [{"path": "big.py", "patch": patch}])
     user = msgs[1]["content"]
     assert "truncated 500 more lines" in user
-    assert PROMPT_VERSION == "v8"
+    assert PROMPT_VERSION == "v13"
 
 
 def test_total_size_capped_proportionally():
@@ -73,7 +73,7 @@ def test_repository_context_is_bounded_and_marked_as_untrusted_source():
     assert "0| source 0" in context
     assert "599| source 599" in context
     assert "600| source 600" not in context
-    assert PROMPT_VERSION == "v8"
+    assert PROMPT_VERSION == "v13"
 
 
 def test_prompt_requires_supplied_evidence_for_cross_file_claims():
@@ -81,7 +81,7 @@ def test_prompt_requires_supplied_evidence_for_cross_file_claims():
         "content"
     ]
 
-    assert PROMPT_VERSION == "v8"
+    assert PROMPT_VERSION == "v13"
     assert "may be reported only\nwhen the relevant definition" in system
     assert "If needed evidence is absent or you cannot verify it, omit the finding" in system
 

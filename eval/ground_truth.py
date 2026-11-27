@@ -88,7 +88,7 @@ def attach_candidate_files(issues: list[GroundTruthIssue],
         issue.candidate_files = changed_by_summary & changed_by_pr
 
 
-def inline_comment_issues(prs_by_number: dict[int, dict]) -> list[GroundTruthIssue]:
+def inline_comment_issues(prs_by_number: dict[int, dict], summary_diff: str) -> list[GroundTruthIssue]:
     """Inline review comments on the originating PRs are ground truth too."""
     issues = []
     for number, pr in prs_by_number.items():
@@ -99,4 +99,5 @@ def inline_comment_issues(prs_by_number: dict[int, dict]) -> list[GroundTruthIss
                     description=c["body"], severity="inline",
                     candidate_files={c["path"]},
                     line=c.get("line") if isinstance(c.get("line"), int) else None))
+    attach_candidate_files(issues, summary_diff, prs_by_number)
     return issues

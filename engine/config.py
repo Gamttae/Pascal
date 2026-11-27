@@ -6,11 +6,34 @@ is never logged or printed.
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
+
+
+def _parse_category_thresholds() -> dict | None:
+    """Parse REVIEW_CATEGORY_THRESHOLDS env var as JSON mapping category->threshold.
+    
+    Example: '{"style": 0.3, "formatting": 0.3, "correctness": 0.5, "security": 0.5}'
+    Returns None if not set or empty.
+    """
+    raw = os.environ.get("REVIEW_CATEGORY_THRESHOLDS")
+    if not raw or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return None
+        # Validate all values are floats in [0, 1]
+        for k, v in parsed.items():
+            if not isinstance(v, (int, float)) or not (0 <= v <= 1):
+                return None
+        return {str(k): float(v) for k, v in parsed.items()}
+    except (json.JSONDecodeError, ValueError):
+        return None
 
 class RouteSpec(NamedTuple):
     """One ROUTES table entry: where to call, which model(s), which key.
@@ -66,15 +89,17 @@ ROUTES: list[RouteSpec] = [
     #     "z-ai/glm-5.3-flash",
     #     "NVIDIA_API_KEY",
     # ),
-        RouteSpec(
+    RouteSpec(
         "openrouter",
         "https://openrouter.ai/api/v1",
         [
+            "deepseek/deepseek-v4.1-flash-1017",
             "baidu/ernie-5.5-flash-preview:free",
             "z-ai/glm-5.3-flash",
-            "deepseek/deepseek-v4.1-flash-1017",
             "meta/muse-spark-1.3-contributor",
             "anthropic/claude-haiku-5.5:batch",
+            # Non-batch fallback for budgeted mode (which filters out :batch)
+            "z-ai/glm-5.3-flash",
         ],
         "OPENROUTER_API_KEY",
         (),  # all OpenRouter providers eligible; blended-rate cap picks the cheapest
@@ -82,54 +107,8 @@ ROUTES: list[RouteSpec] = [
     # RouteSpec(
     #     "openrouter",
     #     "https://openrouter.ai/api/v1",
-    #     "deepseek/deepseek-v4.1-flash-1017",
-    #     "OPENROUTER_API_KEY",
-    #     (),
-    # ),
-    # RouteSpec(
-    #     "openrouter",
-    #     "https://openrouter.ai/api/v1",
-    #     "meta/muse-spark-1.3-contributor",
-    #     "OPENROUTER_API_KEY",
-    #     (),
-    # ),
-    RouteSpec(
-        "nvidia",
-        "https://integrate.api.nvidia.com/v1",
-        "moonshotai/kimi-k3.1-pro",
-        "NVIDIA_API_KEY",
-    ),
-    RouteSpec(
-        "nvidia",
-        "https://integrate.api.nvidia.com/v1",
-        "deepseek-ai/deepseek-v4.1-flash",
-        "NVIDIA_API_KEY",
-    ),
-    # RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-1017", "EXPERIENTIAL_API_KEY"),
-    RouteSpec(
-        "nvidia",
-        "https://integrate.api.nvidia.com/v1",
-        "z-ai/glm-5-3-flash",
-        "NVIDIA_API_KEY",
-    ),
-    RouteSpec(
-        "nvidia",
-        "https://integrate.api.nvidia.com/v1",
-        "stepfun-ai/step-5-preview",
-        "NVIDIA_API_KEY",
-    ),
-    # RouteSpec("experiential", "https://api.experientiallabs.ai/v1", "deepseek-v4.1-flash-uncensored", "EXPERIENTIAL_API_KEY"),
-    # RouteSpec(
-    #     "openrouter",
-    #     "https://openrouter.ai/api/v1",
     #     "nvidia/nemotron-3-ultra-550b-a55b:free",
     #     "OPENROUTER_API_KEY",
-    # ),
-    # RouteSpec(
-    #     "nvidia",
-    #     "https://integrate.api.nvidia.com/v1",
-    #     "nvidia/nemotron-3-ultra-550b-a55b",
-    #     "NVIDIA_API_KEY",
     # ),
 ]
 
@@ -320,6 +299,7 @@ class Settings:
     verify: bool = False
     prompt_version: str = "v6"
     pass_mode: str = "single"  # "single" | "per_file" | "checklist"
+    category_thresholds: dict | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -393,4 +373,5 @@ class Settings:
             verify=os.environ.get("REVIEW_VERIFY", "false").lower() == "true",
             prompt_version=os.environ.get("REVIEW_PROMPT_VERSION") or "v6",
             pass_mode=os.environ.get("REVIEW_PASS_MODE") or "single",
+            category_thresholds=_parse_category_thresholds(),
         )

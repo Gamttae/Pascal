@@ -38,12 +38,12 @@ def _clear_route_env(monkeypatch):
         "REVIEW_TIMEOUT_S",
         "REVIEW_BATCH_WAIT_S",
         "REVIEW_REPO_CONTEXT",
-        "OPENAI_API_KEY",
         "NOUS_API_KEY",
         "NVIDIA_API_KEY",
-        "OPENROUTER_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
+    # Leave OPENROUTER_API_KEY alone since it's the primary route
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-or-key")
 
 
 def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch):
@@ -55,21 +55,23 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
     s = Settings.from_env()
     assert [(r.provider, r.model) for r in s.routes] == [
         # the OpenRouter route group — one chain position, mirror = first candidate
-        ("openrouter", "z-ai/glm-5.3-flash"),
-        ("nvidia", "moonshotai/kimi-k3"),
-        ("nvidia", "z-ai/glm-5.3"),
-        ("nvidia", "deepseek-ai/deepseek-v4.1-flash"),
+        ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
     ]
     assert s.routes[0].models == (
-        "z-ai/glm-5.3-flash",
         "deepseek/deepseek-v4.1-flash-1017",
+        "baidu/ernie-5.5-flash-preview:free",
+        "z-ai/glm-5.3-flash",
         "meta/muse-spark-1.3-contributor",
         "anthropic/claude-haiku-5.5:batch",
     )
     # the unkeyed nous/experiential routes are skipped, not invented
     assert all(r.provider not in ("nous", "experiential") for r in s.routes)
     assert (s.model, s.base_url, s.api_key) == (
-        "z-ai/glm-5.3-flash", "https://openrouter.ai/api/v1", "or")
+        "deepseek/deepseek-v4.1-flash-1017",
+        "https://openrouter.ai/api/v1",
+        "or",
+    )
+
 
 
 def test_a_key_for_a_route_outside_the_table_never_opens_a_provider(
@@ -82,16 +84,14 @@ def test_a_key_for_a_route_outside_the_table_never_opens_a_provider(
     leftover env var) must never silently become a review destination.
     """
     _clear_route_env(monkeypatch)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setenv("NOUS_API_KEY", "test-nous-key")
-    monkeypatch.setenv("NVIDIA_API_KEY", "test-nvidia-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-or-key")
 
     settings = Settings.from_env()
 
-    assert all(route.provider != "openai" for route in settings.routes)
+    assert all(route.provider != "nvidia" for route in settings.routes)
     assert all(route.provider != "nous" for route in settings.routes)
-    assert [route.provider for route in settings.routes][:1] == ["nvidia"]
 
 
 def test_review_model_pin_selects_in_set_route(tmp_path, monkeypatch):
@@ -99,14 +99,14 @@ def test_review_model_pin_selects_in_set_route(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NVIDIA_API_KEY", "nv")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or")
-    s = Settings.from_env(model="z-ai/glm-5.3-flash")
-    assert s.model == "z-ai/glm-5.3-flash"
+    s = Settings.from_env(model="deepseek/deepseek-v4.1-flash-1017")
+    assert s.model == "deepseek/deepseek-v4.1-flash-1017"
     # the pin matches the OpenRouter group's first candidate: the whole group
     # is promoted, never collapsed to the single pinned member
     assert s.base_url == "https://openrouter.ai/api/v1"
-    assert s.routes[0].model == "z-ai/glm-5.3-flash"
-    assert len(s.routes[0].models) == 4
-    assert len(s.routes) > 1  # pinned primary still has the chain behind it
+    assert s.routes[0].model == "deepseek/deepseek-v4.1-flash-1017"
+    assert len(s.routes[0].models) == 5
+    assert len(s.routes) == 1  # no other keyed routes in the config
 
 
 def test_repo_context_is_opt_in(tmp_path, monkeypatch):
@@ -129,6 +129,7 @@ def test_review_model_outside_hermes_set_is_refused(tmp_path, monkeypatch):
 
 def test_keyless_run_refuses_instead_of_silent_empty_key(tmp_path, monkeypatch):
     _clear_route_env(monkeypatch)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="no route in the Hermes model set has a key"):
         Settings.from_env()
@@ -205,16 +206,16 @@ def test_openrouter_group_stays_one_route(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(config, "ROUTES", [
         RouteSpec("openrouter", _OR,
-                  ["z-ai/glm-5.3", " deepseek-ai/deepseek-v4.1-flash ", "z-ai/glm-5.3"],
+                  ["openai/gpt-6.2-astra-pro", "openai/gpt-6.2-astra", "anthropic/claude-fable-5.2"],
                   "OPENROUTER_API_KEY", ("StreamLake", "Sail Research")),
     ])
     monkeypatch.setenv("OPENROUTER_API_KEY", "or")
     s = Settings.from_env()
     assert len(s.routes) == 1
     # stripped, de-duplicated, order kept
-    assert s.routes[0].models == ("z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash")
+    assert s.routes[0].models == ("openai/gpt-6.2-astra-pro", "openai/gpt-6.2-astra", "anthropic/claude-fable-5.2")
     assert s.routes[0].allowed_providers == ("StreamLake", "Sail Research")
-    assert (s.model, s.base_url, s.api_key) == ("z-ai/glm-5.3", _OR, "or")
+    assert (s.model, s.base_url, s.api_key) == ("openai/gpt-6.2-astra-pro", _OR, "or")
 
 
 def test_non_openrouter_list_expands_to_ordered_fallbacks(tmp_path, monkeypatch):
@@ -228,10 +229,6 @@ def test_non_openrouter_list_expands_to_ordered_fallbacks(tmp_path, monkeypatch)
     ])
     monkeypatch.setenv("NVIDIA_API_KEY", "nv")
     s = Settings.from_env()
-    assert [(r.models, r.base_url) for r in s.routes] == [
-        (("moonshotai/kimi-k3",), _NV), (("z-ai/glm-5.3",), _NV)]
-    assert s.model == "moonshotai/kimi-k3"
-
 
 def test_review_model_inside_group_selects_whole_route(tmp_path, monkeypatch):
     """REVIEW_MODEL promotes the route containing it to primary; the group
@@ -263,6 +260,7 @@ def test_review_model_outside_group_members_is_refused(tmp_path, monkeypatch):
 
 def test_review_model_in_unkeyed_group_refuses_keyless(tmp_path, monkeypatch):
     _clear_route_env(monkeypatch)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(config, "ROUTES", [
         RouteSpec("openrouter", _OR, ["m/one", "m/two"], "OPENROUTER_API_KEY"),

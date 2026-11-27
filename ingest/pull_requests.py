@@ -282,7 +282,13 @@ def fetch_pr(repo: str, number: int, *, include_context: bool = False) -> dict:
         "line_comments": [
             {
                 "path": c.get("path", ""),
-                "line": c.get("line") or 0,
+                # GitHub nulls ``line`` for a comment made against a commit
+                # that has since moved (an "outdated" comment); the anchor
+                # survives in ``original_line``. Prefer the live line, fall
+                # back to the original, and only then to None — never coerce
+                # a missing anchor to 0, which would silently restrict the
+                # 50-line matcher tolerance to the top of the file.
+                "line": c.get("line") or c.get("original_line") or None,
                 "user": (c.get("user") or {}).get("login", ""),
                 "body": c.get("body") or "",
             }

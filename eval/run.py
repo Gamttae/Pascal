@@ -49,7 +49,7 @@ def run(args) -> int:
 
     issues = parse_summary_body(summary["body"])
     attach_candidate_files(issues, summary_diff, prs)
-    issues += inline_comment_issues(prs)
+    issues += inline_comment_issues(prs, summary_diff)
 
     settings = Settings.from_env(model=args.model,
                                  min_confidence=args.min_confidence,

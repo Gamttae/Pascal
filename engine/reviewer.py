@@ -7,7 +7,7 @@ import math
 from .client import chat
 from .config import Settings
 from .gate import apply_gate, filter_added_line_comments
-from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, PROMPT_VERSION_V8, PROMPT_VERSION_V11, PROMPT_VERSION_CHECKLIST, build_messages, build_messages_v7, build_messages_v8, build_messages_v9, build_messages_v11, build_messages_checklist, SYSTEM_V7, SYSTEM_V8, SYSTEM_V9, SYSTEM_V10, SYSTEM_V11
+from .prompt import PROMPT_VERSION, PROMPT_VERSION_V7, PROMPT_VERSION_V8, PROMPT_VERSION_V11, PROMPT_VERSION_CHECKLIST, build_messages, build_messages_v7, build_messages_v8, build_messages_v9, build_messages_v11, build_messages_v14, build_messages_checklist, SYSTEM_V7, SYSTEM_V8, SYSTEM_V9, SYSTEM_V10, SYSTEM_V11
 from .schema import Comment
 from .verify import VERIFY_PROMPT_VERSION, build_verify_messages
 
@@ -93,7 +93,7 @@ def _review_files_batch(pr: dict, files: list[dict], settings: Settings, *, budg
     else:
         comments = [c for c in (to_comment(d) for d in parse_findings(text)) if c is not None]
     comments, _ = filter_added_line_comments(comments, [f for f in files if f.get("patch")])
-    comments = apply_gate(comments, settings.min_confidence, settings.allow_nits)
+    comments = apply_gate(comments, settings.min_confidence, settings.allow_nits, settings.category_thresholds)
     return sorted(comments, key=lambda c: c.sort_key())
 
 
@@ -292,6 +292,7 @@ def to_comment(d: dict) -> Comment | None:
         title=str(d.get("title") or "untitled").strip(),
         body=str(d.get("body") or "").strip(),
         confidence=min(max(confidence, 0.0), 1.0),
+        reasoning=str(d.get("reasoning") or "").strip(),
     )
 
 
@@ -379,6 +380,9 @@ def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     elif prompt_version == "v7":
         build = build_messages_v7
         parse = parse_findings_v7
+    elif prompt_version == "v14":
+        build = build_messages_v14
+        parse = parse_findings_v8
     else:
         build = build_messages
         parse = parse_findings_v8  # v8 parser tolerates findings without quotes
@@ -389,7 +393,7 @@ def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     comments = [c for c in (to_comment(d) for d in parse(text, pr)) if c is not None]
     comments, _ = filter_added_line_comments(comments, pr.get("files") or [])
     comments = sorted(
-        apply_gate(comments, settings.min_confidence, settings.allow_nits),
+        apply_gate(comments, settings.min_confidence, settings.allow_nits, settings.category_thresholds),
         key=lambda c: c.sort_key(),
     )
     if getattr(settings, "verify", False) and comments and budget is not None:

@@ -70,6 +70,47 @@ def test_fetch_pr_shape(fake_gh):
     assert [f["path"] for f in rec["files"]] == ["orchestrator/runner.py", "big.py"]
 
 
+def test_fetch_pr_recovers_the_anchor_from_original_line(monkeypatch):
+    """GitHub nulls ``line`` on a comment made against a since-moved commit;
+    the real anchor survives in ``original_line`` and must not be lost.
+
+    The old ``c.get("line") or 0`` coerced the null to 0, which then let the
+    50-line matcher tolerance reach only lines 0-50 of a file — silently
+    unmatchable against a finding at the comment's true line.
+    """
+    def _run(args):
+        if args[0] == "pr":
+            return json.dumps({"number": 7, "title": "T", "body": "B",
+                               "headRefOid": "h", "baseRefOid": "b",
+                               "reviews": []})
+        if args[1].endswith("/files"):
+            return json.dumps({"filename": "a.py", "patch": "@@ -1 +1 @@\n+x"})
+        if args[1].endswith("/comments"):
+            return "\n".join(json.dumps(c) for c in [
+                # outdated comment: line null, real anchor in original_line
+                {"path": "a.py", "line": None, "original_line": 235,
+                 "user": {"login": "alice"}, "body": "P2 finding here"},
+                # live comment: line present, original_line also present
+                {"path": "a.py", "line": 12, "original_line": 12,
+                 "user": {"login": "bob"}, "body": "another finding"},
+                # no line on either field stays genuinely unanchored
+                {"path": "a.py", "line": None, "original_line": None,
+                 "user": {"login": "carol"}, "body": "third finding"},
+            ])
+        return "[]"
+
+    monkeypatch.setattr(pull_requests.subprocess, "run",
+                        lambda cmd, **kw: type("P", (), {
+                            "returncode": 0, "stdout": _run(cmd[1:]),
+                            "stderr": ""})())
+
+    rec = pull_requests.fetch_pr("owner/repo", 7)
+    assert rec["line_comments"][0]["line"] == 235   # recovered, not 0
+    assert rec["line_comments"][1]["line"] == 12    # live line wins
+    assert rec["line_comments"][2]["line"] is None  # no false line-0 anchor
+
+
+
 def test_fetch_pr_refs_only_requests_current_base_and_head_shas(monkeypatch):
     calls = []
 

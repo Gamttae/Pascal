@@ -21,7 +21,12 @@ ENTRYPOINT = REPO_ROOT / "delivery" / "entrypoint.sh"
 
 
 def _free_port() -> int:
-    """Ask the OS for an ephemeral port; close it so the server can bind it."""
+    """Ask the OS for an ephemeral port; close it so the server can bind it.
+    
+    Note: There's a theoretical race between closing the socket and the server
+    binding the port. In practice this is extremely unlikely in a test environment.
+    If it does happen, the test will fail with "Address already in use" and can be retried.
+    """
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]

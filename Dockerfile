@@ -1,4 +1,4 @@
-# Review-Agent delivery image: webhook server + worker in one container.
+# Pascal delivery image: webhook server + worker in one container.
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -17,10 +17,10 @@ COPY . .
 # data dir for the SQLite ledger (REVIEW_DELIVERY_DB)
 RUN mkdir -p data
 
-EXPOSE 8000
+EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:${GITHUB_WEBHOOK_PORT:-8000}/healthz || exit 1
+    CMD curl -fsS http://127.0.0.1:${GITHUB_WEBHOOK_PORT:-8765}/healthz || exit 1
 
 STOPSIGNAL SIGTERM
 

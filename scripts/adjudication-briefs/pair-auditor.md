@@ -81,7 +81,7 @@ Rules:
 - If VERDICT_FILE already exists with rows, you are a re-dispatch: keep the
   existing rows byte-for-byte and append ONLY the missing (comment_index,
   issue_id) pairs.
-- Do not modify anything in the Review-Agent repository; write only your
+- Do not modify anything in the Pascal repository; write only your
   verdict file (and scratch probes under the scratch dir).
 
 That is the bar: compare the two claims at the pinned source, then say what

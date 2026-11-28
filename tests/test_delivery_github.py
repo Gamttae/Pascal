@@ -152,7 +152,7 @@ def test_app_api_paginates_files_and_posts_one_review(tmp_path, monkeypatch):
         17,
         3,
         commit_id="a" * 40,
-        body="<!-- review-agent:stable-id -->",
+        body="<!-- pascal:stable-id -->",
         comments=[
             {"path": "src/file-1.py", "line": 1, "side": "RIGHT", "body": "finding"}
         ],

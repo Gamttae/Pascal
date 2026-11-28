@@ -78,11 +78,11 @@ ROUTES: list[RouteSpec] = [
     #     "NOUS_API_KEY",
     # ),
     #  RouteSpec(
-    #     "freellmapi",
-    #     "http://localhost:3001/v1",
+    #     "local",
+    #     "http://localhost:8765/v1",
     #     "auto",
-    #     "FREELLMAPI_API_KEY",
-        # ),
+    #     "LOCAL_API_KEY",
+    # ),
         # RouteSpec(
         #     "nvidia",
         #     "https://integrate.api.nvidia.com/v1",
@@ -90,10 +90,10 @@ ROUTES: list[RouteSpec] = [
         #     "NVIDIA_API_KEY",
         # ),
         RouteSpec(
-            "freellmapi",
-            "http://localhost:3001/v1",
+            "local",
+            "http://localhost:8765/v1",
             "auto",
-            "FREELLMAPI_API_KEY",
+            "LOCAL_API_KEY",
         ),
         RouteSpec(
         "openrouter",

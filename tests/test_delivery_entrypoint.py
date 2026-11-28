@@ -1,14 +1,15 @@
 """End-to-end entrypoint boot test: delivery/entrypoint.sh.
 
-Spins the real shell wrapper in a subprocess (server background + worker
-foreground), asserts /healthz comes up, then SIGTERMs the shell and confirms
-the server child is reaped (no orphan). This is the contract a Docker deploy
-relies on, verified without a Docker host.
+Spins the real shell wrapper in a subprocess (server + worker as background
+children of the shell), asserts /healthz comes up, then SIGTERMs the shell and
+confirms the worker and server are both reaped (no orphans). This is the
+contract a Docker deploy relies on, verified without a Docker host.
 """
 
 import http.client
 import os
 import signal
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -17,36 +18,48 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENTRYPOINT = REPO_ROOT / "delivery" / "entrypoint.sh"
-PORT = 8123
+
+
+def _free_port() -> int:
+    """Ask the OS for an ephemeral port; close it so the server can bind it."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
 
 
 @pytest.fixture()
-def _boot_env(tmp_path, monkeypatch):
-    """Point the subprocess at a scratch ledger + a test webhook secret."""
+def _boot_env(tmp_path):
+    """Scratch ledger + test webhook secret + a real (nonempty) GitHub App
+    private key so the worker can start and loop on an empty queue."""
+    key_file = tmp_path / "app.pem"
+    key_file.write_text("not-a-real-key-but-nonempty\n")
+    port = _free_port()
     env = dict(os.environ)
     env.update(
         {
             "GITHUB_WEBHOOK_SECRET": "boot-test-secret",
             "GITHUB_WEBHOOK_HOST": "127.0.0.1",
-            "GITHUB_WEBHOOK_PORT": str(PORT),
+            "GITHUB_WEBHOOK_PORT": str(port),
             "REVIEW_DELIVERY_DB": str(tmp_path / "delivery.sqlite3"),
-            # worker vars (entrypoint's foreground process reads these)
+            # worker vars (entrypoint's worker child reads these)
             "GITHUB_APP_ID": "1",
-            "GITHUB_APP_PRIVATE_KEY_PATH": str(tmp_path / "nonexistent.pem"),
+            "GITHUB_APP_PRIVATE_KEY_PATH": str(key_file),
             "REVIEW_MAX_REVIEW_COST_USD": "1.0",
             "REVIEW_MAX_COMPLETION_TOKENS": "1000",
             # keep PYTHONPATH to the repo so `-m delivery.*` resolves
             "PYTHONPATH": str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", ""),
         }
     )
-    return env
+    return env, port
 
 
-def _wait_healthz(timeout_s: float = 30.0) -> bool:
+def _wait_healthz(port: int, timeout_s: float = 30.0) -> bool:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
-            conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=2)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
             conn.request("GET", "/healthz")
             resp = conn.getresponse()
             ok = resp.status == 200
@@ -59,24 +72,38 @@ def _wait_healthz(timeout_s: float = 30.0) -> bool:
     return False
 
 
-def test_entrypoint_boots_and_reaps_server(_boot_env):
+def _procs_named(needle: str) -> list[int]:
+    out = subprocess.run(
+        ["pgrep", "-f", needle], capture_output=True, text=True
+    ).stdout
+    return [int(p) for p in out.split() if p.strip()]
+
+
+def test_entrypoint_boots_and_reaps_children(_boot_env):
+    env, port = _boot_env
     proc = subprocess.Popen(
         ["sh", str(ENTRYPOINT)],
         cwd=REPO_ROOT,
-        env=_boot_env,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
-        assert _wait_healthz(), "webhook server did not become healthy"
-        # entrypoint holds worker in foreground; SIGTERM should stop both
+        assert _wait_healthz(port), "webhook server did not become healthy"
+        # both children should be alive now
+        assert _procs_named("delivery.server"), "no delivery.server process found"
+        assert _procs_named("delivery.worker"), "no delivery.worker process found"
+
         proc.send_signal(signal.SIGTERM)
         rc = proc.wait(timeout=15)
-        assert rc == 0
-        # the server child must be reaped, not orphaned
+        assert rc == 0, f"entrypoint exited {rc}, want 0"
+
+        # neither child survives as an orphan
         time.sleep(1.0)
-        assert not _wait_healthz(timeout_s=2.0), "server child survived SIGTERM (orphan)"
+        assert not _procs_named("delivery.server"), "server child survived SIGTERM"
+        assert not _procs_named("delivery.worker"), "worker child survived SIGTERM"
+        assert not _wait_healthz(port, timeout_s=2.0), "healthz still answering"
     finally:
         if proc.poll() is None:
             proc.kill()

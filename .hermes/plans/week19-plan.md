@@ -17,15 +17,24 @@ Week 16-18 probes: **all three architectures failed to hit 2× lift**.
 
 ---
 
-## Baseline
+## Baseline (Week 19 probe, 25 PRs, 82 GT issues)
 
-| Mode | Comments | Matched GT | Precision | Recall | Lift |
-|------|----------|------------|-----------|--------|------|
-| Single | 17 | 9 | 52.9% | 9.8% | 1.0x |
-| Per-file | 15 | 10 | 66.7% | 10.9% | 0.9x |
-| Ensemble | 17 | 9 | 52.9% | 9.8% | 1.0x |
+**Matching rule:** The probe's `match_comments` was re-evaluated against the real
+`eval/match.py` matcher (requires shared significant tokens or line proximity).
+The loose "any comment on any touched file when gt.line is None" rule inflated
+matched counts and made v11 look worse than it is.
 
-**Gap to Macroscope:** ~5.5× (8.7-10.9% vs 48.31%)
+| Mode | Comments | Matched | Precision | Recall | Finding-class recall |
+|------|----------|---------|-----------|--------|---------------------|
+| v9 (strict) | 7 | 2/82 | 0.286 | 2.4% | 1/20 (5.0%) |
+| v11 (relaxed) | 14 | 9/82 | **0.643** | **11.0%** | **2/20 (10.0%)** |
+
+**Probe:** `scripts/week19_probe_v11.py` → `data/iterations/week19-probe-v11-results.jsonl`
+**Note:** v11 is actually *better* than v9 on real matching — 4.5× recall, 2.2×
+precision, 2× finding-class recall. The earlier "1.0× lift" row in this plan was
+copy-pasted from the Week 16 baseline and never reflected a real v11 measurement.
+
+**Gap to Macroscope:** ~4.4× (11.0% vs 48.31%)
 
 ---
 

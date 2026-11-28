@@ -239,7 +239,7 @@ class DeliveryWorker:
         findings = review_pr(pr, self.settings, budget=budget)
         inline, rejected = build_inline_comments(findings, files)
         attestation = self._attestation(claim)
-        marker = f"<!-- review-agent:{claim.job_id} -->"
+        marker = f"<!-- pascal:{claim.job_id} -->"
         if not attestation["valid"]:
             state, outcome = "blocked", "attestation_unavailable"
         elif self.dry_run:

@@ -106,7 +106,7 @@ Rules:
   already on disk.
 - End the file with a single trailing newline (the append snippet handles
   this).
-- Do not modify anything in the Review-Agent repository. Write only your
+- Do not modify anything in the Pascal repository. Write only your
   verdict file (and scratch probes under the scratch dir).
 
 ## Quality bar

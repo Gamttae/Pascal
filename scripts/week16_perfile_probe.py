@@ -42,12 +42,15 @@ class ProbeResult:
     single_pass_comments: list[dict[str, Any]] = field(default_factory=list)
     per_file_comments: list[dict[str, Any]] = field(default_factory=list)
     checklist_comments: list[dict[str, Any]] = field(default_factory=list)
+    multi_pass_comments: list[dict[str, Any]] = field(default_factory=list)
     single_pass_matched: int = 0
     per_file_matched: int = 0
     checklist_matched: int = 0
+    multi_pass_matched: int = 0
     single_pass_gt: int = 0
     per_file_gt: int = 0
     checklist_gt: int = 0
+    multi_pass_gt: int = 0
     files: int = 0
     latency_seconds: float = 0.0
 
@@ -75,12 +78,15 @@ def save_results(results: list[ProbeResult], path: Path) -> None:
                     "single_pass_comments": r.single_pass_comments,
                     "per_file_comments": r.per_file_comments,
                     "checklist_comments": r.checklist_comments,
+                    "multi_pass_comments": r.multi_pass_comments,
                     "single_pass_matched": r.single_pass_matched,
                     "per_file_matched": r.per_file_matched,
                     "checklist_matched": r.checklist_matched,
+                    "multi_pass_matched": r.multi_pass_matched,
                     "single_pass_gt": r.single_pass_gt,
                     "per_file_gt": r.per_file_gt,
                     "checklist_gt": r.checklist_gt,
+                    "multi_pass_gt": r.multi_pass_gt,
                     "files": r.files,
                     "latency_seconds": r.latency_seconds,
                 }
@@ -137,7 +143,7 @@ def review_ensemble(pr: dict[str, Any], settings: Settings) -> list[dict[str, An
     
     all_findings: list[Comment] = []
     for model in models:
-        model_settings = replace(settings, model=model)
+        model_settings = replace(settings, model=model, prompt_version="v11")
         try:
             comments: list[Comment] = review_pr(pr, settings=model_settings)
             all_findings.extend(comments)
@@ -154,6 +160,17 @@ def review_ensemble(pr: dict[str, Any], settings: Settings) -> list[dict[str, An
             seen[key] = c
     
     return [c.__dict__ for c in seen.values()]
+
+
+def review_multi_pass(pr: dict[str, Any], settings: Settings) -> list[dict[str, Any]]:
+    """Run multi-pass review (ensemble v11 + verification)."""
+    from dataclasses import replace
+    mp_settings = replace(settings, pass_mode="multi_pass_v11")
+    try:
+        comments: list[Comment] = review_pr(pr, settings=mp_settings)
+        return [c.__dict__ for c in comments]
+    except Exception:
+        raise
 
 
 def match_comments(engine_comments: list[dict[str, Any]], gt_issues: list[dict[str, Any]]) -> int:
@@ -195,12 +212,18 @@ def run_probe(
                     number=data["number"],
                     status=data.get("status", "error"),
                     error=data.get("error"),
-                    single_pass_comments=[],
-                    per_file_comments=[],
+                    single_pass_comments=data.get("single_pass_comments", []),
+                    per_file_comments=data.get("per_file_comments", []),
+                    checklist_comments=data.get("checklist_comments", []),
+                    multi_pass_comments=data.get("multi_pass_comments", []),
                     single_pass_matched=data.get("single_pass_matched", 0),
                     per_file_matched=data.get("per_file_matched", 0),
+                    checklist_matched=data.get("checklist_matched", 0),
+                    multi_pass_matched=data.get("multi_pass_matched", 0),
                     single_pass_gt=data.get("single_pass_gt", 0),
                     per_file_gt=data.get("per_file_gt", 0),
+                    checklist_gt=data.get("checklist_gt", 0),
+                    multi_pass_gt=data.get("multi_pass_gt", 0),
                     files=data.get("files", 0),
                     latency_seconds=data.get("latency_seconds", 0.0),
                 )
@@ -236,9 +259,13 @@ def run_probe(
             per_file_comments = review_per_file(pr, settings)
             per_file_matched = match_comments(per_file_comments, gt_issues)
             
-            # Ensemble review (new)
+            # Ensemble v11 review (new)
             ensemble_comments = review_ensemble(pr, settings)
             ensemble_matched = match_comments(ensemble_comments, gt_issues)
+            
+            # Multi-pass v11 review (new)
+            multi_pass_comments = review_multi_pass(pr, settings)
+            multi_pass_matched = match_comments(multi_pass_comments, gt_issues)
             
             latency = time.time() - start_time
             
@@ -249,20 +276,23 @@ def run_probe(
                 single_pass_comments=single_comments,
                 per_file_comments=per_file_comments,
                 checklist_comments=ensemble_comments,
+                multi_pass_comments=multi_pass_comments,
                 single_pass_matched=single_matched,
                 per_file_matched=per_file_matched,
                 checklist_matched=ensemble_matched,
+                multi_pass_matched=multi_pass_matched,
                 single_pass_gt=len(gt_issues),
                 per_file_gt=len(gt_issues),
                 checklist_gt=len(gt_issues),
+                multi_pass_gt=len(gt_issues),
                 files=files,
                 latency_seconds=latency,
             )
             results.append(result)
             save_results(results, results_path)
             
-            print(f"  ✓ single={len(single_comments)} per_file={len(per_file_comments)} ensemble={len(ensemble_comments)} "
-                  f"matched={single_matched}/{per_file_matched}/{ensemble_matched} gt={len(gt_issues)} "
+            print(f"  ✓ single={len(single_comments)} per_file={len(per_file_comments)} ensemble={len(ensemble_comments)} multi_pass={len(multi_pass_comments)} "
+                  f"matched={single_matched}/{per_file_matched}/{ensemble_matched}/{multi_pass_matched} gt={len(gt_issues)} "
                   f"files={files} latency={latency:.1f}s", flush=True)
             
             # Reset delay on success

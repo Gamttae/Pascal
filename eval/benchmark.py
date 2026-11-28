@@ -301,12 +301,16 @@ def pin_benchmark_provider(settings: Settings, provider_slug: str) -> Settings:
     route = openrouter_candidates[0]
     # An explicitly requested provider pins the OpenRouter route to it;
     # "auto" is handled above and never reaches here.
+    # For OpenRouter, allowed_providers=() means "any upstream provider on this platform".
+    # Setting it to ("openrouter",) would incorrectly filter out all upstream providers
+    # (Baidu, Z.ai, DeepSeek, etc.) since none identify as "openrouter".
+    openrouter_allowed = () if provider_slug == "openrouter" else (provider_slug,)
     return replace(
         settings,
         base_url=route.base_url,
         api_key=route.api_key,
         model=model,
-        routes=(replace(route, models=(model,), allowed_providers=(provider_slug,)),),
+        routes=(replace(route, models=(model,), allowed_providers=openrouter_allowed),),
     )
 
 
@@ -317,7 +321,7 @@ def _benchmark_provider_label(route) -> str:
         if len(route.allowed_providers) != 1:
             raise ValueError("benchmark settings must pin exactly one provider")
         return route.allowed_providers[0]
-    if route.provider in {"openai", "nous", "nvidia", "freellmapi"}:
+    if route.provider in {"openai", "nous", "nvidia", "local"}:
         providers.direct_cost_bounds(
             route.provider,
             route.base_url,

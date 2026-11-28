@@ -1,1 +1,1 @@
-"""GitHub App delivery path for Review-Agent."""
+"""GitHub App delivery path for Pascal."""

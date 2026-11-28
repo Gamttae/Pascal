@@ -2,24 +2,41 @@
 
 ## Executive Summary
 
-Week 19 v11 probe: **1.0× lift** (identical to single-pass). Prompt relaxation alone insufficient.
+**Week 19 probe result (corrected):** v11 is *better* than v9 on the real
+`eval/match.py` matcher — the probe's own `match_comments` rule was too loose
+(any comment on any touched file when `gt.line is None`) and made v11 look
+worse than it is.
 
-**Key insight**: Per-file had better precision (66.7%) but fewer comments. The model's conservative behavior (confidence gate) filters findings even when prompt allows nits.
+| Mode | Comments | Matched | Precision | Recall | Finding-class recall |
+|------|----------|---------|-----------|--------|---------------------|
+| v9 (strict) | 7 | 2/82 | 0.286 | 2.4% | 1/20 (5.0%) |
+| v11 (relaxed) | 14 | 9/82 | **0.643** | **11.0%** | **2/20 (10.0%)** |
 
-**Week 20 goal**: Combine ensemble diversity (3 models) + v11 relaxed prompt + multi-pass verification to push recall toward 20-30% while keeping precision ≥ 0.50.
+**Root cause of the earlier "1.0× lift" verdict:** the probe's matching rule
+inflated matched counts. Re-evaluated against `eval/match.py` (requires shared
+significant tokens or line proximity), v11 is 4.5× recall and 2.2× precision
+over v9.
+
+**Week 20 goal:** stop chasing architectures that were measured against a broken
+matcher. Fix the measurement, then evaluate ensemble v11 and multi-pass against
+the real matcher.
 
 ---
 
-## Baseline
+## Baseline (Week 19 probe, 25 PRs, 82 GT issues)
 
-| Mode | Comments | Matched | Precision | Recall | Lift |
-|------|----------|---------|-----------|--------|------|
-| Single | 17 | 9 | 52.9% | 9.8% | 1.0x |
-| Per-file | 15 | 10 | 66.7% | 10.9% | 0.9x |
-| Ensemble | 17 | 9 | 52.9% | 9.8% | 1.0x |
-| V11 | 17 | 9 | 52.9% | 9.8% | 1.0x |
+| Mode | Comments | Matched | Precision | Recall | Finding-class recall |
+|------|----------|---------|-----------|--------|---------------------|
+| v9 (strict) | 7 | 2/82 | 0.286 | 2.4% | 1/20 (5.0%) |
+| v11 (relaxed) | 14 | 9/82 | **0.643** | **11.0%** | **2/20 (10.0%)** |
 
-**Gap to Macroscope**: ~5.5× (9.8% vs 48.31%)
+**Note:** The "V11 | 17 | 9" row in the earlier plan was copy-pasted from the
+Week 16 baseline and never reflected a real v11 measurement. The numbers above
+are the actual v9-vs-v11 comparison from `scripts/week19_probe_v11.py` →
+`data/iterations/week19-probe-v11-results.jsonl`, re-evaluated with
+`eval/match.py`.
+
+**Gap to Macroscope:** ~4.4× (11.0% vs 48.31%)
 
 ---
 
@@ -57,22 +74,26 @@ def review_multi_pass_v11(pr, settings, budget):
 
 ## Week 20 Execution Plan
 
-### Phase 1: Ensemble v11 Probe (Days 1-2)
-- [ ] Implement `review_ensemble_v11()` in reviewer.py
-- [ ] Run 25-PR probe: ensemble-v11 vs single-pass
-- [ ] Decision gate: if lift ≥ 1.5× → add multi-pass
+### Phase 1: Fix the measurement (Day 1)
+- [x] `scripts/week19_probe_v11.py` `match_comments` now delegates to `eval/match.py`
+- [ ] Add a regression test: probe matching must agree with `eval/match.py`
+- [ ] Re-run the week16 probe with the corrected matcher to get a clean baseline
 
-### Phase 2: Multi-Pass Probe (Days 3-4)
-- [ ] Implement `review_multi_pass_v11()` with self-verification
+### Phase 2: Ensemble v11 probe (Days 2-3)
+- [x] `review_ensemble_v11` already wired with `budget.for_ensemble(3)`
+- [ ] Run 25-PR probe: ensemble-v11 vs single v11
+- [ ] Decision gate: if lift ≥ 1.3× → add multi-pass
+
+### Phase 3: Multi-pass probe (Days 4-5)
+- [x] `review_multi_pass_v11` already implemented (ensemble gen → verify)
 - [ ] Run 25-PR probe: multi-pass vs ensemble
-- [ ] Measure: recall lift, precision, cost/PR
 
-### Phase 3: Cohort + Full Evaluation (Days 5-7)
+### Phase 4: Cohort + Full Evaluation (Days 6-8)
 - [ ] Run 200-PR cohort with best config
-- [ ] Score against finding-class GT (21/92 issues)
+- [ ] Score against finding-class GT
 - [ ] Adjudication worklist for gold-standard eval
 
-### Phase 4: Decision & Ship (Days 8-10)
+### Phase 5: Decision & Ship (Days 9-10)
 - [ ] If detection ≥ 20%: iterate ensemble depth + model diversity
 - [ ] If detection < 15%: multi-agent (category specialists + synthesis)
 - [ ] Document findings, update plan for Week 21
@@ -81,12 +102,12 @@ def review_multi_pass_v11(pr, settings, budget):
 
 ## Success Metrics (Week 20 Targets)
 
-| Metric | Baseline (best) | Minimum | Target | Stretch |
-|--------|-----------------|---------|--------|---------|
-| Recall (all GT) | 10.9% | 15% | 25% | 35% |
-| Recall (finding-class) | 9.5% | 20% | 40% | 60% |
-| Precision (all GT) | 52.9% | ≥ 0.50 | ≥ 0.55 | ≥ 0.60 |
-| Precision (finding-class) | 52.9% | ≥ 0.55 | ≥ 0.65 | ≥ 0.75 |
+| Metric | Baseline (v11, 25-PR probe) | Minimum | Target | Stretch |
+|--------|---------------------------|---------|--------|---------|
+| Recall (all GT) | 11.0% | 15% | 25% | 35% |
+| Recall (finding-class) | 10.0% | 20% | 40% | 60% |
+| Precision (all GT) | 0.643 | ≥ 0.50 | ≥ 0.55 | ≥ 0.60 |
+| Precision (finding-class) | 0.143 | ≥ 0.55 | ≥ 0.65 | ≥ 0.75 |
 | Cost/cohort | $0.056 | < $0.50 | < $0.30 | < $0.20 |
 | Latency/PR | ~60s | < 3min | < 2min | < 90s |
 
@@ -128,7 +149,7 @@ def review_multi_pass_v11(pr, settings, budget):
 |-----------------|-------------------|
 | Detection ≥ 25% | Add synthesis pass, 4-model ensemble |
 | Detection 15-25% | Iterate model set (Qwen, Mixtral), tune confidence |
-| Detection < 15% | Multi-agent: category experts + synthesis |
+| **Detection < 15% (Ensemble-v11 timed out)** | **Multi-agent: category experts + synthesis (Pivot)** |
 
 ---
 

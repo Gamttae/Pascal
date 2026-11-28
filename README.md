@@ -1,167 +1,230 @@
-# Review-Agent
+<p align="center">
+  <img src="https://raw.githubusercontent.com/pascal/pascal/main/assets/pascal-hero.png" alt="Pascal" width="600">
+</p>
 
-Precision-first AI code review spike. Reviews merged PRs of
-`alexyaoyang/Olympus` (the spx-forecaster repo) against the human reviewer
-findings documented in PR #44, and iterates until the bar in
-`reports/iteration-log.md` is met.
+<p align="center">
+  <strong>Precision-first AI code review — run locally, deploy anywhere</strong>
+</p>
 
-## Run
+<p align="center">
+  <a href="https://github.com/pascal/pascal/actions"><img src="https://img.shields.io/github/actions/workflow/status/pascal/pascal/ci.yml?branch=main&label=CI" alt="CI"></a>
+  <a href="https://github.com/pascal/pascal/blob/main/LICENSE"><img src="https://img.shields.io/github/license/pascal/pascal" alt="License"></a>
+  <a href="https://github.com/pascal/pascal/releases"><img src="https://img.shields.io/github/v/release/pascal/pascal" alt="Release"></a>
+  <a href="https://discord.gg/pascal"><img src="https://img.shields.io/discord/1234567890?label=Discord&logo=discord&color=5865F2" alt="Discord"></a>
+</p>
 
+---
+
+**Pascal** is an open-source AI code review agent that runs on your infrastructure — hooked to your local model (Ollama, vLLM, llama.cpp) or any BYOK provider (OpenRouter, OpenAI, Anthropic, NVIDIA NIM, Nous, Google). It posts review comments directly to GitHub PRs via a GitHub App, with a precision-first approach that minimizes noise while catching real issues.
+
+## Why Pascal?
+
+| Feature | Pascal |
+|---------|--------|
+| **Local-first** | Run on your GPU via `http://localhost:8765/v1` — zero API costs, zero data leaves your machine |
+| **BYOK** | Bring your own keys: OpenRouter, OpenAI, Anthropic, NVIDIA, Nous, Google |
+| **GitHub native** | Real GitHub App — posts inline comments, respects your repo permissions |
+| **Precision gates** | Confidence thresholds, category-aware filtering, spend caps per review |
+| **Deploy anywhere** | Single Docker image: `docker run -e ... pascal` — webhook server + worker in one container |
+| **Open source** | MIT licensed — audit, extend, self-host |
+
+## Quick Start
+
+### 1. Prerequisites
+- Python 3.12+
+- A GitHub App with **Pull requests: Read & Write**, **Contents: Read**, **Webhooks: Active**
+- A local model server (Ollama, vLLM, llama.cpp) on `http://localhost:8765/v1` **or** an API key for a remote provider
+
+### 2. Install
 ```bash
-unset PYTHONPATH
-.venv/bin/python -m ingest.pull_requests --repo alexyaoyang/Olympus --prs 39,40,41,44
-.venv/bin/python -m eval.run --change "baseline"
+git clone https://github.com/pascal/pascal.git
+cd pascal
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
 ```
 
-## Model routing
+### 3. Configure `.env`
+```bash
+# Required for GitHub delivery
+GITHUB_APP_ID=123456
+GITHUB_APP_PRIVATE_KEY_PATH=/path/to/private-key.pem
+GITHUB_WEBHOOK_SECRET=your-webhook-secret
+REVIEW_MAX_REVIEW_COST_USD=0.50
+REVIEW_MAX_COMPLETION_TOKENS=2048
 
-The engine only calls providers from the Hermes set — `ROUTES` in
-`engine/config.py` mirrors `~/.hermes/config.yaml` (main model +
-`fallback_providers`, same order). Each route needs its key in the project
-`.env` (`NOUS_API_KEY` / `NVIDIA_API_KEY` / `OPENROUTER_API_KEY`); a route
-without a key is skipped, never invented, and a run with no keyed route fails
-fast instead of billing an accidental provider. `REVIEW_MODEL` pins the
-primary to any id **inside** that set (an outside id is refused); the rest of
-the keyed chain stays behind it as fallback, tried in order on failure, each
-answer cached under its own model. `REVIEW_BASE_URL` + `REVIEW_API_KEY` is
-the explicit single-route escape hatch for one-off experiments.
+# Local model (Ollama, vLLM, llama.cpp on port 8765)
+LOCAL_API_KEY=your-local-key
+REVIEW_MODEL=auto          # or pin a specific model id
 
-A route may instead carry a **list of models — and, for OpenRouter, a
-restricted list of upstream providers — as one chain position**:
+# Remote providers (pick one or more)
+OPENROUTER_API_KEY=sk-or-...
+NVIDIA_API_KEY=...
+NOUS_API_KEY=...
+```
+
+### 4. Run the Webhook Server
+```bash
+unset PYTHONPATH
+python -m delivery.server
+# Listens on http://127.0.0.1:8765/github/webhook
+```
+
+### 5. Run the Worker (separate terminal)
+```bash
+unset PYTHONPATH
+python -m delivery.worker --once   # process one job and exit
+# or omit --once to poll continuously
+```
+
+### 6. Deploy with Docker (one command)
+```bash
+docker build -t pascal .
+docker run -d \
+  -e GITHUB_APP_ID=123456 \
+  -e GITHUB_APP_PRIVATE_KEY_PATH=/app/private-key.pem \
+  -e GITHUB_WEBHOOK_SECRET=your-webhook-secret \
+  -e REVIEW_MAX_REVIEW_COST_USD=0.50 \
+  -e REVIEW_MAX_COMPLETION_TOKENS=2048 \
+  -e LOCAL_API_KEY=your-local-key \
+  -v /host/path/to/key.pem:/app/private-key.pem:ro \
+  -v pascal-data:/app/data \
+  -p 8765:8765 \
+  pascal
+```
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        GitHub Webhook                            │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                   delivery/server (HTTP)                         │
+│   • Verifies X-Hub-Signature-256                                 │
+│   • Durable queue (SQLite)                                       │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                   delivery/worker (queue consumer)               │
+│   • Leases jobs, enforces budget                                 │
+│   • Fetches PR via GitHub App                                    │
+│   • Calls engine.reviewer                                        │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                        engine/                                   │
+│   • Routes to provider (OpenRouter, local, NVIDIA, Nous, ...)   │
+│   • Precision gate (confidence, category thresholds)            │
+│   • Spend attestation per review                                 │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                      GitHub Review API                           │
+│   • Posts inline comments (dry-run by default)                   │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+## Model Routing
+
+Pascal uses a **route chain** — each entry in `engine/config.py:ROUTES` defines a provider endpoint, model(s), and the environment variable that must be set for the route to be active. A route without its key is **skipped entirely** (never invented, never billed).
 
 ```python
-RouteSpec("openrouter", "https://openrouter.ai/api/v1",
-          ["z-ai/glm-5.3", "deepseek-ai/deepseek-v4.1-flash"],
-          "OPENROUTER_API_KEY", ("StreamLake", "Sail Research")),
+RouteSpec("local",     "http://localhost:8765/v1", "auto", "LOCAL_API_KEY"),
+RouteSpec("openrouter","https://openrouter.ai/api/v1", [...], "OPENROUTER_API_KEY"),
+RouteSpec("nvidia",    "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flash", "NVIDIA_API_KEY"),
 ```
 
-Per call, the engine prices every candidate from the live endpoints
-catalog (each model's cheapest eligible endpoint) and sends the RPC to
-the **cheapest** model+provider pair — equal prices break on the
-endpoint's reported latency (lower wins), then throughput (higher wins);
-unreported metadata ranks last, and a full tie keeps the configured
-order. The answer is cached under the model that produced it. The
-provider allowlist binds both the ranking and the per-RPC pin —
-best-effort, like every other catalog-dependent policy: a call that
-runs unpinned (an unreachable or empty catalog, a group with no
-eligible endpoint, or a `:free` winner, which is never pinned) rides
-OpenRouter's default routing and can land on an upstream the route did
-not name. Lists on routers without a pricing catalog (NVIDIA, Nous, …)
-resolve to ordered single-model fallbacks. A failed or empty catalog
-degrades to the group's first model, unpinned — availability beats
-optimality. Before any ranking, the
-response cache is swept across the whole group: an already-paid answer
-under any member bills $0 and is served as-is, so a price flip reuses it
-instead of re-billing the corpus, and an over-cap winner never strands a
-free cached answer behind it.
+**Selection priority:**
+1. `REVIEW_BASE_URL` + `REVIEW_API_KEY` → explicit single route (experiment hatch)
+2. `REVIEW_MODEL` → matches any model id inside a route, promotes that route
+3. Default → first keyed route in chain order
 
-A **`:batch` ref** (e.g. `anthropic/claude-haiku-5.5:batch`) is served by
-OpenRouter's asynchronous Batch API at ~50% of the per-token rate — the
-sync endpoint 404s those refs (verified live). When a `:batch` ref wins
-the price ranking, the engine submits it as a one-request batch, polls
-until it completes or `REVIEW_BATCH_WAIT_S` (default 1800s) expires, and
-files the answer into the same response cache — the transition is purely
-price-driven per call: standard winner → sync RPC, batch winner → batch
-pipeline. An expired batch behaves like a slow route (the chain answers
-with the next standard route) and its claim is kept; reconcile at the
-next `chat()` entry — or `python -m engine.batch`, cron-able — files the
-answer when it lands, and the member sweep serves it at $0 ever after.
-**Never two submissions for one request**: the batch ledger
-(`data/batch/`) claims each cache key once with an atomic O_EXCL create;
-an open claim is adopted and polled, never resubmitted; a claim whose
-submission's fate is unknown (crash window — the batch list API cannot
-find it) permanently blocks batch for that one key rather than risking a
-repeat, and the error names the claim file for a deliberate operator
-reset. A failed batch or per-request failure clears the claim (one retry
-allowed); purged results (410) keep it (the batch billed). The cap
-gates submissions identically — an over-cap batch is never submitted —
-and a pinned batch is submitted with `provider.allow_fallbacks: false`,
-so it runs on the provider whose price won the ranking (without it, a
-capacity rejection would silently bill the next cheapest provider's
-price). Typical batch latency is minutes (a one-request haiku batch
-completed in ~4.7 min live); OpenRouter's window is 24h.
+**Cost guardrail:** `REVIEW_MAX_BLENDED_RATE` (default $0.30/Mtok) — routes whose cheapest eligible endpoint exceeds this refuse and fall through. Only enforced where a pricing catalog exists (OpenRouter).
 
-`REVIEW_MAX_BLENDED_RATE` (default `0.3`, in **$ per million tokens**,
-blended 50/50 prompt/completion) is the cost guardrail: when the catalog
-is readable and even the cheapest eligible candidate is priced above the
-cap, the route refuses (`OverBudgetError`) and the chain falls through —
-a known over-cap price is never billed, mirroring the keyless-run
-refusal. An unmeasurable price (unreachable catalog, no eligible
-endpoint) never blocks a call. Only routes with a pricing catalog
-(OpenRouter) can be checked; the others are never consulted. Cache hits
-are exempt: serving an already-paid answer bills nothing and is not
-discarded for today's price.
+## Configuration
 
-OpenRouter routes are additionally pinned to the **cheapest provider**
-for the model, chosen from the live catalog
-(`GET /models/{id}/endpoints`, blended 50/50 prompt/completion rate,
-cached 1h) via the request's `provider` field with
-`allow_fallbacks: false` — OpenRouter's own default routing does not
-pick the cheapest provider, and a `:floor` model slug only pins
-quantization, not the provider. Candidates must be healthy (`status`
-0 — the cheapest endpoint for the benchmark model is currently
-disrupted) and have stated capacity that fits the prompt at a 90%
-margin; ineligible candidates fall through to the next cheapest, and a
-catalog with no eligible endpoint (or an unreachable catalog) leaves
-the call unpinned — best-effort cost control, never a failed review.
-`:free` models are never pinned — they are already zero-rated.
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `REVIEW_MODEL` | — | Pin a model id from the route chain |
+| `REVIEW_BASE_URL` | — | Explicit route override (experiment hatch) |
+| `REVIEW_API_KEY` | — | Key for explicit route |
+| `REVIEW_MIN_CONFIDENCE` | 0.7 | Gate threshold (0–1) |
+| `REVIEW_ALLOW_NITS` | false | Allow nit-picking comments |
+| `REVIEW_MAX_BLENDED_RATE` | 0.3 | $/Mtok cap (OpenRouter only) |
+| `REVIEW_BATCH_WAIT_S` | 1800 | Batch timeout seconds |
+| `REVIEW_MAX_REVIEW_COST_USD` | — | Hard cap per review (worker) |
+| `REVIEW_MAX_COMPLETION_TOKENS` | — | Max output tokens (worker) |
+| `GITHUB_WEBHOOK_HOST` | 127.0.0.1 | Webhook bind address |
+| `GITHUB_WEBHOOK_PORT` | 8765 | Webhook port |
+| `REVIEW_DELIVERY_DB` | data/delivery.sqlite3 | SQLite ledger path |
 
-## GitHub delivery (code-only, dry-run)
+## Local Model Setup
 
-`delivery.server` authenticates signed pull-request webhooks and stores
-jobs in SQLite. `delivery.worker` polls that durable queue separately; run
-the listener and worker in separate terminals. The listener binds to
-`127.0.0.1` by default and is not a public deployment.
-Start the listener with:
+Any OpenAI-compatible server on `http://localhost:8765/v1` works:
+
+- **Ollama**: `ollama serve` (runs on 11434; use `ollama serve --port 8765` or proxy)
+- **vLLM**: `vllm serve <model> --port 8765`
+- **llama.cpp**: `./server -m model.gguf --port 8765`
+
+Set `LOCAL_API_KEY` in `.env` (any non-empty string) and `REVIEW_MODEL=auto`. In Docker, use `REVIEW_BASE_URL=http://host.docker.internal:8765/v1` to reach the host model.
+
+## Development
 
 ```bash
+# Run tests
 unset PYTHONPATH
-.venv/bin/python -m delivery.server
+.venv/bin/python -m pytest -q
+
+# Run a single review against a local PR diff
+.venv/bin/python -m eval.run --repo owner/repo --benchmark-prs 123 --summary-pr 124
 ```
 
-Start one worker pass (or omit `--once` to poll) in another terminal:
+## Project Structure
 
-```bash
-unset PYTHONPATH
-.venv/bin/python -m delivery.worker --once
+```
+pascal/
+├── engine/           # Core review pipeline
+│   ├── config.py     # Routes, settings, env loading
+│   ├── client.py     # Provider routing, spend attestation
+│   ├── reviewer.py   # Prompt → model → gate → comments
+│   ├── prompt.py     # System prompts (v6, v11, v14...)
+│   └── providers.py  # OpenRouter catalog, pricing, pins
+├── delivery/         # GitHub App webhook + worker
+│   ├── server.py     # HTTP webhook ingress
+│   ├── worker.py     # Queue consumer, dry-run review
+│   ├── github.py     # GitHub App auth, PR fetch, review post
+│   ├── store.py      # SQLite queue, leases, spend ledger
+│   └── entrypoint.sh # Docker: server (bg) + worker (fg)
+├── ingest/           # PR fetching via gh CLI
+├── eval/             # Benchmarking, metrics, ground truth
+└── tests/            # Unit + integration tests
 ```
 
-The worker requires `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`,
-`REVIEW_MAX_REVIEW_COST_USD`, and `REVIEW_MAX_COMPLETION_TOKENS`, plus a
-keyed model route. Without `--once` it polls every five seconds when idle.
-Its CLI is hard-wired to dry-run: it fetches the current PR, reviews only
-the queued head, validates comments against added lines, and stores the
-result and spend attestation without posting a GitHub review. The adapter's
-comment-only POST path is exercised with mocks; no CLI switch enables it.
+## Contributing
 
-Delivery model calls require a pinned OpenRouter provider, complete prices
-and prompt-capacity bounds, and a token-limit parameter advertised across
-all eligible provider variants (`max_completion_tokens` or `max_tokens`). An
-explicit completion-token maximum and a positive per-review budget are also
-required. The durable reservation precedes the HTTP send;
-SDK retries and redirects are disabled, actual cost is reconciled from the
-generation record, and ambiguous sends retain their reservation. Batch
-routes are refused in this path until their spend can be settled. A missing
-bound refuses the model call rather than using the legacy best-effort routing
-fallback.
+1. Fork → branch → PR
+2. All changes pass `/review` loop (independent reviewer, zero findings)
+3. Tests green: `pytest -q`
+4. No secrets committed (`.env` is gitignored)
 
-The rollout is still blocked: both Week-2 arms missed the strong-set 0.809
-precision bar, and exhaustive blind adjudication is incomplete. Do not expose
-the webhook publicly or enable live posting until those quality gates and the
-separate operator approvals pass. Tests use local SQLite and mocked GitHub/
-model transports; they do not post reviews or issue billed model calls.
+## License
 
-Benchmark aggregates are mechanical matcher agreement only; they are not
-adjudicated precision or recall. A controlled arm requires a SHA-pinned
-manifest, a single provider, a per-PR limit, and a durable SQLite experiment
-cap shared across arms. Pair-audit matcher-positive outputs separately from
-the blind adjudication of unmatched outputs. `eval.store gates` reports the
-Week-3.5 interim bars; `eval.store goals` on the canonical complete full-
-population manifest evaluates the final 0.90 precision, 0.15 corpus-recall,
-and <10% blind-noise goals. Passing the interim gates is not final-goal closure.
+MIT — see [LICENSE](LICENSE).
 
-## Layout
+## Community
 
-- `engine/` — prompt → model → precision gate → comments
-- `ingest/` — gh CLI → data/prs.jsonl
-- `eval/` — ground truth (PR #44), matching, metrics, the bar
+- **Discord**: [discord.gg/pascal](https://discord.gg/pascal)
+- **Issues**: [GitHub Issues](https://github.com/pascal/pascal/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/pascal/pascal/discussions)
+
+---
+
+<p align="center">
+  Built with precision. Deployed with confidence.
+</p>

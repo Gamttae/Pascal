@@ -2,8 +2,8 @@
 
     unset PYTHONPATH
     .venv/bin/python -m eval.run \
-        --repo alexyaoyang/Olympus \
-        --benchmark-prs 39,40,41 --summary-pr 44 \
+        --repo octocat/Hello-World \
+        --benchmark-prs 1,2,3 --summary-pr 4 \
         --change "baseline"
 
 Reads data/prs.jsonl (aborts with a hint if missing), reviews each benchmark
@@ -140,10 +140,10 @@ def print_bar(agg) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--repo", default="alexyaoyang/Olympus")
-    ap.add_argument("--benchmark-prs", default="39,40,41",
+    ap.add_argument("--repo", default="octocat/Hello-World")
+    ap.add_argument("--benchmark-prs", default="1,2,3",
                     help="comma-separated PR numbers to review")
-    ap.add_argument("--summary-pr", type=int, default=44,
+    ap.add_argument("--summary-pr", type=int, default=4,
                     help="PR whose body enumerates the ground-truth findings")
     ap.add_argument("--model", default=None, help="override REVIEW_MODEL")
     ap.add_argument("--min-confidence", type=float, default=None)

@@ -1,6 +1,7 @@
 .env
 .venv/
 data/
+.cache/
 __pycache__/
 .pytest_cache/
 .hermes/*

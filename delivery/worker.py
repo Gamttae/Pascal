@@ -108,6 +108,7 @@ class DeliveryWorker:
         max_completion_tokens: int,
         dry_run: bool = True,
         lease_seconds: float = _DEFAULT_LEASE_S,
+        review_body: str = "",
     ):
         if isinstance(budget_usd, bool):
             raise ValueError("budget_usd must be a finite positive amount")
@@ -134,6 +135,7 @@ class DeliveryWorker:
         self.max_completion_tokens = max_completion_tokens
         self.dry_run = dry_run
         self.lease_seconds = lease_seconds
+        self.review_body = review_body
 
     def run_once(
         self, *, worker_id: str = "review-worker", now: float | None = None
@@ -419,7 +421,7 @@ class DeliveryWorker:
             return {"job_id": claim.job_id, "status": "blocked"}
         if not self.store.begin_review_post(claim.job_id, marker):
             return {"job_id": claim.job_id, "status": "post_claim_unavailable"}
-        body = "Automated review; comments are advisory.\n\n" + marker
+        body = self.review_body + marker
         try:
             review_id = self.github.create_review(
                 claim.repo,
@@ -521,6 +523,7 @@ def main() -> int:
     # Live posting is the default; set REVIEW_DRY_RUN=true to run in
     # dry-run mode (fetch + review + store, but never post to GitHub).
     dry_run = os.environ.get("REVIEW_DRY_RUN", "false").lower() == "true"
+    review_body = os.environ.get("REVIEW_REVIEW_BODY", "Pascal at your service 🐶\n\n")
     worker = DeliveryWorker(
         store,
         app,
@@ -528,6 +531,7 @@ def main() -> int:
         budget_usd=budget,
         max_completion_tokens=max_tokens,
         dry_run=dry_run,
+        review_body=review_body,
     )
     try:
         run_worker_loop(worker, once=args.once, poll_seconds=args.poll_seconds)

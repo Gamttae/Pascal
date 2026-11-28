@@ -29,7 +29,7 @@ server→worker startup / healthz gate.
    a host with Docker. Records the image builds and HEALTHCHECK passes.
 
 ## Env topology (already documented, applies to deploy)
-- Local model (`localhost:8765/v1`) is container-local; in Docker point the
+- Local model (`localhost:8080/v1`) is container-local; in Docker point the
   engine at the host/sidecar model via `REVIEW_BASE_URL`, not the localhost
   route.
 - Webhook binds `127.0.0.1:8765` by default; expose `0.0.0.0` only behind a

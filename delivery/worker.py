@@ -518,13 +518,16 @@ def main() -> int:
         raise SystemExit(str(exc)) from exc
     store = DeliveryStore(os.environ.get("REVIEW_DELIVERY_DB", "data/delivery.sqlite3"))
     app = GitHubApp(app_id=app_id, private_key_path=key_path)
+    # Live posting is the default; set REVIEW_DRY_RUN=true to run in
+    # dry-run mode (fetch + review + store, but never post to GitHub).
+    dry_run = os.environ.get("REVIEW_DRY_RUN", "false").lower() == "true"
     worker = DeliveryWorker(
         store,
         app,
         settings,
         budget_usd=budget,
         max_completion_tokens=max_tokens,
-        dry_run=True,
+        dry_run=dry_run,
     )
     try:
         run_worker_loop(worker, once=args.once, poll_seconds=args.poll_seconds)

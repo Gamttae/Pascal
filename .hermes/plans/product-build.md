@@ -16,7 +16,7 @@ category_thresholds, breadth prompt, anchor recovery.
 
 | Gap | Current | Target |
 |-----|---------|--------|
-| **Local models** (`http://localhost:8765/v1`) | Route commented out in `engine/config.py` ROUTES | Enable a configurable local route (LOCAL_API_KEY-gated) |
+| **Local models** (`http://localhost:8080/v1`) | Route commented out in `engine/config.py` ROUTES | Enable a configurable local route (LOCAL_API_KEY-gated) |
 | **Cloud deploy** | No Dockerfile / Procfile / entrypoint | One-command deploy: webhook server + worker, healthz, env-driven |
 | **`.env.example`** | Model routing vars only | Add delivery vars (GitHub App, webhook secret, budget, DB path, local-model key) |
 | **GitHub integration** | Exists (`delivery/`) | Wire into a top-level run command; document app setup |
@@ -40,7 +40,7 @@ category_thresholds, breadth prompt, anchor recovery.
 - [ ] Add a `local` RouteSpec to `engine/config.py` ROUTES, gated by
       `LOCAL_API_KEY` (off by default — no key = skipped).
 - [ ] Test: with `LOCAL_API_KEY` unset, the route is skipped; with it
-      set and `REVIEW_BASE_URL=http://localhost:8765/v1`, it's selected.
+      set and `REVIEW_BASE_URL=http://localhost:8080/v1`, it's selected.
 
 ### Phase 2 — Cloud deploy (smallest complete)
 - [ ] `Dockerfile` — python:3.12-slim, copy repo, `pip install -r

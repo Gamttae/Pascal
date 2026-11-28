@@ -21,7 +21,7 @@
 
 | Feature | Pascal |
 |---------|--------|
-| **Local-first** | Run on your GPU via `http://localhost:8765/v1` — zero API costs, zero data leaves your machine |
+| **Local-first** | Run on your GPU via `http://localhost:8080/v1` — zero API costs, zero data leaves your machine |
 | **BYOK** | Bring your own keys: OpenRouter, OpenAI, Anthropic, NVIDIA, Nous, Google |
 | **GitHub native** | Real GitHub App — posts inline comments, respects your repo permissions |
 | **Precision gates** | Confidence thresholds, category-aware filtering, spend caps per review |
@@ -53,7 +53,7 @@ GITHUB_WEBHOOK_SECRET=your-webhook-secret
 REVIEW_MAX_REVIEW_COST_USD=0.50
 REVIEW_MAX_COMPLETION_TOKENS=2048
 
-# Local model (Ollama, vLLM, llama.cpp on port 8765)
+# Local model (Ollama, vLLM, llama.cpp on port 8080)
 LOCAL_API_KEY=your-local-key
 REVIEW_MODEL=auto          # or pin a specific model id
 
@@ -166,13 +166,13 @@ RouteSpec("nvidia",    "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flas
 
 ## Local Model Setup
 
-Any OpenAI-compatible server on `http://localhost:8765/v1` works:
+Any OpenAI-compatible server on `http://localhost:8080/v1` works:
 
-- **Ollama**: `ollama serve` (runs on 11434; use `ollama serve --port 8765` or proxy)
-- **vLLM**: `vllm serve <model> --port 8765`
-- **llama.cpp**: `./server -m model.gguf --port 8765`
+- **Ollama**: `ollama serve` (runs on 11434; use `ollama serve --port 8080` or proxy)
+- **vLLM**: `vllm serve <model> --port 8080`
+- **llama.cpp**: `./server -m model.gguf --port 8080`
 
-Set `LOCAL_API_KEY` in `.env` (any non-empty string) and `REVIEW_MODEL=auto`. In Docker, use `REVIEW_BASE_URL=http://host.docker.internal:8765/v1` to reach the host model.
+Set `LOCAL_API_KEY` in `.env` (any non-empty string) and `REVIEW_MODEL=auto`. In Docker, use `REVIEW_BASE_URL=http://host.docker.internal:8080/v1` to reach the host model.
 
 ## Development
 

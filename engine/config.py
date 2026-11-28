@@ -77,12 +77,12 @@ ROUTES: list[RouteSpec] = [
     #     "stepfun/step-5-preview:free",
     #     "NOUS_API_KEY",
     # ),
-    # RouteSpec(
-    #     "local",
-    #     "http://localhost:8765/v1",
-    #     "auto",
-    #     "LOCAL_API_KEY",
-    # ),
+    #  RouteSpec(
+       #     "local",
+       #     "http://localhost:8080/v1",
+       #     "auto",
+       #     "LOCAL_API_KEY",
+       # ),
     # RouteSpec(
     #     "nvidia",
     #     "https://integrate.api.nvidia.com/v1",

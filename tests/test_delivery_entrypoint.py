@@ -48,6 +48,8 @@ def _boot_env(tmp_path):
             "GITHUB_APP_PRIVATE_KEY_PATH": str(key_file),
             "REVIEW_MAX_REVIEW_COST_USD": "1.0",
             "REVIEW_MAX_COMPLETION_TOKENS": "1000",
+            # pin dry-run: this boot test must never attempt a live GitHub POST
+            "REVIEW_DRY_RUN": "true",
             # keep PYTHONPATH to the repo so `-m delivery.*` resolves
             "PYTHONPATH": str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", ""),
         }
@@ -91,8 +93,12 @@ def test_entrypoint_boots_and_reaps_children(_boot_env):
     )
     try:
         assert _wait_healthz(port), "webhook server did not become healthy"
-        # both children should be alive now
+        # both children should be alive now (worker spawns after server is
+        # healthy, so poll briefly for it)
         assert _procs_named("delivery.server"), "no delivery.server process found"
+        deadline = time.time() + 10
+        while not _procs_named("delivery.worker") and time.time() < deadline:
+            time.sleep(0.2)
         assert _procs_named("delivery.worker"), "no delivery.worker process found"
 
         proc.send_signal(signal.SIGTERM)

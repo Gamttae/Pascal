@@ -5,6 +5,10 @@
 # trap on exec and orphan the server child.) Both share REVIEW_DELIVERY_DB.
 set -e
 
+# In the container the published port must reach the listener, so bind all
+# interfaces by default; local direct runs keep the code's loopback default.
+export GITHUB_WEBHOOK_HOST="${GITHUB_WEBHOOK_HOST:-0.0.0.0}"
+
 .venv/bin/python -m delivery.server &
 SERVER_PID=$!
 
@@ -26,8 +30,16 @@ WORKER_PID=$!
 trap 'echo "stopping..."; kill "$SERVER_PID" "$WORKER_PID" 2>/dev/null || true' TERM INT
 
 # Hold foreground; reap both children. wait returns the last's exit code.
+# Disable set -e here: a signaled child's nonzero wait would otherwise abort
+# before the signal-to-0 mapping below runs.
+set +e
 wait "$WORKER_PID"
 W_RC=$?
 kill "$SERVER_PID" 2>/dev/null || true
 wait "$SERVER_PID" 2>/dev/null || true
+# A SIGTERM/SIGINT shutdown (our trap) is a clean stop; map the signal exit
+# (128+15) back to 0 so orchestrators see a graceful container exit.
+if [ "$W_RC" -gt 128 ] && [ $((W_RC - 128)) -le 15 ]; then
+    exit 0
+fi
 exit "$W_RC"

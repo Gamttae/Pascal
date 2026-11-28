@@ -77,25 +77,19 @@ ROUTES: list[RouteSpec] = [
     #     "stepfun/step-5-preview:free",
     #     "NOUS_API_KEY",
     # ),
-    #  RouteSpec(
+    # RouteSpec(
     #     "local",
     #     "http://localhost:8765/v1",
     #     "auto",
     #     "LOCAL_API_KEY",
     # ),
-        # RouteSpec(
-        #     "nvidia",
-        #     "https://integrate.api.nvidia.com/v1",
-        #     "z-ai/glm-5.3-flash",
-        #     "NVIDIA_API_KEY",
-        # ),
-        RouteSpec(
-            "local",
-            "http://localhost:8765/v1",
-            "auto",
-            "LOCAL_API_KEY",
-        ),
-        RouteSpec(
+    # RouteSpec(
+    #     "nvidia",
+    #     "https://integrate.api.nvidia.com/v1",
+    #     "z-ai/glm-5.3-flash",
+    #     "NVIDIA_API_KEY",
+    # ),
+    RouteSpec(
         "openrouter",
         "https://openrouter.ai/api/v1",
         [

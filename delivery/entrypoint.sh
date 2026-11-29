@@ -8,8 +8,11 @@ set -e
 # In the container the published port must reach the listener, so bind all
 # interfaces by default; local direct runs keep the code's loopback default.
 export GITHUB_WEBHOOK_HOST="${GITHUB_WEBHOOK_HOST:-0.0.0.0}"
+# Use the interpreter the image installs into (python on PATH), not a local
+# .venv that is gitignored and absent from the image.
+PYTHON="${PYTHON:-python}"
 
-.venv/bin/python -m delivery.server &
+"$PYTHON" -m delivery.server &
 SERVER_PID=$!
 
 # Wait for the server to be ready before starting the worker.
@@ -24,7 +27,7 @@ while ! curl -fsS http://127.0.0.1:${GITHUB_WEBHOOK_PORT:-8765}/healthz >/dev/nu
     sleep 1
 done
 
-.venv/bin/python -m delivery.worker &
+"$PYTHON" -m delivery.worker &
 WORKER_PID=$!
 
 trap 'echo "stopping..."; kill "$SERVER_PID" "$WORKER_PID" 2>/dev/null || true' TERM INT

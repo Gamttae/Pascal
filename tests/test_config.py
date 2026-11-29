@@ -56,6 +56,8 @@ def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch
     assert [(r.provider, r.model) for r in s.routes] == [
         # the OpenRouter route group — one chain position, mirror = first candidate
         ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
+        # the NVIDIA route — single model
+        ("nvidia", "z-ai/glm-5.3-flash"),
     ]
     assert s.routes[0].models == (
         "deepseek/deepseek-v4.1-flash-1017",
@@ -106,7 +108,8 @@ def test_review_model_pin_selects_in_set_route(tmp_path, monkeypatch):
     assert s.base_url == "https://openrouter.ai/api/v1"
     assert s.routes[0].model == "deepseek/deepseek-v4.1-flash-1017"
     assert len(s.routes[0].models) == 5
-    assert len(s.routes) == 1  # no other keyed routes in the config
+    # Two keyed routes in the config: OpenRouter group + NVIDIA
+    assert len(s.routes) == 2
 
 
 def test_repo_context_is_opt_in(tmp_path, monkeypatch):

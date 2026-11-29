@@ -109,6 +109,7 @@ class DeliveryWorker:
         dry_run: bool = True,
         lease_seconds: float = _DEFAULT_LEASE_S,
         review_body: str = "",
+        comment_body: str = "",
     ):
         if isinstance(budget_usd, bool):
             raise ValueError("budget_usd must be a finite positive amount")
@@ -136,6 +137,7 @@ class DeliveryWorker:
         self.dry_run = dry_run
         self.lease_seconds = lease_seconds
         self.review_body = review_body
+        self.comment_body = comment_body
 
     def run_once(
         self, *, worker_id: str = "review-worker", now: float | None = None
@@ -278,9 +280,20 @@ class DeliveryWorker:
                 "job_id": claim.job_id,
                 "status": "dry_run",
             }
-        if not inline:
-            # Clean PR: post an APPROVE review, deduped by head-stable LGTM tag.
+        if not inline and not rejected:
+            # Truly clean PR: post an APPROVE review; the marker is the
+            # head-stable LGTM tag so a clean PR never accumulates approvals.
             return self._deliver(claim, marker, result, "ready", now, event="APPROVE")
+        if not inline:
+            # Findings existed but were gated/rejected: surface nothing; do
+            # not APPROVE a PR the gate did not actually vet as clean.
+            self.store.finish(
+                claim.job_id, claim.lease_token, now=now, state="complete"
+            )
+            return {
+                "job_id": claim.job_id,
+                "status": "no_comments",
+            }
         return self._deliver(claim, marker, result, "ready", now)
 
     def _attestation(self, claim: JobClaim) -> dict:
@@ -445,7 +458,11 @@ class DeliveryWorker:
             return {"job_id": claim.job_id, "status": "blocked"}
         if not self.store.begin_review_post(claim.job_id, marker):
             return {"job_id": claim.job_id, "status": "post_claim_unavailable"}
-        body = self.review_body + marker if event == "APPROVE" else marker
+        body = (
+            self.review_body + marker
+            if event == "APPROVE"
+            else self.comment_body + marker
+        )
         try:
             review_id = self.github.create_review(
                 claim.repo,
@@ -549,6 +566,7 @@ def main() -> int:
     # dry-run mode (fetch + review + store, but never post to GitHub).
     dry_run = os.environ.get("REVIEW_DRY_RUN", "false").lower() == "true"
     review_body = os.environ.get("REVIEW_REVIEW_BODY", "Pascal approves this change 🐶\n\n")
+    comment_body = os.environ.get("REVIEW_COMMENT_BODY", "Pascal at your service 🐶\n\n")
     worker = DeliveryWorker(
         store,
         app,
@@ -557,6 +575,7 @@ def main() -> int:
         max_completion_tokens=max_tokens,
         dry_run=dry_run,
         review_body=review_body,
+        comment_body=comment_body,
     )
     try:
         run_worker_loop(worker, once=args.once, poll_seconds=args.poll_seconds)

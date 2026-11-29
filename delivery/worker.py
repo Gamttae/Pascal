@@ -241,7 +241,15 @@ class DeliveryWorker:
         findings = review_pr(pr, self.settings, budget=budget)
         inline, rejected = build_inline_comments(findings, files)
         attestation = self._attestation(claim)
-        marker = f"<!-- pascal:{claim.job_id} -->"
+        # Clean PRs use a head-stable LGTM tag as the store marker; it doubles
+        # as the atomic idempotency key (queue dedups by head) so a clean PR
+        # never accumulates multiple approvals. Finding-bearing PRs keep the
+        # per-job marker so each push posts its own review.
+        marker = (
+            f"<!-- pascal:lgtm:{claim.repo}#{claim.number}:{claim.head_sha} -->"
+            if not inline
+            else f"<!-- pascal:{claim.job_id} -->"
+        )
         if not attestation["valid"]:
             state, outcome = "blocked", "attestation_unavailable"
         elif self.dry_run:
@@ -352,7 +360,12 @@ class DeliveryWorker:
             )
             self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
             return {"job_id": claim.job_id, "status": "blocked"}
-        return self._deliver(claim, prior["marker"], prior["result"], state, now)
+        event = (
+            "APPROVE"
+            if not prior["result"].get("comments")
+            else "COMMENT"
+        )
+        return self._deliver(claim, prior["marker"], prior["result"], state, now, event=event)
 
     def _deliver(
         self,
@@ -393,19 +406,12 @@ class DeliveryWorker:
             )
             self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
             return {"job_id": claim.job_id, "status": "blocked"}
-        # APPROVE dedups by head-stable tag so re-triggers on a clean PR
-        # never post a second approval; COMMENT keeps the per-job marker.
-        dedup_tag = (
-            f"<!-- pascal:lgtm:{claim.repo}#{claim.number}:{claim.head_sha} -->"
-            if event == "APPROVE"
-            else marker
-        )
         matches = [
             review
             for review in remote_reviews
             if isinstance(review, dict)
             and isinstance(review.get("body"), str)
-            and dedup_tag in review["body"]
+            and marker in review["body"]
         ]
         if matches:
             review_id = matches[0].get("id") if len(matches) == 1 else None
@@ -439,7 +445,7 @@ class DeliveryWorker:
             return {"job_id": claim.job_id, "status": "blocked"}
         if not self.store.begin_review_post(claim.job_id, marker):
             return {"job_id": claim.job_id, "status": "post_claim_unavailable"}
-        body = self.review_body + dedup_tag
+        body = self.review_body + marker if event == "APPROVE" else marker
         try:
             review_id = self.github.create_review(
                 claim.repo,

@@ -262,14 +262,17 @@ class DeliveryWorker:
         if state == "blocked":
             self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
             return {"job_id": claim.job_id, "status": "blocked"}
-        if self.dry_run or not inline:
+        if self.dry_run:
             self.store.finish(
                 claim.job_id, claim.lease_token, now=now, state="complete"
             )
             return {
                 "job_id": claim.job_id,
-                "status": "dry_run" if self.dry_run else "no_comments",
+                "status": "dry_run",
             }
+        if not inline:
+            # Clean PR: post an APPROVE review, deduped by head-stable LGTM tag.
+            return self._deliver(claim, marker, result, "ready", now, event="APPROVE")
         return self._deliver(claim, marker, result, "ready", now)
 
     def _attestation(self, claim: JobClaim) -> dict:
@@ -352,9 +355,17 @@ class DeliveryWorker:
         return self._deliver(claim, prior["marker"], prior["result"], state, now)
 
     def _deliver(
-        self, claim: JobClaim, marker: str, result: dict, state: str, now: float
+        self,
+        claim: JobClaim,
+        marker: str,
+        result: dict,
+        state: str,
+        now: float,
+        *,
+        event: str = "COMMENT",
     ) -> dict:
-        if not result.get("comments"):
+        comments = result.get("comments", [])
+        if not comments and event != "APPROVE":
             self.store.finish(
                 claim.job_id, claim.lease_token, now=now, state="complete"
             )
@@ -382,12 +393,19 @@ class DeliveryWorker:
             )
             self.store.finish(claim.job_id, claim.lease_token, now=now, state="blocked")
             return {"job_id": claim.job_id, "status": "blocked"}
+        # APPROVE dedups by head-stable tag so re-triggers on a clean PR
+        # never post a second approval; COMMENT keeps the per-job marker.
+        dedup_tag = (
+            f"<!-- pascal:lgtm:{claim.repo}#{claim.number}:{claim.head_sha} -->"
+            if event == "APPROVE"
+            else marker
+        )
         matches = [
             review
             for review in remote_reviews
             if isinstance(review, dict)
             and isinstance(review.get("body"), str)
-            and marker in review["body"]
+            and dedup_tag in review["body"]
         ]
         if matches:
             review_id = matches[0].get("id") if len(matches) == 1 else None
@@ -421,7 +439,7 @@ class DeliveryWorker:
             return {"job_id": claim.job_id, "status": "blocked"}
         if not self.store.begin_review_post(claim.job_id, marker):
             return {"job_id": claim.job_id, "status": "post_claim_unavailable"}
-        body = self.review_body + marker
+        body = self.review_body + dedup_tag
         try:
             review_id = self.github.create_review(
                 claim.repo,
@@ -429,7 +447,8 @@ class DeliveryWorker:
                 claim.installation_id,
                 commit_id=claim.head_sha,
                 body=body,
-                comments=result["comments"],
+                comments=comments,
+                event=event,
             )
         except HTTPError as exc:
             if exc.code == 429:
@@ -523,7 +542,7 @@ def main() -> int:
     # Live posting is the default; set REVIEW_DRY_RUN=true to run in
     # dry-run mode (fetch + review + store, but never post to GitHub).
     dry_run = os.environ.get("REVIEW_DRY_RUN", "false").lower() == "true"
-    review_body = os.environ.get("REVIEW_REVIEW_BODY", "Pascal at your service 🐶\n\n")
+    review_body = os.environ.get("REVIEW_REVIEW_BODY", "Pascal approves this change 🐶\n\n")
     worker = DeliveryWorker(
         store,
         app,

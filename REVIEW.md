@@ -140,10 +140,9 @@ The shapes that recur here; check every changed surface for each:
    one read-only GET confirms them (flat vs percentile objects,
    variant catalogs). Never trust a field name from memory or from a
    sibling repo; verify once against the live response.
-9. **Sibling-repo echo**: when the same feature exists in a sibling repo
-   (spx-forecaster/Olympus, free-claude-code), mine that PR's review
-   comments for defect classes and check each against this
-   implementation — they encode defects its reviewers already found.
+9. **Sibling-repo echo**: when the same feature exists in a sibling repo,
+   mine that PR's review comments for defect classes and check each against
+   this implementation — they encode defects its reviewers already found.
 
 ## Verification gates
 

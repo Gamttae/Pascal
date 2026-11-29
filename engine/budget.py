@@ -176,7 +176,7 @@ class ReviewBudget:
 
     def for_batch(self, num_batches: int) -> "ReviewBudget":
         """Create a budget for one batch of a multi-batch review.
-        
+
         The total budget is divided equally among batches.
         """
         from decimal import Decimal
@@ -188,5 +188,24 @@ class ReviewBudget:
             job_id=self.job_id,
             max_completion_tokens=self.max_completion_tokens,
             max_rpc_cost_usd=batch_rpc_cost,
+            pass_mode=self.pass_mode,
+        )
+
+    def for_ensemble(self, num_models: int) -> "ReviewBudget":
+        """Create a budget for one model of an ensemble review.
+
+        Same division rule as ``for_batch``: the per-RPC cost cap is split
+        equally among the models.  The completion-token cap is *not* split,
+        because each model independently needs the full token budget.
+        """
+        from decimal import Decimal
+        model_rpc_cost = None
+        if self.max_rpc_cost_usd is not None:
+            model_rpc_cost = self.max_rpc_cost_usd / Decimal(str(num_models))
+        return ReviewBudget(
+            ledger=self.ledger,
+            job_id=self.job_id,
+            max_completion_tokens=self.max_completion_tokens,
+            max_rpc_cost_usd=model_rpc_cost,
             pass_mode=self.pass_mode,
         )

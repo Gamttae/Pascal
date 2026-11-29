@@ -1,4 +1,4 @@
-"""Precision/recall metrics on the spx-forecaster benchmark.
+"""Precision/recall metrics on the benchmark.
 
 All inputs are pure data; nothing here calls the network or the model.
 

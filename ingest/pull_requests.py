@@ -3,8 +3,8 @@
 Uses the user's existing gh authentication — no tokens in code, no SDK dep.
 Writes one JSON record per PR to data/prs.jsonl.
 
-    python -m ingest.pull_requests --repo alexyaoyang/Olympus \
-        --prs 39,40,41,44 --out data/prs.jsonl
+    python -m ingest.pull_requests --repo octocat/Hello-World \
+        --prs 1,2,3 --out data/prs.jsonl
 """
 from __future__ import annotations
 
@@ -310,7 +310,7 @@ def fetch_pr(repo: str, number: int, *, include_context: bool = False) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--repo", required=True, help="owner/name, e.g. alexyaoyang/Olympus")
+    ap.add_argument("--repo", required=True, help="owner/name, e.g. octocat/Hello-World")
     ap.add_argument("--prs", required=True, help="comma-separated PR numbers, e.g. 39,40,41,44")
     ap.add_argument("--out", default="data/prs.jsonl")
     args = ap.parse_args(argv)

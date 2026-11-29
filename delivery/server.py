@@ -48,7 +48,7 @@ def create_server(
     store: DeliveryStore,
     secret: str,
     host: str = "127.0.0.1",
-    port: int = 8000,
+    port: int = 8765,
 ) -> ThreadingHTTPServer:
     """Create an HTTP listener; loopback-only by default, TLS belongs upstream."""
     if not secret:

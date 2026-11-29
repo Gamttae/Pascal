@@ -1,9 +1,7 @@
 """Ground truth from a PR's own human review comments (multi-repo mode).
 
 Public repos carry ground truth directly: line-level review comments
-(file+line anchored) and substantive review bodies. The summary-PR mode
-(PR #44 enumerating findings) is spx-forecaster-specific and stays in
-eval/ground_truth.py; this module handles the general case.
+(file+line anchored) and substantive review bodies.
 
 Bot comments (dependabot, coderabbit, greptile, ...) are filtered by the
 caller via the `user` field; this module filters approval chatter.

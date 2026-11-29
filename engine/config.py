@@ -78,10 +78,10 @@ ROUTES: list[RouteSpec] = [
     #     "NOUS_API_KEY",
     # ),
     #  RouteSpec(
-    #     "freellmapi",
-    #     "http://localhost:3001/v1",
+    #     "local",
+    #     DEFAULT_LOCAL_BASE_URL,  # or set REVIEW_LOCAL_BASE_URL env var
     #     "auto",
-    #     "FREELLMAPI_API_KEY",
+    #     "LOCAL_API_KEY",
     # ),
     # RouteSpec(
     #     "nvidia",
@@ -104,6 +104,12 @@ ROUTES: list[RouteSpec] = [
         "OPENROUTER_API_KEY",
         (),  # all OpenRouter providers eligible; blended-rate cap picks the cheapest
     ),
+    RouteSpec(
+        "nvidia",
+        "https://integrate.api.nvidia.com/v1",
+        "z-ai/glm-5.3-flash",
+        "NVIDIA_API_KEY",
+    ),
     # RouteSpec(
     #     "openrouter",
     #     "https://openrouter.ai/api/v1",
@@ -118,6 +124,10 @@ ROUTES: list[RouteSpec] = [
 # documented escape hatch for a one-off experiment, logged at resolution time.
 DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 DEFAULT_MODEL = "z-ai/glm-5.3"
+# Local model base URL. Override with REVIEW_LOCAL_BASE_URL env var.
+# Defaults to Ollama's default port (11434) /v1 path, but many users run
+# vLLM/llama.cpp on 8080. Can be set to any OpenAI-compatible endpoint.
+DEFAULT_LOCAL_BASE_URL = "http://localhost:8080/v1"
 
 # Cost guardrail: a route whose known cheapest blended rate exceeds this is
 # refused instead of billed. Units are $ per million tokens (the display unit

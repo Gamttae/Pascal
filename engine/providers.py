@@ -872,15 +872,15 @@ def direct_cost_bounds(
             quantization="not-reported",
         )
     if (
-        provider == "freellmapi"
-        and base_url == "http://localhost:3001/v1"
+        provider == "local"
+        and base_url.startswith("http://localhost:")
     ):
         return ProviderCostBounds(
             prompt_rate=Decimal("0"),
             completion_rate=Decimal("0"),
             max_prompt_tokens=prompt_bound,
             completion_limit_parameter="max_tokens",
-            price_policy_id="freellmapi-free-local-2026-10-25",
+            price_policy_id="local-free-local-model",
             quantization="not-reported",
         )
     if (

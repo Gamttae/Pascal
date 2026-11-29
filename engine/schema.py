@@ -21,6 +21,8 @@ class Comment:
     title: str
     body: str
     confidence: float
+    reasoning: str = ""
+    expert_origin: str = ""
 
     def sort_key(self) -> tuple:
         """Blockers first, then by confidence, then stable by location."""

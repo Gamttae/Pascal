@@ -72,7 +72,15 @@ class FakeGitHub:
         return list(self.reviews)
 
     def create_review(
-        self, repo, number, installation_id, *, commit_id, body, comments
+        self,
+        repo,
+        number,
+        installation_id,
+        *,
+        commit_id,
+        body,
+        comments,
+        event="COMMENT",
     ) -> int:
         self.create_count += 1
         self.reviews.append({"id": 42, "body": body, "commit_id": commit_id})
@@ -335,7 +343,7 @@ def test_definite_429_rejection_rearms_post_after_retry_after(tmp_path, monkeypa
 
     class RateLimitedGitHub(FakeGitHub):
         def create_review(
-            self, repo, number, installation_id, *, commit_id, body, comments
+            self, repo, number, installation_id, *, commit_id, body, comments, event="COMMENT"
         ) -> int:
             self.create_count += 1
             if self.create_count == 1:
@@ -432,7 +440,7 @@ def test_successful_live_post_records_remote_review_id(tmp_path, monkeypatch):
 
     class SuccessfulGitHub(FakeGitHub):
         def create_review(
-            self, repo, number, installation_id, *, commit_id, body, comments
+            self, repo, number, installation_id, *, commit_id, body, comments, event="COMMENT"
         ) -> int:
             self.create_count += 1
             self.reviews.append({"id": 43, "body": body, "commit_id": commit_id})
@@ -456,6 +464,114 @@ def test_successful_live_post_records_remote_review_id(tmp_path, monkeypatch):
     assert store.get_review_result(job.job_id)["state"] == "posted"
     assert store.get_review_result(job.job_id)["review_id"] == 43
     assert github.create_count == 1
+
+
+def _no_findings_review(store, head_sha="a" * 40):
+    def review(_pr, _settings, *, budget):
+        attempt_id = "model-attempt"
+        store.reserve_attempt(budget.job_id, attempt_id, "0.001")
+        store.record_attempt_response(
+            budget.job_id,
+            attempt_id,
+            {"generation_id": "gen-test", "response_content": "[]"},
+        )
+        store.settle_attempt(
+            budget.job_id,
+            attempt_id,
+            "0.0005",
+            details={
+                "model": "model-x",
+                "provider": "ProviderX",
+                "quantization": None,
+                "prompt_tokens": 10,
+                "completion_tokens": 4,
+                "max_prompt_tokens": 1000,
+                "max_completion_tokens": budget.max_completion_tokens,
+                "completion_limit_parameter": "max_completion_tokens",
+                "actual_cost_usd": "0.0005",
+                "attestation_valid": True,
+            },
+        )
+        return []
+
+    return review
+
+
+def test_clean_pr_posts_approve_lgtm_without_comments(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+
+    class ApprovingGitHub(FakeGitHub):
+        def create_review(
+            self, repo, number, installation_id, *, commit_id, body, comments, event="COMMENT"
+        ) -> int:
+            self.create_count += 1
+            self.events.append(event)
+            self.bodies.append(body)
+            self.reviews.append({"id": 44, "body": body, "commit_id": commit_id})
+            return 44
+
+    github = ApprovingGitHub()
+    github.events = []
+    github.bodies = []
+    monkeypatch.setattr("delivery.worker.review_pr", _no_findings_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        review_body="Pascal approves this change 🐶\n\n",
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result == {"job_id": job.job_id, "status": "posted", "review_id": 44}
+    assert github.create_count == 1
+    assert github.events == ["APPROVE"]
+    assert github.bodies[0].startswith("Pascal approves this change 🐶\n\n")
+    assert store.get_review_result(job.job_id)["state"] == "posted"
+
+
+def test_clean_pr_approve_is_deduped_when_lgtm_tag_already_posted(tmp_path, monkeypatch):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+
+    class ApprovingGitHub(FakeGitHub):
+        def create_review(
+            self, repo, number, installation_id, *, commit_id, body, comments, event="COMMENT"
+        ) -> int:
+            self.create_count += 1
+            self.reviews.append({"id": 44, "body": body, "commit_id": commit_id})
+            return 44
+
+    github = ApprovingGitHub()
+    # A prior APPROVE review already carries the head-stable LGTM tag.
+    tag = "<!-- pascal:lgtm:owner/repo#17:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->"
+    github.reviews.append(
+        {"id": 99, "body": f"Pascal approves this change 🐶\n\n{tag}", "state": "APPROVED"}
+    )
+    monkeypatch.setattr("delivery.worker.review_pr", _no_findings_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+        review_body="Pascal approves this change 🐶\n\n",
+    )
+    now = time.time()
+
+    result = worker.run_once(worker_id="test", now=now)
+
+    # Existing LGTM already on the PR head: no second APPROVE is posted.
+    assert result is not None
+    assert result["status"] == "posted"
+    assert github.create_count == 0
+    assert store.get_review_result(job.job_id)["state"] == "posted"
 
 
 def test_worker_loop_polls_until_interrupted_and_one_shot_runs_once(monkeypatch):

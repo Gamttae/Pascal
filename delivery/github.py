@@ -209,8 +209,9 @@ class GitHubApp:
         commit_id: str,
         body: str,
         comments: list[dict],
+        event: str = "COMMENT",
     ) -> int:
-        """Submit one comment-only review; never approves or requests changes."""
+        """Submit one review; COMMENT carries inline findings, APPROVE is the clean-PR LGTM."""
         self._validate_pr_number(number)
         if not isinstance(commit_id, str) or not re.fullmatch(
             r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit_id
@@ -218,8 +219,12 @@ class GitHubApp:
             raise ValueError("commit_id must be a 40- or 64-character hex SHA")
         if not isinstance(body, str) or not body.strip():
             raise ValueError("review body is required for the idempotency marker")
-        if not isinstance(comments, list) or not comments:
-            raise ValueError("a review requires at least one inline comment")
+        if event not in ("COMMENT", "APPROVE"):
+            raise ValueError("review event must be COMMENT or APPROVE")
+        if not isinstance(comments, list):
+            raise ValueError("comments must be a list")
+        if not comments and event != "APPROVE":
+            raise ValueError("a COMMENT review requires at least one inline comment")
         for comment in comments:
             path = comment.get("path")
             line = comment.get("line")
@@ -245,7 +250,7 @@ class GitHubApp:
             {
                 "commit_id": commit_id,
                 "body": body,
-                "event": "COMMENT",
+                "event": event,
                 "comments": comments,
             },
         )

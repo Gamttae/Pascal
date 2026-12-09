@@ -34,11 +34,36 @@ def _request():
     return headers, body
 
 
-def _serve(store, secret):
-    server = create_server(store=store, secret=secret, port=0)
+def _serve(store, secret, **kwargs):
+    server = create_server(store=store, secret=secret, port=0, **kwargs)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread
+
+
+def _dashboard_settings():
+    from engine.config import Route, Settings
+
+    route = Route(
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="k",
+        models=("model-a", "model-b"),
+    )
+    return Settings(
+        base_url=route.base_url, api_key="k", model="model-a",
+        min_confidence=0.7, allow_nits=False, routes=(route,),
+    )
+
+
+def _get(server, path, secret_header=None):
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+    headers = {"X-Pascal-Secret": secret_header} if secret_header else {}
+    connection.request("GET", path, headers=headers)
+    response = connection.getresponse()
+    body = response.read()
+    connection.close()
+    return response, body
 
 
 def test_default_webhook_port_is_8765_everywhere(monkeypatch):
@@ -58,6 +83,98 @@ def test_default_webhook_port_is_8765_everywhere(monkeypatch):
     monkeypatch.setenv("GITHUB_WEBHOOK_PORT", "not-a-port")
     with pytest.raises(ValueError):
         _env_port()
+
+
+def test_dashboard_status_and_history_require_secret_and_serialize(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="d1", payload_sha256="a" * 64, repo="owner/repo",
+        number=17, head_sha="a" * 40, installation_id=3, prompt_version="v15",
+    )
+    store.save_review_result(
+        job.job_id, "marker-1",
+        {"comments": [
+            {"path": "src/a.py", "line": i, "body": f"finding {i}"}
+            for i in range(15)
+        ]},
+        state="dry_run",
+    )
+    server, _thread = _serve(store, SECRET, settings=_dashboard_settings())
+    try:
+        response, _ = _get(server, "/api/status")
+        assert response.status == 401
+        # Non-ASCII header bytes must 401, not crash the handler.
+        response, _ = _get(server, "/api/status", "sécret-non-ascii")
+        assert response.status == 401
+
+        response, body = _get(server, "/api/status", SECRET)
+        assert response.status == 200
+        status = json.loads(body)
+        assert status["jobs"] == {"queued": 1}
+        assert status["routes"][0]["models"] == ["model-a", "model-b"]
+        assert status["prompt_version"] == "v6"
+
+        response, body = _get(server, "/api/history", SECRET)
+        assert response.status == 200
+        jobs = json.loads(body)["jobs"]
+        assert jobs[0]["repo"] == "owner/repo" and jobs[0]["number"] == 17
+        assert jobs[0]["comments"][0]["body"] == "finding 0"
+        # Capped at 10 with a consistent count (not the full total).
+        assert len(jobs[0]["comments"]) == 10
+        assert jobs[0]["comments_count"] == 10
+
+        response, body = _get(server, "/")
+        assert response.status == 200
+        assert b"Pascal Dashboard" in body and b"backup-model" in body
+    finally:
+        server.server_close()
+
+
+def test_dashboard_backup_model_persists_to_env(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=keep\nREVIEW_MODEL=model-a\n")
+    server, _thread = _serve(
+        store, SECRET, settings=_dashboard_settings(), env_path=env_path,
+    )
+    try:
+        def post(model, secret_header=SECRET):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+            connection.request(
+                "POST", "/api/backup-model",
+                json.dumps({"model": model}),
+                headers={"X-Pascal-Secret": secret_header,
+                         "Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            body = response.read()
+            connection.close()
+            return response.status, json.loads(body)
+
+        assert post("model-b", secret_header="wrong")[0] == 401
+        assert post("not-a-route-model")[0] == 400
+        # Non-UTF-8 .env: structured 500, not a dropped connection.
+        env_path.write_bytes(b"# caf\xe9\nREVIEW_MODEL=model-a\n")
+        assert post("model-b") == (500, {"status": "env_write_failed"})
+        env_path.write_text("OTHER=keep\nREVIEW_MODEL=model-a\n")
+        status, body = post("model-b")
+        assert status == 200 and body["restart_required"] is True
+        assert env_path.read_text() == "OTHER=keep\nREVIEW_MODEL=model-b\n"
+        # Every active duplicate (incl. export-prefixed) is rewritten,
+        # and the file's permissions survive the atomic replace.
+        env_path.write_text(
+            "REVIEW_MODEL=model-a\nexport REVIEW_MODEL=model-a\nOTHER=keep\n"
+        )
+        env_path.chmod(0o644)
+        assert post("model-b")[0] == 200
+        assert env_path.read_text() == (
+            "REVIEW_MODEL=model-b\nREVIEW_MODEL=model-b\nOTHER=keep\n"
+        )
+        import stat as _stat
+
+        assert _stat.S_IMODE(env_path.stat().st_mode) == 0o644
+    finally:
+        server.server_close()
 
 
 def test_local_server_queues_signed_webhook_and_rejects_bad_signature(tmp_path):

@@ -83,6 +83,33 @@ CREATE TABLE IF NOT EXISTS review_results (
     created_at   REAL NOT NULL,
     updated_at   REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pascal_commands (
+    command_id       TEXT PRIMARY KEY,
+    repo             TEXT NOT NULL,
+    number           INTEGER NOT NULL CHECK (number > 0),
+    installation_id  INTEGER NOT NULL CHECK (installation_id > 0),
+    command          TEXT NOT NULL CHECK (command IN ('review', 'explain')),
+    argument         TEXT,
+    actor            TEXT,
+    source_comment_id INTEGER,
+    created_at       REAL NOT NULL,
+    processed_at     REAL,
+    claimed_at       REAL,
+    claim_token      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pascal_commands_pending
+    ON pascal_commands(processed_at, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pascal_commands_source
+    ON pascal_commands(repo, source_comment_id) WHERE source_comment_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS comment_feedback (
+    repo           TEXT NOT NULL,
+    number         INTEGER NOT NULL CHECK (number > 0),
+    comment_id     INTEGER NOT NULL CHECK (comment_id > 0),
+    sentiment      TEXT NOT NULL CHECK (sentiment IN ('positive', 'negative')),
+    reaction_count INTEGER NOT NULL DEFAULT 0 CHECK (reaction_count >= 0),
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY (repo, number, comment_id, sentiment)
+);
 """
 
 
@@ -206,6 +233,17 @@ class DeliveryStore:
                 if "status" not in columns:
                     conn.execute(
                         "ALTER TABLE spend_caps ADD COLUMN status TEXT NOT NULL DEFAULT 'open'"
+                    )
+                command_columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(pascal_commands)")
+                }
+                if "claimed_at" not in command_columns:
+                    conn.execute(
+                        "ALTER TABLE pascal_commands ADD COLUMN claimed_at REAL"
+                    )
+                if "claim_token" not in command_columns:
+                    conn.execute(
+                        "ALTER TABLE pascal_commands ADD COLUMN claim_token TEXT"
                     )
                 budget_columns = {
                     row[1] for row in conn.execute("PRAGMA table_info(review_budgets)")
@@ -1376,3 +1414,220 @@ class DeliveryStore:
             raise
         finally:
             conn.close()
+
+    # ── Conversational commands & feedback (issue #17) ──────────────────
+
+    @staticmethod
+    def _validate_command(
+        repo: object, number: object, installation_id: object = None
+    ) -> None:
+        parts = repo.split("/") if isinstance(repo, str) else []
+        if (
+            len(parts) != 2
+            or any(p in (".", "..") for p in parts)
+            or any(not _REPO_PART_RE.fullmatch(p) for p in parts)
+        ):
+            raise ValueError("repo must be an owner/name pair")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            raise ValueError("PR number must be a positive integer")
+        if installation_id is not None and (
+            isinstance(installation_id, bool)
+            or not isinstance(installation_id, int)
+            or installation_id <= 0
+        ):
+            raise ValueError("installation_id must be a positive integer")
+
+    def record_command(
+        self,
+        *,
+        repo: str,
+        number: int,
+        installation_id: int,
+        command: str,
+        argument: str | None = None,
+        actor: str | None = None,
+        source_comment_id: int | None = None,
+    ) -> str:
+        """Durably queue one @pascal command for the worker to drain."""
+        self._validate_command(repo, number, installation_id)
+        if command not in {"review", "explain"}:
+            raise ValueError("unknown pascal command")
+        if argument is not None and (
+            not isinstance(argument, str) or len(argument) > 50
+        ):
+            raise ValueError("command argument is too long")
+        if actor is not None and (not isinstance(actor, str) or len(actor) > 100):
+            raise ValueError("command actor is too long")
+        if source_comment_id is not None and (
+            isinstance(source_comment_id, bool)
+            or not isinstance(source_comment_id, int)
+            or source_comment_id <= 0
+        ):
+            raise ValueError("source comment id must be a positive integer")
+        command_id = uuid.uuid4().hex
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "INSERT INTO pascal_commands "
+                "(command_id, repo, number, installation_id, command, argument, "
+                "actor, source_comment_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(repo, source_comment_id) "
+                "WHERE source_comment_id IS NOT NULL DO NOTHING",
+                (
+                    command_id, repo, number, installation_id, command, argument,
+                    actor, source_comment_id, time.time(),
+                ),
+            )
+            if cursor.rowcount == 0 and source_comment_id is not None:
+                # Redelivered comment webhook: return the original command
+                # so the worker executes it exactly once.
+                existing = conn.execute(
+                    "SELECT command_id FROM pascal_commands "
+                    "WHERE repo = ? AND source_comment_id = ?",
+                    (repo, source_comment_id),
+                ).fetchone()
+                conn.commit()
+                return existing[0]
+            conn.commit()
+        return command_id
+
+    # A claimed command whose worker dies becomes reclaimable after this
+    # lease, mirroring the review-job lease in claim_next.
+    _COMMAND_LEASE_S = 300.0
+
+    def pending_commands(self, *, limit: int = 5, now: float | None = None) -> list[dict]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("command limit must be a positive integer")
+        current = time.time() if now is None else float(now)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT command_id, repo, number, installation_id, command, "
+                "argument, actor, source_comment_id, created_at "
+                "FROM pascal_commands WHERE processed_at IS NULL "
+                "AND (claimed_at IS NULL OR claimed_at <= ?) "
+                "ORDER BY created_at, command_id LIMIT ?",
+                (current - self._COMMAND_LEASE_S, limit),
+            ).fetchall()
+        keys = (
+            "command_id", "repo", "number", "installation_id", "command",
+            "argument", "actor", "source_comment_id", "created_at",
+        )
+        return [dict(zip(keys, row)) for row in rows]
+
+    def claim_command(
+        self, command_id: str, claim_token: str, *, now: float | None = None
+    ) -> bool:
+        """Atomically claim one pending command for this worker attempt."""
+        if not isinstance(claim_token, str) or not claim_token:
+            raise ValueError("command claim token is required")
+        current = time.time() if now is None else float(now)
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "UPDATE pascal_commands SET claimed_at = ?, claim_token = ? "
+                "WHERE command_id = ? AND processed_at IS NULL "
+                "AND (claimed_at IS NULL OR claimed_at <= ?)",
+                (
+                    current, claim_token, command_id,
+                    current - self._COMMAND_LEASE_S,
+                ),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def release_command(self, command_id: str, claim_token: str) -> bool:
+        """Release a failed attempt's claim so the next drain retries it."""
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "UPDATE pascal_commands SET claimed_at = NULL, claim_token = NULL "
+                "WHERE command_id = ? AND processed_at IS NULL AND claim_token = ?",
+                (command_id, claim_token),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def mark_command_processed(
+        self, command_id: str, *, claim_token: str | None = None, now: float | None = None
+    ) -> bool:
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "UPDATE pascal_commands SET processed_at = ? "
+                "WHERE command_id = ? AND processed_at IS NULL "
+                "AND (? IS NULL OR claim_token = ?)",
+                (
+                    time.time() if now is None else float(now),
+                    command_id, claim_token, claim_token,
+                ),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def latest_review_comments(self, repo: str, number: int) -> list[dict]:
+        """Inline comments of the newest stored review result for a PR."""
+        self._validate_command(repo, number)
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT r.result_json FROM review_results r "
+                "JOIN review_jobs j ON j.job_id = r.job_id "
+                "WHERE j.repo = ? AND j.number = ? "
+                "ORDER BY r.created_at DESC LIMIT 1",
+                (repo, number),
+            ).fetchone()
+        if row is None:
+            return []
+        result = json.loads(row[0])
+        comments = result.get("comments") if isinstance(result, dict) else None
+        if not isinstance(comments, list):
+            return []
+        return [c for c in comments if isinstance(c, dict)]
+
+    def record_feedback(
+        self,
+        *,
+        repo: str,
+        number: int,
+        comment_id: int,
+        sentiment: str,
+        reaction_count: int,
+        now: float | None = None,
+    ) -> None:
+        """Upsert one comment's 👍/👎 reaction count (polled, mutable)."""
+        self._validate_command(repo, number)
+        if sentiment not in {"positive", "negative"}:
+            raise ValueError("sentiment must be positive or negative")
+        if (
+            isinstance(comment_id, bool)
+            or not isinstance(comment_id, int)
+            or comment_id <= 0
+        ):
+            raise ValueError("comment_id must be a positive integer")
+        if (
+            isinstance(reaction_count, bool)
+            or not isinstance(reaction_count, int)
+            or reaction_count < 0
+        ):
+            raise ValueError("reaction_count must be a non-negative integer")
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "INSERT INTO comment_feedback "
+                "(repo, number, comment_id, sentiment, reaction_count, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(repo, number, comment_id, sentiment) DO UPDATE SET "
+                "reaction_count = excluded.reaction_count, "
+                "updated_at = excluded.updated_at",
+                (
+                    repo, number, comment_id, sentiment, reaction_count,
+                    time.time() if now is None else float(now),
+                ),
+            )
+            conn.commit()
+
+    def feedback_for(self, repo: str, number: int) -> list[dict]:
+        self._validate_command(repo, number)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT comment_id, sentiment, reaction_count, updated_at "
+                "FROM comment_feedback WHERE repo = ? AND number = ? "
+                "ORDER BY comment_id, sentiment",
+                (repo, number),
+            ).fetchall()
+        keys = ("comment_id", "sentiment", "reaction_count", "updated_at")
+        return [dict(zip(keys, row)) for row in rows]

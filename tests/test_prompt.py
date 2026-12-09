@@ -29,6 +29,105 @@ def _payload(message):
     return json.loads(body)
 
 
+def test_every_public_builder_accepts_context_kwargs():
+    """Regression #64: reviewer dispatch passes rules=/linked_issues=/
+    memory= to every builder; a stale signature breaks at runtime."""
+    import inspect
+
+    from engine import prompt as prompt_mod
+
+    builders = [
+        "build_messages", "build_messages_v7", "build_messages_v8",
+        "build_messages_v9", "build_messages_checklist",
+        "build_messages_v11", "build_messages_v12", "build_messages_v14",
+        "build_messages_v15", "build_messages_expert",
+    ]
+    for name in builders:
+        params = inspect.signature(getattr(prompt_mod, name)).parameters
+        for param in ("title", "body", "files", "rules", "linked_issues", "memory"):
+            assert param in params, (name, param)
+            # Dispatch passes the context kwargs BY KEYWORD: a
+            # positional-only declaration would pass `in` yet TypeError.
+            assert params[param].kind is not inspect.Parameter.POSITIONAL_ONLY, (
+                name, param,
+            )
+
+
+def test_no_shadowed_duplicate_definitions_in_prompt_and_reviewer():
+    """Regression #49/#64: module-level names are defined exactly once."""
+    import ast
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def bound_names(node, *, include_imports=True):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # @overload stacks legitimately redefine a name (stubs bind
+            # over the runtime def by design); never flag those.
+            for decorator in node.decorator_list:
+                dec = decorator.func if isinstance(decorator, ast.Call) else decorator
+                dec_name = getattr(dec, "id", None) or getattr(dec, "attr", None)
+                if dec_name == "overload":
+                    return []
+            return [node.name]
+        if isinstance(node, ast.ClassDef):
+            return [node.name]
+        if isinstance(node, ast.Assign):
+            names = []
+            for target in node.targets:
+                # Store-context names only: a subscript/attribute target
+                # (`_REGISTRY["v7"] = ...`) loads its container, it does
+                # not rebind it.
+                names.extend(
+                    child.id for child in ast.walk(target)
+                    if isinstance(child, ast.Name)
+                    and isinstance(child.ctx, ast.Store)
+                )
+            return names
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None  # bare `x: T` declaration binds nothing
+        ):
+            return [node.target.id]
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if not include_imports:
+                return []
+            return [
+                alias.asname or alias.name.split(".")[0] for alias in node.names
+            ]
+        return []
+
+    def collect(statements, seen, filename, *, nested=False):
+        # `seen` holds unconditional bindings in this statement list.
+        # Conditional blocks are checked against a copy: duplicates
+        # within one branch (or shadowing an unconditional outer name)
+        # flag, mutually exclusive branches never flag each other, and
+        # branch-local bindings do not leak into the outer scope.
+        for node in statements:
+            for name in bound_names(node, include_imports=not nested):
+                assert name not in seen, (filename, name, seen.get(name), node.lineno)
+                seen[name] = node.lineno
+            if isinstance(node, ast.If):
+                collect(node.body, dict(seen), filename, nested=True)
+                collect(node.orelse, dict(seen), filename, nested=True)
+            elif isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
+                collect(node.body, dict(seen), filename, nested=True)
+                for handler in node.handlers:
+                    collect(handler.body, dict(seen), filename, nested=True)
+                collect(node.orelse, dict(seen), filename, nested=True)
+                collect(node.finalbody, dict(seen), filename, nested=True)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                collect(node.body, dict(seen), filename, nested=True)
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                collect(node.body, dict(seen), filename, nested=True)
+                collect(node.orelse, dict(seen), filename, nested=True)
+
+    for filename in ("engine/prompt.py", "engine/reviewer.py"):
+        tree = ast.parse((repo_root / filename).read_text(encoding="utf-8"))
+        collect(tree.body, {}, filename)
+
+
 def test_messages_shape():
     msgs = build_messages("Add feature", "because reasons",
                           [{"path": "a.py", "patch": "+x = 1"}])

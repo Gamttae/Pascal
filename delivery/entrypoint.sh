@@ -34,8 +34,39 @@ trap '_shutdown' TERM INT
 SERVER_PID=$!
 
 # Wait for the server to be ready before starting the worker.
+# A server that died at startup can never answer /healthz: stop waiting
+# immediately and surface its exit code instead of spinning 30s (#94).
+_server_exited() {
+    kill -0 "$SERVER_PID" 2>/dev/null || return 0
+    # A zombie still answers kill -0; detect state Z (procfs on Linux,
+    # ps elsewhere — the container is Linux, local runs may lack /proc).
+    if [ -r "/proc/$SERVER_PID/stat" ]; then
+        read -r _stat_line < "/proc/$SERVER_PID/stat" || return 1
+        _after_comm=${_stat_line##*) }
+        [ "${_after_comm%% *}" = "Z" ] && return 0
+    else
+        _state=$(ps -o state= -p "$SERVER_PID" 2>/dev/null | tr -d '[:space:]')
+        [ "$_state" = "Z" ] && return 0
+    fi
+    return 1
+}
+
 i=0
 while ! curl -fsS http://127.0.0.1:${GITHUB_WEBHOOK_PORT:-8765}/healthz >/dev/null 2>&1; do
+    if _server_exited; then
+        SERVER_RC=0
+        wait "$SERVER_PID" || SERVER_RC=$?
+        echo "webhook server exited during startup (exit $SERVER_RC); exiting" >&2
+        # Never became healthy => failure, whatever the death: graceful
+        # SIGINT/SIGTERM shutdown of the ENTRYPOINT goes through the trap
+        # (_shutdown, exit 0) and never reaches this branch; a signal to
+        # the server child alone, a crash, or a clean exit 0 pre-health
+        # are all startup failures and must exit nonzero.
+        if [ "$SERVER_RC" -eq 0 ]; then
+            exit 1
+        fi
+        exit "$SERVER_RC"
+    fi
     i=$((i + 1))
     if [ "$i" -ge 30 ]; then
         echo "webhook server did not become healthy; exiting" >&2
@@ -56,9 +87,10 @@ wait "$WORKER_PID"
 W_RC=$?
 kill "$SERVER_PID" 2>/dev/null || true
 wait "$SERVER_PID" 2>/dev/null || true
-# A SIGTERM/SIGINT shutdown (our trap) is a clean stop; map the signal exit
-# (128+15) back to 0 so orchestrators see a graceful container exit.
-if [ "$W_RC" -gt 128 ] && [ $((W_RC - 128)) -le 15 ]; then
+# A SIGTERM/SIGINT shutdown (our trap) is a clean stop; map only those
+# signal exits (143/130) back to 0 so orchestrators see a graceful
+# container exit — crash signals keep their code.
+if [ "$W_RC" -eq 130 ] || [ "$W_RC" -eq 143 ]; then
     exit 0
 fi
 exit "$W_RC"

@@ -129,30 +129,122 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#020617">
 <title>Pascal Dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f172a' stroke='%23334155'/%3E%3Cpath d='M10 24V8h7a5 5 0 010 10h-7' fill='none' stroke='%2322d3ee' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
-body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 960px; }
-table { border-collapse: collapse; margin: 0.5rem 0 1.5rem; }
-th, td { border: 1px solid #999; padding: 0.3rem 0.6rem; text-align: left; }
-summary { cursor: pointer; margin: 0.3rem 0; }
-.hash { color: #666; font-family: monospace; }
+/* Theme tokens, taken from assets/pascal-hero.svg (navy bg, cyan->emerald
+   accent, JetBrains Mono wordmark). No web fonts: the dashboard is a
+   local-first tool and must work offline. */
+:root{
+  --bg:#020617; --bg2:#0b1220; --panel:#0f172a; --line:#1e293b; --line2:#334155;
+  --ink:#f8fafc; --muted:#94a3b8; --accent:#22d3ee; --accent2:#34d399;
+  --amber:#fbbf24; --danger:#fb7185; --accent-ink:#031018;
+  --sans:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;min-height:100vh;color:var(--ink);font:400 16px/1.55 var(--sans);-webkit-font-smoothing:antialiased;
+  background:
+    radial-gradient(55% 40% at 12% 0%,rgba(34,211,238,.14),transparent 70%),
+    linear-gradient(rgba(30,41,59,.45) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(30,41,59,.45) 1px,transparent 1px),
+    linear-gradient(180deg,var(--bg2),var(--bg));
+  background-size:auto,40px 40px,40px 40px,auto;
+}
+.wrap{max-width:960px;margin:0 auto;padding:32px 24px 64px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+header.top{margin-bottom:28px}
+.brand{display:flex;align-items:center;gap:14px}
+.brand svg{width:40px;height:40px;flex:none}
+h1{font:700 clamp(26px,4vw,38px)/1.1 var(--mono);letter-spacing:-.04em;margin:0}
+h1::after{content:"";display:block;width:132px;height:5px;margin-top:12px;border-radius:3px;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+.tag{margin:12px 0 0;color:var(--accent);font:600 14px var(--mono)}
+
+h2{font:700 19px var(--mono);letter-spacing:-.02em;margin:0 0 14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:0 0 22px}
+
+.auth{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:18px}
+.auth label,.backup label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--muted)}
+.auth label{flex:1 1 280px}
+input,select{background:var(--bg);color:var(--ink);border:1px solid var(--line2);border-radius:8px;padding:9px 12px;font:400 15px var(--sans)}
+input:focus,select:focus{border-color:var(--accent)}
+.btn{padding:10px 18px;border-radius:8px;font:600 15px var(--sans);cursor:pointer;border:1px solid var(--line2);background:var(--panel);color:var(--ink)}
+.btn.primary{background:linear-gradient(90deg,var(--accent),var(--accent2));border-color:transparent;color:var(--accent-ink)}
+.btn:hover{filter:brightness(1.1)}
+.btn:active{filter:brightness(.95)}
+
+#error{margin:0 0 18px}
+#error:not(:empty){padding:12px 16px;border:1px solid rgba(251,113,133,.5);border-radius:8px;background:rgba(251,113,133,.1);color:#fda4af}
+
+.counts{display:flex;flex-wrap:wrap;gap:8px}
+.count{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border:1px solid var(--line2);border-radius:999px;background:var(--bg2);font:500 14px var(--mono)}
+.count::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.count.is-complete::before{background:var(--accent2)}
+.count.is-processing::before,.count.is-blocked::before{background:var(--amber)}
+.count.is-failed::before{background:var(--danger)}
+
+#routes{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font:600 12px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+tr:hover td{background:rgba(34,211,238,.05)}
+
+.backup{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:16px 0 0}
+#backup-result{font-size:14px;color:var(--muted);padding-bottom:10px}
+
+.job{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--line2);border-radius:10px;margin:0 0 10px}
+.job.is-queued{border-left-color:var(--accent)}
+.job.is-complete{border-left-color:var(--accent2)}
+.job.is-processing,.job.is-blocked{border-left-color:var(--amber)}
+.job.is-failed{border-left-color:var(--danger)}
+.job summary{cursor:pointer;padding:12px 16px;font:500 14px var(--mono)}
+.job summary:hover{color:var(--accent)}
+.job p{margin:0;padding:0 16px 12px;color:var(--muted)}
+.job pre{margin:0 12px 12px;padding:12px 14px;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow-x:auto;font:400 13px/1.6 var(--mono);white-space:pre-wrap;word-break:break-word}
+
+@media (max-width:640px){
+  .wrap{padding:24px 16px 48px}
+  .panel{padding:16px}
+  .auth .btn{flex:1 1 100%}
+}
 </style>
 </head>
 <body>
-<h1>Pascal Dashboard</h1>
-<label>Webhook secret <input id="secret" type="password" autocomplete="current-password"></label>
-<button id="reload" type="button">Load</button>
+<div class="wrap">
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#0f172a" stroke="#334155"/><path d="M10 24V8h7a5 5 0 010 10h-7" fill="none" stroke="#22d3ee" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <h1>Pascal Dashboard</h1>
+  </div>
+  <p class="tag">Precision-first AI code review</p>
+</header>
+<div class="auth">
+  <label>Webhook secret <input id="secret" type="password" autocomplete="current-password"></label>
+  <button id="reload" class="btn primary" type="button">Load</button>
+</div>
 <p id="error" role="alert"></p>
-<h2>Pipeline</h2>
-<div id="counts"></div>
-<h2>Model / provider chain</h2>
-<div id="routes"></div>
-<p><label>Backup model
-<select id="backup-model"></select></label>
-<button id="save-backup" type="button">Save backup model</button>
-<span id="backup-result"></span></p>
-<h2>History</h2>
-<div id="history"></div>
+<section class="panel">
+  <h2>Pipeline</h2>
+  <div id="counts" class="counts"></div>
+</section>
+<section class="panel">
+  <h2>Model / provider chain</h2>
+  <div id="routes"></div>
+  <p class="backup"><label>Backup model
+  <select id="backup-model"></select></label>
+  <button id="save-backup" class="btn" type="button">Save backup model</button>
+  <span id="backup-result"></span></p>
+</section>
+<section>
+  <h2>History</h2>
+  <div id="history"></div>
+</section>
+</div>
 <script>
 (function () {
   var secretInput = document.getElementById('secret');
@@ -192,7 +284,9 @@ summary { cursor: pointer; margin: 0.3rem 0; }
       var counts = document.getElementById('counts');
       counts.textContent = '';
       Object.keys(status.jobs).sort().forEach(function (state) {
-        counts.appendChild(el('span', state + ': ' + status.jobs[state] + '  '));
+        var pill = el('span', state + ': ' + status.jobs[state]);
+        pill.className = 'count is-' + state;
+        counts.appendChild(pill);
       });
       var routes = document.getElementById('routes');
       routes.textContent = '';
@@ -212,6 +306,7 @@ summary { cursor: pointer; margin: 0.3rem 0; }
       history.textContent = '';
       data.jobs.forEach(function (job) {
         var details = el('details');
+        details.className = 'job is-' + job.state;
         details.appendChild(el('summary',
           job.repo + '#' + job.number + ' [' + job.state + '] ' +
           (job.head_sha || '').slice(0, 7) + ' — ' + job.comments_count + ' comment(s)'));

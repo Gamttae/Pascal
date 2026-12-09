@@ -61,6 +61,8 @@ class RepoConfig:
     # In-repo contract files (@file:openapi.yaml) fetched as untrusted
     # prompt context (#27 narrow slice — no external network).
     context_files: tuple[str, ...] = ()
+    # Sibling repos searched for call sites of changed symbols (#30).
+    linked_repos: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -136,7 +138,36 @@ def parse_repo_config(text: str | None) -> RepoConfig:
         ),
         max_comments=max_comments,
         context_files=_clean_context_files(data.get("context_files")),
+        linked_repos=_clean_linked_repos(data.get("linked_repos")),
     )
+
+
+_LINKED_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_MAX_LINKED_REPOS = 3
+
+
+def _clean_linked_repos(value: object) -> tuple[str, ...]:
+    """Validated owner/repo strings for cross-repo symbol search (#30).
+
+    Invalid entries are filtered BEFORE the cap so malformed values
+    cannot evict valid repos from the bounded list.
+    """
+    if not isinstance(value, list):
+        return ()
+    valid: list[str] = []
+    for raw in value:
+        if not isinstance(raw, str):
+            continue
+        repo = raw.strip()
+        if (
+            _LINKED_REPO_RE.fullmatch(repo)
+            and not any(part in (".", "..") for part in repo.split("/"))
+            and repo not in valid
+        ):
+            valid.append(repo)
+            if len(valid) >= _MAX_LINKED_REPOS:
+                break
+    return tuple(valid)
 
 
 def _clean_context_files(value: object) -> tuple[str, ...]:

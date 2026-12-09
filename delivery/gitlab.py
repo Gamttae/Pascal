@@ -384,6 +384,39 @@ class GitLabClient:
                 logger.warning("GitLab MR approve failed (%s)", type(exc).__name__)
         return note["id"]
 
+    def search_code(
+        self, repo: str, query: str, installation_id: int
+    ) -> list[dict]:
+        """Blob search in a project for #30 context (best-effort shape).
+
+        GitLab's search API returns matched blob lines in `data`;
+        normalize to {path, snippet} like the GitHub adapter.
+        """
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("search query is required")
+        # Single capped page (like the GitHub adapter's per_page=10):
+        # blob search over a large repo must not paginate unboundedly
+        # per symbol before the worker slices hits.
+        query_string = urlencode(
+            {"scope": "blobs", "search": query.strip(), "per_page": 10}
+        )
+        results = self._api_json(
+            "GET",
+            f"/projects/{self._project_path(repo)}/search?{query_string}",
+        )
+        if not isinstance(results, list):
+            raise ValueError("GitLab returned an invalid search response")
+        return [
+            {
+                "path": entry.get("path") if isinstance(entry.get("path"), str) else "",
+                "snippet": (
+                    entry["data"][:500] if isinstance(entry.get("data"), str) else ""
+                ),
+            }
+            for entry in results
+            if isinstance(entry, dict)
+        ]
+
     def create_issue_comment(
         self, repo: str, number: int, installation_id: int, body: str
     ) -> int:

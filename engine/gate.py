@@ -173,27 +173,35 @@ def apply_gate(
 
 
 def filter_expert_agreement(comments: list[Comment], min_experts: int = 2) -> list[Comment]:
-    """Require at least min_experts to agree on a finding.
-    
-    Agreement = same file + line within ±3, or identical title.
-    Only counts comments with non-empty expert_origin.
+    """Require at least min_experts distinct experts to agree on a finding.
+
+    Agreement = same file, and (line within ±3 or identical normalized
+    title). The same-file requirement applies to both clauses: an
+    identical title in a different file is a different finding. A comment
+    is kept iff at least min_experts distinct experts directly agree with
+    it (including itself) — agreement is not transitive, so a chain of
+    pairwise agreements does not carry a finding over the threshold.
+    Only comments with non-empty expert_origin are counted; unattributed
+    comments pass through.
     """
     if min_experts <= 1:
         return list(comments)
-    
-    # Group by (path, line bucket, title) to find agreements
-    by_key: dict[tuple, list[Comment]] = {}
-    for c in comments:
-        if not c.expert_origin:
-            continue
-        line_bucket = c.line // 3
-        key = (c.path, line_bucket, c.title.strip().lower())
-        by_key.setdefault(key, []).append(c)
-    
-    # Keep comments where agreement count >= min_experts
-    agreed_keys = {k for k, cs in by_key.items() if len(cs) >= min_experts}
-    result = [c for c in comments if c.expert_origin and ((c.path, c.line // 3, c.title.strip().lower()) in agreed_keys)]
-    
+
+    attributed = [c for c in comments if c.expert_origin]
+
+    def agrees(a: Comment, b: Comment) -> bool:
+        if a.path != b.path:
+            return False
+        if abs(a.line - b.line) <= 3:
+            return True
+        title_a = a.title.strip().lower()
+        return bool(title_a) and title_a == b.title.strip().lower()
+
+    result = [
+        c
+        for c in attributed
+        if len({o.expert_origin for o in attributed if agrees(c, o)}) >= min_experts
+    ]
     # Also keep comments without expert_origin (single-expert fallback)
     result.extend(c for c in comments if not c.expert_origin)
     # Dedupe result

@@ -1,5 +1,6 @@
 """TDD for scripts/review.py: the local pre-push CLI (issue #16)."""
 import json
+import os
 import subprocess
 
 import pytest
@@ -233,6 +234,161 @@ def test_main_no_findings_message(monkeypatch, capsys):
     _stub_main(monkeypatch, [])
     assert cli.main([]) == 0
     assert capsys.readouterr().out.strip() == "No findings."
+
+
+def test_apply_suggestions_replaces_lines_bottom_up_and_skips_unsafe():
+    import tempfile
+    from pathlib import Path as _P
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _P(td)
+        (root / "a.py").write_text("one\ntwo\nthree\n")
+        comments = [
+            _comment(path="a.py", line=1, title="first", suggestion="ONE"),
+            _comment(path="a.py", line=3, title="third", suggestion="THREE"),
+            _comment(path="a.py", line=2, title="multi", suggestion="TWO\nlines"),
+            _comment(path="../escape.py", line=1, title="escape", suggestion="pwned"),
+            _comment(path="a.py", line=99, title="range", suggestion="nope"),
+        ]
+        applied = cli.apply_suggestions(comments, root, allowed_paths={"a.py"})
+        # Bottom-up application order (line 3 before line 1).
+        assert [(a["path"], a["line"]) for a in applied] == [("a.py", 3), ("a.py", 1)]
+        assert (root / "a.py").read_text() == "ONE\ntwo\nTHREE\n"
+        assert not (root.parent / "escape.py").exists()
+
+
+def _fix_main_setup(monkeypatch, tmp_path, review_sequence):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "src" / "a.py").write_text("old\nkeep\n")
+    monkeypatch.setattr(cli, "fetch_diff", lambda **kw: SAMPLE_DIFF)
+    monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls: object()))
+    calls = {"prs": []}
+
+    def fake_review(pr, settings):
+        calls["prs"].append(pr)
+        return review_sequence.pop(0)
+
+    monkeypatch.setattr(cli, "review_pr", fake_review)
+    return calls
+
+
+def test_main_fix_applies_suggestions_and_rereviews(monkeypatch, tmp_path, capsys):
+    fixable = [_comment(path="src/a.py", line=1, title="fix me", suggestion="new")]
+    calls = _fix_main_setup(monkeypatch, tmp_path, [fixable, []])
+    assert cli.main(["--fix"]) == 0
+    assert (tmp_path / "src" / "a.py").read_text() == "new\nkeep\n"
+    assert len(calls["prs"]) == 2  # initial review + confirmation review
+    err = capsys.readouterr().err
+    assert "applied 1 suggestion(s)" in err
+
+
+def test_main_fix_respects_iteration_cap(monkeypatch, tmp_path, capsys):
+    def always_fixable():
+        return [_comment(path="src/a.py", line=1, title="again", suggestion="v")]
+
+    calls = _fix_main_setup(
+        monkeypatch, tmp_path, [always_fixable(), always_fixable(), always_fixable()]
+    )
+    assert cli.main(["--fix", "--max-fix-iterations", "2"]) == 0
+    assert len(calls["prs"]) == 3  # 2 apply rounds + final review
+    assert "applied 2 suggestion(s)" in capsys.readouterr().err
+
+
+def test_apply_suggestions_never_writes_outside_reviewed_diff():
+    import tempfile
+    from pathlib import Path as _P
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _P(td)
+        (root / ".git").mkdir()
+        (root / ".git" / "config").write_text("[core]\n")
+        (root / "untracked.py").write_text("x = 1\n")
+        comments = [
+            _comment(path=".git/config", line=1, title="hook", suggestion="pwned"),
+            _comment(path="untracked.py", line=1, title="untracked", suggestion="pwned"),
+            _comment(path="a.py", line=4, title="phantom", suggestion="bogus"),
+        ]
+        (root / "a.py").write_text("one\ntwo\nthree\n")
+        applied = cli.apply_suggestions(
+            comments, root, allowed_paths={"a.py"},
+        )
+        # .git/untracked not in the reviewed diff -> never written;
+        # line 4 is one past the real line count (trailing newline).
+        assert applied == []
+        assert (root / ".git" / "config").read_text() == "[core]\n"
+        assert (root / "a.py").read_text() == "one\ntwo\nthree\n"
+
+
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: -1)() == 0,
+    reason="root ignores read-only file permissions",
+)
+def test_apply_suggestions_skips_unwritable_file():
+    import tempfile
+    from pathlib import Path as _P
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _P(td)
+        target = root / "ro.py"
+        target.write_text("old\n")
+        target.chmod(0o444)
+        comments = [_comment(path="ro.py", line=1, title="x", suggestion="new")]
+        try:
+            assert cli.apply_suggestions(comments, root, allowed_paths={"ro.py"}) == []
+        finally:
+            target.chmod(0o644)
+
+
+def test_apply_suggestions_preserves_crlf_bom_and_indentation():
+    import tempfile
+    from pathlib import Path as _P
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _P(td)
+        crlf = root / "crlf.py"
+        crlf.write_bytes(b"one\r\n    two\r\nthree\r\n")
+        bom = root / "bom.py"
+        bom.write_bytes(b"\xef\xbb\xbfone\ntwo\n")
+        comments = [
+            _comment(path="crlf.py", line=2, title="indent", suggestion="TWO"),
+            _comment(path="bom.py", line=1, title="bom", suggestion="ONE"),
+        ]
+        applied = cli.apply_suggestions(
+            comments, root, allowed_paths={"crlf.py", "bom.py"},
+        )
+        assert len(applied) == 2
+        assert crlf.read_bytes() == b"one\r\n    TWO\r\nthree\r\n"
+        assert bom.read_bytes() == b"\xef\xbb\xbfONE\ntwo\n"
+
+
+def test_run_check_command_malformed_command_is_clean_error():
+    returncode, output = cli._run_check_command("echo 'unterminated")
+    assert returncode == 2
+    assert "invalid check command" in output
+
+
+def test_main_fix_check_failure_feeds_next_review(monkeypatch, tmp_path, capsys):
+    import sys
+
+    fixable = [_comment(path="src/a.py", line=1, title="fix me", suggestion="new")]
+    calls = _fix_main_setup(monkeypatch, tmp_path, [fixable, []])
+    check = f"{sys.executable} -c 'import sys; sys.exit(3)'"
+    # Still failing at loop end: a failing check must not exit 0,
+    # and the failure is shown on stderr (not just fed to the model).
+    assert cli.main(["--fix", "--check-command", check]) == 1
+    assert "failed its check (exit 3)" in calls["prs"][1]["body"]
+    assert "Check command failed (exit 3)" in capsys.readouterr().err
+
+
+def test_main_fix_rejects_staged_and_out_of_range_iterations(monkeypatch, tmp_path):
+    _fix_main_setup(monkeypatch, tmp_path, [])
+    with pytest.raises(SystemExit) as staged:
+        cli.main(["--fix", "--staged"])
+    assert staged.value.code == 2
+    with pytest.raises(SystemExit) as capped:
+        cli.main(["--fix", "--max-fix-iterations", "9"])
+    assert capped.value.code == 2
 
 
 def test_main_real_git_subprocess_default_runner(tmp_path):

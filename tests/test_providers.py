@@ -130,6 +130,46 @@ def test_provider_pin_never_pins_empty_slug():
             "https://openrouter.ai/api", "m/x-1", "key") is None
 
 
+def test_duplicate_slug_rows_price_the_slug_at_its_worst_row():
+    """A slug with a cheap row and a dear row is priced at the dear
+    row: a provider pin selects the upstream, not the row (#452)."""
+    eps = [
+        _ep("Dup", "0.0000001", "0.0000001"),          # $0.10/Mtok blended
+        _ep("Dup", "0.00002", "0.00002"),              # $20/Mtok blended
+        _ep("Good", "0.000001", "0.000001"),           # $1.00/Mtok blended
+    ]
+    candidates = providers._endpoint_candidates(eps)
+    assert [(round(c[0] * 1e6, 2), c[3]) for c in candidates] == [
+        (20.0, "Dup"), (1.0, "Good"),
+    ]  # catalog order of each slug's first row; Dup priced at $20
+
+
+def test_duplicate_slug_cap_checked_against_worst_row():
+    """The cap must refuse a slug whose dearest serveable row is over
+    it, even when its cheapest row is under (#452)."""
+    eps = [
+        _ep("Dup", "0.0000001", "0.0000001"),
+        _ep("Dup", "0.00002", "0.00002"),
+    ]
+    cap = 0.30 / 1_000_000  # $0.30/Mtok
+    with pytest.raises(providers.OverBudgetError):
+        providers.cheapest_provider_slug(eps, max_rate=cap)
+    # ...while a cap above the worst row still passes and pins Dup.
+    assert providers.cheapest_provider_slug(eps, max_rate=25.0 / 1_000_000) == "Dup"
+
+
+def test_duplicate_slug_does_not_win_selection_on_its_cheap_row():
+    """Selection compares slugs at worst-row rates, so a legitimately
+    cheaper single-row provider beats a dup slug whose dearest row
+    costs more (#452). (Dup at $20/Mtok vs Good at $1/Mtok.)"""
+    eps = [
+        _ep("Dup", "0.0000001", "0.0000001"),
+        _ep("Dup", "0.00002", "0.00002"),
+        _ep("Good", "0.000001", "0.000001"),
+    ]
+    assert providers.cheapest_provider_slug(eps) == "Good"
+
+
 def test_all_disrupted_returns_none():
     eps = [_ep("A", "0.00000001", "0.00000001", status=-2)]
     assert providers.cheapest_provider_slug(eps) is None
@@ -607,6 +647,26 @@ def test_select_target_skips_unrankable_models(monkeypatch):
     assert providers.select_target(
         "https://openrouter.ai/api/v1",
         ["m/dead", "m/disrupted", "m/live"], "k") == ("m/live", "L", 0.0000001)
+
+
+def test_select_target_prices_slug_by_worst_row(monkeypatch):
+    """select_target's returned rate is the slug's worst serveable
+    row, so client.check_rate gates the dearest quantization the
+    pin may serve (#452)."""
+    monkeypatch.setattr(providers, "fetch_endpoints", _catalog({
+        "m/dup": [
+            _ep("Dup", "0.0000001", "0.0000001"),
+            _ep("Dup", "0.00002", "0.00002"),
+        ],
+        "m/pricey": [_ep("P", "0.000001", "0.000001")],
+    }))
+    # Dup prices at its worst row ($20/Mtok), so the $1/Mtok model wins.
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/dup", "m/pricey"], "k") \
+        == ("m/pricey", "P", 0.000001)
+    providers._catalog_cache.clear()
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1", ["m/dup"], "k") == ("m/dup", "Dup", 0.00002)
 
 
 def test_select_target_none_when_nothing_eligible(monkeypatch):

@@ -325,7 +325,9 @@ def load_dotenv(path: str | Path = ".env") -> None:
     unset keys simply fall through to them at resolution time.
     """
     p = Path(path)
-    if not p.exists():
+    # is_file (not exists): a directory path passed by mistake no-ops
+    # like a missing file instead of raising IsADirectoryError (#451).
+    if not p.is_file():
         return
     # utf-8-sig strips a leading BOM (#345) that plain utf-8 leaves on
     # the first key, where .strip() cannot remove it (U+FEFF is not
@@ -337,6 +339,12 @@ def load_dotenv(path: str | Path = ".env") -> None:
             continue
         key, _, value = line.partition("=")
         key = key.strip()
+        if not key:
+            # Empty-key junk (`=orphan`): same class as the blank/
+            # comment lines skipped above. setdefault("", ...) would
+            # raise OSError from putenv and abort the rest of the
+            # file (#451).
+            continue
         value = value.strip().strip('"').strip("'")
         os.environ.setdefault(key, value)
 

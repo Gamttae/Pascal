@@ -52,6 +52,29 @@ def test_load_dotenv_strips_utf8_bom_from_first_key(tmp_path, monkeypatch):
     assert not any(key.startswith("\ufeff") for key in os.environ)
 
 
+def test_load_dotenv_skips_empty_key_lines(tmp_path, monkeypatch):
+    """Regression #451: an empty-key line (=value) is the same junk
+    class as blank/comment lines — skip it, don't abort the file
+    with the OSError from putenv(""). Lines after it must load."""
+    monkeypatch.chdir(tmp_path)
+    for var in ("FUZZ_A", "FUZZ_B"):
+        monkeypatch.delenv(var, raising=False)
+    (tmp_path / ".env").write_text(
+        "=orphan\nFUZZ_A=one\n   =two\nFUZZ_B=three\n"
+    )
+    load_dotenv()
+    assert os.environ["FUZZ_A"] == "one"
+    assert os.environ["FUZZ_B"] == "three"
+    assert "" not in os.environ
+
+
+def test_load_dotenv_directory_path_is_noop(tmp_path, monkeypatch):
+    """Regression #451: a directory passed by mistake no-ops like a
+    missing file instead of raising IsADirectoryError on read."""
+    monkeypatch.chdir(tmp_path)
+    load_dotenv(tmp_path)  # must not raise
+
+
 def test_load_dotenv_missing_file_is_noop(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REVIEW_BASE_URL", raising=False)

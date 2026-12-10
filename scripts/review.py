@@ -231,6 +231,12 @@ def apply_suggestions(
     multi-line suggestions, paths escaping `root`, non-UTF-8 files,
     and out-of-range lines are skipped. Edits are applied bottom-up
     per file so line numbers stay valid. Returns applied entries.
+
+    A target whose path (any component, or the final file itself) is
+    a symlink is skipped (#349): candidates are filtered lexically
+    by `allowed_paths`, but resolving follows symlinks, so writing
+    through one would overwrite its target — which may lie outside
+    `allowed_paths` and outside the re-review diff's surface.
     """
     root_path = Path(root).resolve()
     candidates = sorted(
@@ -256,7 +262,23 @@ def apply_suggestions(
 
     applied: list[dict] = []
     for path in sorted(by_file):
-        target = (root_path / path).resolve()
+        # Lexical path first (#349): resolve() follows symlinks, so a
+        # symlinked component (dir or final file) must be refused
+        # before resolving — otherwise the write lands on the link
+        # target, not on the allowed path.
+        lexical = root_path / path
+        probe = lexical
+        has_symlink = False
+        while True:
+            if probe.is_symlink():
+                has_symlink = True
+                break
+            if probe == root_path or root_path not in probe.parents:
+                break
+            probe = probe.parent
+        if has_symlink:
+            continue
+        target = lexical.resolve()
         if not target.is_relative_to(root_path) or not target.is_file():
             continue
         try:

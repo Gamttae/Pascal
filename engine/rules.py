@@ -109,8 +109,12 @@ def parse_repo_config(text: str | None) -> RepoConfig:
     if (
         isinstance(min_confidence, bool)
         or not isinstance(min_confidence, (int, float))
+        # Range-check the ORIGINAL numeric first: float() on a huge
+        # TOML int raises OverflowError before isfinite/range can
+        # reject it (#450). int-vs-int/float comparisons never
+        # overflow, and for in-range values float() is safe.
+        or not 0 <= min_confidence <= 1
         or not math.isfinite(float(min_confidence))
-        or not 0.0 <= float(min_confidence) <= 1.0
     ):
         min_confidence = None
     else:

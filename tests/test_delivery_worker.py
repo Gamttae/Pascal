@@ -920,6 +920,43 @@ def test_worker_posts_failure_status_for_dead_lettered_poison_job(
     assert job.job_id  # silence unused-name lint in some configs
 
 
+def test_worker_resumes_under_changed_env_budget_without_conflict(
+    tmp_path, monkeypatch
+):
+    """#358: a restarted worker with a raised REVIEW_MAX_REVIEW_COST_USD
+    must resume an in-flight job under its stored (immutable) limit
+    instead of raising SpendSettlementConflict before _resume and
+    burning every reclaim as retry_later."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = StatusGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker_a = DeliveryWorker(
+        store, cast(GitHubApp, github), _settings(),
+        budget_usd="0.50", max_completion_tokens=100, lease_seconds=1.0,
+    )
+    first = worker_a.run_once(worker_id="test", now=1000.0)
+    assert first is not None and first["status"] == "dry_run"
+    # Simulate a crash before finish(): re-queue the job with its stored
+    # dry_run result and the budget row at the original 0.50 limit.
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "dry_run"
+    with __import__("sqlite3").connect(tmp_path / "delivery.sqlite3") as conn:
+        conn.execute(
+            "UPDATE review_jobs SET state = 'processing', lease_until = 0 "
+            "WHERE job_id = ?",
+            (job.job_id,),
+        )
+        conn.commit()
+    worker_b = DeliveryWorker(
+        store, cast(GitHubApp, github), _settings(),
+        budget_usd="0.75", max_completion_tokens=100,
+    )
+    result = worker_b.run_once(worker_id="test", now=2000.0)
+    assert result is not None and result["status"] == "dry_run"
+    assert store.spend_state(job.job_id)["limit_usd"] == "0.50"
+
+
 def test_worker_status_failure_never_blocks_the_review(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)

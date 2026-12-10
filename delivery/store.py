@@ -193,6 +193,11 @@ class JobClaim:
     lease_token: str
     lease_until: float
     pass_mode: str = "single"
+    # The job's durably registered spend ceiling, attached by the
+    # worker after set_review_budget/spend_state (#358); None until
+    # then. The store never reads it — _review derives the split-mode
+    # per-RPC cap from it instead of the worker's current env budget.
+    budget_limit: Decimal | None = None
 
 
 class DeliveryConflict(ValueError):

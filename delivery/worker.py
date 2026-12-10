@@ -354,7 +354,23 @@ class DeliveryWorker:
 
     def _run_claimed(self, claim: JobClaim, current: float) -> dict:
         try:
-            self.store.set_review_budget(claim.job_id, self.budget_usd)
+            # A budget row already registered for this job governs its
+            # spend ceiling immutably (#358): re-asserting the (possibly
+            # changed since enqueue) env budget would raise
+            # SpendSettlementConflict before _resume can reconcile even
+            # a posting/posted result, wedging the job on every reclaim
+            # until it dead-letters. Only set the budget when absent;
+            # the stored limit is then the job's ceiling (see _review:
+            # the split-mode per-RPC cap derives from it).
+            try:
+                stored_limit = self.store.spend_state(claim.job_id)["limit_usd"]
+            except ValueError:
+                stored_limit = None
+            if stored_limit is None:
+                self.store.set_review_budget(claim.job_id, self.budget_usd)
+                claim = replace(claim, budget_limit=self.budget_usd)
+            else:
+                claim = replace(claim, budget_limit=Decimal(stored_limit))
             try:
                 prior = self.store.get_review_result(claim.job_id)
             except KeyError:
@@ -817,7 +833,9 @@ class DeliveryWorker:
             job_id=claim.job_id,
             max_completion_tokens=self.max_completion_tokens,
             max_rpc_cost_usd=(
-                self.budget_usd if resolved_mode in ("per_file", "experts") else None
+                claim.budget_limit
+                if resolved_mode in ("per_file", "experts")
+                else None
             ),
         )
         # The durably queued prompt version governs the review: settings.prompt_version

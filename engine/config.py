@@ -7,6 +7,7 @@ is never logged or printed.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 from dataclasses import dataclass
@@ -298,6 +299,20 @@ def _resolve_routes(
             + " in the project .env"
         )
     return tuple(keyed)
+
+
+def configure_logging() -> None:
+    """Configure root logging once for a long-lived entrypoint (#386).
+
+    Shared by the server and worker mains so the two processes cannot
+    drift: without this the worker's INFO logs hit the WARNING default
+    and are silently dropped. basicConfig is a no-op if the root
+    logger already has handlers (e.g. under a test harness).
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
 
 
 def load_dotenv(path: str | Path = ".env") -> None:

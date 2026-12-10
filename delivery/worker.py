@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError
 
-from engine.config import KNOWN_PASS_MODES, Settings, load_dotenv
+from engine.config import KNOWN_PASS_MODES, Settings, configure_logging, load_dotenv
 from engine.prompt import PROMPT_VERSION
 from engine.reviewer import review_pr
 from engine.linked_issues import fetch_linked_issues, parse_linked_issue_numbers
@@ -1359,6 +1359,7 @@ def main() -> int:
     args = parser.parse_args()
     if not math.isfinite(args.poll_seconds) or args.poll_seconds <= 0:
         parser.error("--poll-seconds must be finite and positive")
+    configure_logging()  # without this every worker INFO log is dropped (#386)
     load_dotenv()
     platform = os.environ.get("PASCAL_PLATFORM", "github").lower()
     if platform not in ("github", "gitlab"):

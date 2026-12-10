@@ -400,6 +400,32 @@ def test_max_blended_rate_default_env_and_arg(tmp_path, monkeypatch):
     assert Settings.from_env(max_blended_rate=0.1).max_blended_rate == 0.1  # arg wins
 
 
+def test_configure_logging_enables_info():
+    """configure_logging is the shared entrypoint setup (#386): after
+    it, a fresh logger reports INFO enabled (root default WARNING
+    drops them). Runs against real logging state, restored after."""
+    import logging
+
+    from engine.config import configure_logging
+
+    root = logging.getLogger()
+    old_level, old_handlers = root.level, root.handlers[:]
+    # basicConfig is a no-op once handlers exist, so clear them to
+    # exercise the real path, then restore whatever was there.
+    root.handlers.clear()
+    root.setLevel(logging.WARNING)
+    try:
+        probe = logging.getLogger("delivery.worker")
+        assert probe.getEffectiveLevel() == logging.WARNING
+        assert not probe.isEnabledFor(logging.INFO)
+        configure_logging()
+        assert probe.getEffectiveLevel() == logging.INFO
+        assert probe.isEnabledFor(logging.INFO)
+    finally:
+        root.handlers[:] = old_handlers
+        root.setLevel(old_level)
+
+
 def test_batch_wait_s_default_env_and_arg(tmp_path, monkeypatch):
     _clear_route_env(monkeypatch)
     monkeypatch.chdir(tmp_path)

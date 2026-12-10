@@ -1,6 +1,7 @@
 """TDD for delivery/gitlab.py + platform protocol (issue #23)."""
 import base64
 import json
+import sys
 import urllib.error
 
 from delivery.gitlab import GitLabClient, handle_gitlab_webhook
@@ -436,4 +437,37 @@ def test_gitlab_webhook_ignores_draft_and_non_mr(tmp_path):
     assert handle_gitlab_webhook(headers, body, "secret", store) == (
         202, {"status": "ignored"},
     )
+    assert store.claim_next(worker_id="w") is None
+
+
+def test_gitlab_webhook_malformed_json_shapes_never_500(tmp_path):
+    """Signed bodies json rejects beyond JSONDecodeError never 500 (#389).
+
+    Deep nesting raises RecursionError on older CPython (3.12.16's C
+    scanner parses 5000-deep nesting fine) and an over-long integer
+    raises a plain ValueError (CPython's int digit guard); neither is
+    a JSONDecodeError, so both escaped as 500s before the widened
+    catch. The nesting body may legitimately parse on newer Pythons
+    (then it is a list, not a merge_request -> 202 ignored) - the
+    invariant is that neither shape 500s. The digit limit is pinned
+    low because environments may raise it above the 5000-digit body,
+    so the ValueError path is exercised deterministically.
+    """
+    store = DeliveryStore(tmp_path / "s.sqlite3")
+    headers = {"X-Gitlab-Token": "secret", "X-Gitlab-Event-UUID": "evt-bad"}
+    old_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)  # CPython's minimum non-zero limit
+    try:
+        status, _ = handle_gitlab_webhook(
+            headers, b"[" * 5000 + b"]" * 5000, "secret", store
+        )
+        assert status in (400, 202)  # 400 pre-3.12.16, 202 ignored after
+        assert handle_gitlab_webhook(
+            headers,
+            b'{"object_kind":"merge_request","x":' + b"9" * 5000 + b"}",
+            "secret",
+            store,
+        ) == (400, {"status": "invalid_json"})
+    finally:
+        sys.set_int_max_str_digits(old_limit)
     assert store.claim_next(worker_id="w") is None

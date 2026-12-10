@@ -1022,18 +1022,37 @@ class DeliveryWorker:
 
         deadline = time.monotonic() + _CONTEXT_FETCH_DEADLINE_S
         fetched: dict[int, str | None] = {}
-        with ThreadPoolExecutor(
+        ex = ThreadPoolExecutor(
             max_workers=min(_CONTEXT_FETCH_WORKERS, len(candidates))
-        ) as ex:
+        )
+        futures: dict = {}
+        try:
             futures = {ex.submit(fetch, f): f for f in candidates}
-            for fut in as_completed(futures, timeout=_CONTEXT_FETCH_DEADLINE_S):
-                if time.monotonic() > deadline:
-                    break
-                f = futures[fut]
-                try:
-                    fetched[id(f)] = fut.result()
-                except Exception:  # noqa: BLE001 — fetch already swallows; belt
-                    fetched[id(f)] = None
+            try:
+                # as_completed raises TimeoutError when the deadline
+                # passes with futures outstanding; that is the normal
+                # slow-endpoint exit, not an error (#384 review).
+                for fut in as_completed(
+                    futures, timeout=_CONTEXT_FETCH_DEADLINE_S
+                ):
+                    if time.monotonic() > deadline:
+                        break
+                    f = futures[fut]
+                    try:
+                        fetched[id(f)] = fut.result()
+                    except Exception:  # noqa: BLE001 — fetch already swallows; belt
+                        fetched[id(f)] = None
+            except TimeoutError:
+                pass
+        finally:
+            # Cancel what never started and do NOT wait for in-flight
+            # calls: shutdown(wait=True) would drain every queued
+            # fetch and defeat the deadline. In-flight threads finish
+            # on their own client timeout in the background; their
+            # results are simply unused.
+            for fut in futures:
+                fut.cancel()
+            ex.shutdown(wait=False, cancel_futures=True)
         budget = _CONTEXT_MAX_TOTAL_CHARS
         for f in candidates:
             if budget <= 0:

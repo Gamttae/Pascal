@@ -338,3 +338,25 @@ def test_server_bounds_active_handler_threads(monkeypatch):
         server.server_close()
         first_peer.close()
         second_peer.close()
+
+
+def test_responses_hide_python_version_and_dashboard_is_unframeable(tmp_path):
+    """No interpreter version in Server; nosniff everywhere, frame
+    denial on the dashboard HTML (#387)."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    server, _thread = _serve(store, SECRET)
+    try:
+        response, _ = _get(server, "/healthz")
+        assert "Python" not in response.getheader("Server")
+        assert response.getheader("X-Content-Type-Options") == "nosniff"
+
+        response, _ = _get(server, "/")
+        assert "Python" not in response.getheader("Server")
+        assert response.getheader("X-Content-Type-Options") == "nosniff"
+        assert response.getheader("X-Frame-Options") == "DENY"
+        assert "frame-ancestors 'none'" in response.getheader(
+            "Content-Security-Policy", ""
+        )
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -320,10 +320,24 @@ class GitLabClient:
         # anything, so a malformed payload fails clean with no partials.
         positions: list[dict] = []
         if comments:
-            diff_refs = self._get_mr(repo, number).get("diff_refs") or {}
+            diff_refs = self._get_mr(repo, number).get("diff_refs")
+            # The refs must describe the reviewed commit (#351): if the
+            # MR advanced between the worker head-check and this fetch,
+            # base/start would come from the new version while head_sha
+            # below is the old commit_id - an incoherent position tuple
+            # GitLab rejects, after which the marker-first flow would
+            # swallow the discussion failures and report success with
+            # the findings lost. Refuse before posting anything.
+            if not isinstance(diff_refs, dict):
+                raise ValueError("GitLab merge request has no diff refs for positions")
             base_sha = diff_refs.get("base_sha")
             start_sha = diff_refs.get("start_sha")
-            if not (isinstance(base_sha, str) and isinstance(start_sha, str)):
+            head_sha = diff_refs.get("head_sha")
+            if not (
+                isinstance(base_sha, str) and base_sha
+                and isinstance(start_sha, str) and start_sha
+                and head_sha == commit_id
+            ):
                 raise ValueError("GitLab merge request has no diff refs for positions")
             for comment in comments:
                 path = comment.get("path")

@@ -548,7 +548,10 @@ def handle_gitlab_webhook(headers, body: bytes, secret: str, store) -> tuple[int
         return 400, {"status": "missing_delivery_id"}
     try:
         payload = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # ValueError covers JSONDecodeError plus CPython's int_max_str_digits
+        # rejection of over-long integers; RecursionError covers deeply
+        # nested bodies. Both are deterministic 400s, not 500s (#389).
         return 400, {"status": "invalid_json"}
     if not isinstance(payload, dict) or payload.get("object_kind") != "merge_request":
         return 202, {"status": "ignored"}

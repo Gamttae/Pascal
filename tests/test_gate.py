@@ -11,22 +11,28 @@ def _c(**kw):
 
 
 def test_changed_right_lines_reads_combined_hunks():
-    """#449: combined @@ hunks use two-char prefixes; the new-side
-    range is the third triple and ++ / + (space) / ' +' lines count
-    exactly like their one-char counterparts."""
+    """#449: combined @@ hunks use two-char prefixes, one per parent,
+    each comparing the result against that parent. The reviewed
+    base is parent 1, so a new-side addition is '+' in the FIRST
+    column (`++` or `+ `); ` +` is content already in parent 1 and
+    does not count. The new-side range is the last + triple."""
     patch = (
-        "@@@ -1,2 -1,2 +1,4 @@@\n"
+        "@@@ -1,2 -1,2 +1,5 @@@\n"
         "  ctx\n"          # line 1: context (both parents) -> right 1
-        "++added\n"        # both-parents addition -> right line 2
-        " +from_p2\n"      # parents-2-only addition -> right line 3
+        "++added\n"        # new vs both parents -> right line 2
+        "+ from_p2\n"      # new vs parent 1 (from parent 2) -> right line 3
+        " +already_p1\n"    # already in parent 1 -> right line 4, not added
         "- removed\n"      # parent-1-only line: absent from result, no number
-        "++after\n"        # -> right line 4 (NOT 5: `- ` must not advance)
+        "++after\n"        # -> right line 5 (NOT 6: `- ` must not advance)
         "\\ No newline at end of file\n"
     )
-    assert changed_right_lines(patch) == {2, 3, 4}
-    # A `+ ` line adds only to parent 1's side — NOT a right-side add.
-    patch2 = "@@@ -1,1 -1,1 +1,1 @@@\n+ only_p1\n"
+    assert changed_right_lines(patch) == {2, 3, 5}
+    # ` +` is present verbatim in parent 1/HEAD — never an addition.
+    patch2 = "@@@ -1,1 -1,1 +1,1 @@@\n +only_p2\n"
     assert changed_right_lines(patch2) == set()
+    # `+ ` is genuinely new relative to parent 1 — it counts (#449 review).
+    patch3 = "@@@ -1,1 -1,1 +1,1 @@@\n+ only_p1\n"
+    assert changed_right_lines(patch3) == {1}
 
 
 def test_confidence_floor_drops_unsure_findings():

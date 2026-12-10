@@ -27,10 +27,12 @@ NIT_CATEGORIES = {"style"}
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 # Combined (diff --cc) header: one -start,count per parent, then the
 # new side — `@@@ -1,2 -1,2 +1,3 @@@`. Body lines carry TWO prefix
-# chars (one per parent): `++` added vs both, ` +`/`+ ` added vs one
-# parent only (present in the result, so NOT a right-side addition),
-# `--` removed from both, `  ` context. The right (new) side adds a
-# line exactly when the second prefix char is '+' (#449).
+# chars, one per parent, each comparing the result against that
+# parent: '+' = in result, missing from that parent; '-' = in that
+# parent, missing from result; ' ' = in both. The reviewed base is
+# parent 1 (first parent / ours / HEAD), so a right-side addition
+# is '+' in the FIRST column (`++` or `+ `); ` +` is content already
+# present in parent 1 and is NOT an addition (#449 review).
 _COMBINED_HUNK = re.compile(
     r"^@@@(?: -\d+(?:,\d+)?)+ \+(\d+)(?:,(\d+))? @@@"
 )
@@ -41,7 +43,7 @@ def changed_right_lines(patch: str | None) -> set[int]:
 
     Handles both plain `@@` hunks (one-char prefixes) and combined
     `@@@` hunks from `diff --cc` (two-char prefixes; an addition is
-    any line whose second char is '+').
+    any line whose FIRST char is '+', parent 1 being the base).
     """
     if not isinstance(patch, str) or not patch:
         return set()
@@ -65,7 +67,7 @@ def changed_right_lines(patch: str | None) -> set[int]:
             prefix = line[:2]
             if len(prefix) < 2:
                 continue
-            if prefix[1] == "+":
+            if prefix[0] == "+":
                 added.add(right_line)
             # Advance only when the line is present in the result:
             # a '-' in ANY parent column means absent. `- ` (parent-1

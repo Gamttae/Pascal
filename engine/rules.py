@@ -292,12 +292,16 @@ def fetch_repo_rules(github, repo: str, ref: str | None, installation_id: int):
 
     try:
         names = github.list_directory(repo, RULES_DIR, ref, installation_id)
+        # Consume the listing inside the try (#355): a misbehaving
+        # client returning None, or a generator raising mid-iteration,
+        # must degrade to "no rules dir" like any other fetch failure —
+        # the docstring above promises repo config never blocks a review.
+        rule_names = sorted(
+            n for n in names if isinstance(n, str) and n.endswith(".md")
+        )[:_MAX_RULE_FILES]
     except Exception:  # noqa: BLE001 — no rules dir is the common case
         logger.debug("repo rules directory skipped")
-        names = []
-    rule_names = sorted(
-        n for n in names if isinstance(n, str) and n.endswith(".md")
-    )[:_MAX_RULE_FILES]
+        rule_names = []
     for name in rule_names:
         add(f"{RULES_DIR}/{name}", fetch(f"{RULES_DIR}/{name}"))
     for auto in AUTO_RULE_FILES:

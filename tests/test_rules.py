@@ -217,6 +217,29 @@ def test_fetch_repo_rules_reads_config_rules_and_auto_detected_files():
     assert all(ref == BASE_SHA for ref in github.refs)
 
 
+@pytest.mark.parametrize("mode", ["none", "raising", "generator"])
+def test_fetch_repo_rules_survives_misbehaving_list_directory(mode):
+    """#355: a None/raising listing must yield defaults, not escape —
+    the docstring promises repo config never blocks a review."""
+    class Misbehaving(FakeRulesGitHub):
+        def list_directory(self, repo, path, ref, installation_id):
+            if mode == "none":
+                return None
+            if mode == "raising":
+                raise RuntimeError("boom")
+            def gen():
+                yield "a.md"
+                raise RuntimeError("boom mid-iteration")
+            return gen()
+
+    github = Misbehaving(files={"AGENTS.md": "Agent guidance.\n"})
+    config, rules, contracts = fetch_repo_rules(github, "owner/repo", BASE_SHA, 3)
+    assert config == RepoConfig()
+    assert contracts == []
+    # Auto-detected files still load; only the rules-dir listing degrades.
+    assert [(r.source, r.text) for r in rules] == [("AGENTS.md", "Agent guidance.")]
+
+
 def test_fetch_repo_rules_is_best_effort_and_ref_gated():
     github = FakeRulesGitHub(files={}, fail_paths={".pascal/review.toml", "AGENTS.md"})
     config, rules, _contracts = fetch_repo_rules(github, "owner/repo", BASE_SHA, 3)

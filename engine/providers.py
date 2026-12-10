@@ -484,7 +484,9 @@ def _provider_slug(endpoint: dict) -> str | None:
         return slug.strip()
     name = endpoint.get("name")
     if isinstance(name, str) and name.strip():
-        return name.split(" | ", 1)[0].strip()
+        # A blank prefix (`" | m/x"`, whitespace before the delimiter)
+        # is no provider at all, not an empty-string slug (#454).
+        return name.split(" | ", 1)[0].strip() or None
     return None
 
 
@@ -573,7 +575,7 @@ def _endpoint_candidates(endpoints, est_prompt_tokens: int | None = None,
         if not isinstance(e, dict):
             continue
         slug = _provider_slug(e)
-        if slug is None or not _endpoint_status_healthy(e):
+        if not slug or not _endpoint_status_healthy(e):
             continue
         if approved is not None and slug.lower() not in approved:
             continue
@@ -717,7 +719,7 @@ def provider_pin(base_url: str, model: str, api_key: str,
         )
     slug = cheapest_provider_slug(endpoints, est_prompt_tokens,
                                   allowed_providers, max_rate)
-    if slug is None:
+    if not slug:
         return None
     return {"provider": {"only": [slug], "allow_fallbacks": False}}
 

@@ -85,6 +85,26 @@ def test_provider_slug_none_when_unidentifiable():
     assert providers._provider_slug({"name": "   "}) is None
 
 
+def test_provider_slug_none_when_name_prefix_blank():
+    """A blank provider prefix is no slug, not an empty-string one (#454)."""
+    assert providers._provider_slug({"name": " | m/x-1"}) is None
+    assert providers._provider_slug({"name": "   | m/x-1"}) is None
+    # A usable dedicated field still wins over a blank-prefixed name.
+    assert providers._provider_slug({"provider_name": "Good", "name": " | m/x-1"}) == "Good"
+
+
+def test_blank_prefix_row_does_not_shadow_legitimate_provider():
+    """The cheapest row with a blank provider prefix must not win (#454)."""
+    eps = [
+        {"name": " | m/x-1", "status": 0,
+         "pricing": {"prompt": "0.0000001", "completion": "0.0000001"}},
+        _ep("Good", "0.001", "0.001"),
+    ]
+    assert providers.cheapest_provider_slug(eps) == "Good"
+    candidates = providers._endpoint_candidates(eps)
+    assert [c[3] for c in candidates] == ["Good"]
+
+
 # ── eligibility: status, capacity, price ──────────────────────────────
 
 def test_cheapest_slug_picks_lowest_blend():
@@ -98,6 +118,16 @@ def test_disrupted_provider_is_skipped():
     eps = [_ep("CheapButDisrupted", "0.00000001", "0.00000001", status=-2),
            _ep("Healthy", "0.0000001", "0.0000001")]
     assert providers.cheapest_provider_slug(eps) == "Healthy"
+
+
+def test_provider_pin_never_pins_empty_slug():
+    """provider_pin emits no pin when only blank-prefix rows exist (#454)."""
+    import unittest.mock as mock
+    eps = [{"name": " | m/x-1", "status": 0,
+            "pricing": {"prompt": "0.0000001", "completion": "0.0000001"}}]
+    with mock.patch.object(providers, "fetch_endpoints", return_value=eps):
+        assert providers.provider_pin(
+            "https://openrouter.ai/api", "m/x-1", "key") is None
 
 
 def test_all_disrupted_returns_none():

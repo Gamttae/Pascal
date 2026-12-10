@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import threading
 import time
 from email.message import Message
 from typing import cast
@@ -635,16 +636,32 @@ def test_worker_fetches_repo_context_when_flag_enabled(tmp_path, monkeypatch):
 def test_repo_context_fetch_is_parallel_and_deadline_bounded(tmp_path, monkeypatch):
     """Context fan-out is one bounded burst, not 20 serial calls (#384).
 
-    20 files at 50ms latency must finish far under the serial 1.0s, and
-    every candidate still gets its context in largest-patch order.
+    Parallelism is asserted structurally — the fake records peak
+    concurrent calls and must reach >=4 in flight — instead of a
+    wall-clock bound that can flake on a loaded CI runner. Every
+    candidate still gets its context in largest-patch order.
     """
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)
 
     class SlowContextGitHub(FakeGitHub):
+        def __init__(self):
+            self._lock = threading.Lock()
+            self._in_flight = 0
+            self.peak_concurrency = 0
+
         def get_file_contents(self, repo, path, ref, installation_id):
-            time.sleep(0.05)
-            return f"// {path}"
+            with self._lock:
+                self._in_flight += 1
+                self.peak_concurrency = max(
+                    self.peak_concurrency, self._in_flight
+                )
+            try:
+                time.sleep(0.05)
+                return f"// {path}"
+            finally:
+                with self._lock:
+                    self._in_flight -= 1
 
     github = SlowContextGitHub()
     captured = {}
@@ -664,12 +681,10 @@ def test_repo_context_fetch_is_parallel_and_deadline_bounded(tmp_path, monkeypat
     ]
     claim = store.claim_next(worker_id="w")
     assert claim is not None
-    start = time.monotonic()
     worker._add_repo_context(claim, files)
-    elapsed = time.monotonic() - start
-    # Serial would be 20 * 0.05 = 1.0s; a bounded burst of >=4 workers
-    # finishes in ~0.25s. 0.6s leaves generous CI headroom.
-    assert elapsed < 0.6
+    # Structural parallelism proof: a serial loop peaks at 1 in flight;
+    # the burst must overlap at least 4 calls.
+    assert github.peak_concurrency >= 4
     with_context = [f["filename"] for f in files if f.get("context")]
     assert len(with_context) == 20
     assert files[24]["context"] == "// src/f24.py"  # largest patch kept

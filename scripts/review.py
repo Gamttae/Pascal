@@ -88,8 +88,16 @@ def _unquote_git_path(raw: str) -> str:
 
 
 def _diff_target_path(line: str, fallback: str) -> str:
-    """Path from a `+++ b/<path>` / `--- a/<path>` header line."""
-    raw = line[4:].strip()
+    """Path from a `+++ b/<path>` / `--- a/<path>` header line.
+
+    The header is `+++ <path>\t<timestamp>` in traditional diffs and
+    `+++ <path>` in git's; git uses a literal tab as the delimiter and
+    C-quotes any path containing a literal tab. Split at the first tab
+    and strip nothing else (#352): a filename's own leading/trailing
+    spaces are significant and `.strip()` would eat them, misattributing
+    findings and making `--fix` silently skip the real file.
+    """
+    raw = line[4:].split("\t", 1)[0]
     if raw == "/dev/null":
         return fallback
     raw = _unquote_git_path(raw)
@@ -127,7 +135,10 @@ def parse_unified_diff(diff: str) -> list[dict]:
                 fallback = fallback[2:] if fallback.startswith("b/") else fallback
             else:
                 fallback = rest.split(" b/", 1)[1] if " b/" in rest else ""
-                fallback = fallback.strip().strip('"')
+                # No .strip() (#352): leading/trailing spaces in the
+                # filename are significant. Only a stray quote pair from
+                # a partially quoted path is dropped.
+                fallback = fallback.strip('"')
             current = {"filename": fallback, "patch": ""}
             files.append(current)
             old_path = ""

@@ -445,7 +445,16 @@ def create_server(
                 self._send(413, {"status": "body_too_large"})
                 return
             length = int(raw_length)
-            body = self.rfile.read(length)
+            try:
+                body = self.rfile.read(length)
+            except OSError:
+                # Stalled sender: the 10s read timeout raises
+                # TimeoutError (an OSError) instead of returning a
+                # short body. Answer the same structured 400 as the
+                # half-closed case rather than dropping the
+                # connection silently (#453).
+                self._send(400, {"status": "truncated_body"})
+                return
             if len(body) != length:
                 # Same framing guard as the webhook route (#348): a
                 # mid-body disconnect must not parse as a valid short
@@ -499,7 +508,14 @@ def create_server(
             if length > MAX_BODY_BYTES:
                 self._send(413, {"status": "body_too_large"})
                 return
-            body = self.rfile.read(length)
+            try:
+                body = self.rfile.read(length)
+            except OSError:
+                # Stalled sender (read timeout fires TimeoutError,
+                # an OSError): same structured 400 as half-closed
+                # truncation, not a silent empty close (#453).
+                self._send(400, {"status": "truncated_body"})
+                return
             if len(body) != length:
                 self._send(400, {"status": "truncated_body"})
                 return

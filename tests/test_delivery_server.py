@@ -218,6 +218,58 @@ def test_dashboard_backup_model_rejects_truncated_body(tmp_path):
         server.server_close()
 
 
+def _stalled_post(server, path, headers, declared, sent):
+    """Send a partial body, then hold the socket open (no half-close).
+
+    The handler's 10s read timeout must fire and the route must
+    still answer 400 truncated_body instead of dropping the
+    connection with an empty reply (#453).
+    """
+    lines = [f"POST {path} HTTP/1.1", "Host: 127.0.0.1"]
+    lines += [f"{k}: {v}" for k, v in headers.items()]
+    lines += [f"Content-Length: {declared}", "Connection: close", "", ""]
+    with socket.create_connection(("127.0.0.1", server.server_port)) as sock:
+        sock.sendall("\r\n".join(lines).encode() + sent)
+        sock.settimeout(15)
+        response = b""
+        while chunk := sock.recv(4096):
+            response += chunk
+    head, _, body = response.partition(b"\r\n\r\n")
+    assert b" 400 " in head, response[:200]
+    assert json.loads(body) == {"status": "truncated_body"}
+
+
+def test_webhook_stalled_truncated_body_gets_400_not_empty_reply(tmp_path):
+    """#453: a stalled (never half-closed) partial webhook body must
+    get 400 truncated_body when the read timeout fires, not a
+    silent empty close."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    server, _thread = _serve(store, SECRET)
+    try:
+        _stalled_post(server, "/github/webhook", {}, declared=100, sent=b"0123456789")
+    finally:
+        server.server_close()
+
+
+def test_backup_model_stalled_truncated_body_gets_400_not_empty_reply(tmp_path):
+    """#453: same stall path on the backup-model route; .env untouched."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    env_path = tmp_path / ".env"
+    env_path.write_text("REVIEW_MODEL=model-a\n")
+    server, _thread = _serve(
+        store, SECRET, settings=_dashboard_settings(), env_path=env_path,
+    )
+    try:
+        _stalled_post(
+            server, "/api/backup-model", {"X-Pascal-Secret": SECRET},
+            declared=9999, sent=b'{"model": ',
+
+        )
+        assert env_path.read_text() == "REVIEW_MODEL=model-a\n"
+    finally:
+        server.server_close()
+
+
 def test_local_server_queues_signed_webhook_and_rejects_bad_signature(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     server, thread = _serve(store, SECRET)

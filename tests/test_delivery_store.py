@@ -88,7 +88,8 @@ def test_command_dedupe_scopes_to_comment_kind(tmp_path):
     )
     assert review_cmd != issue_cmd
     pending = store.pending_commands(limit=5)
-    assert [(p["number"], p["command"], p["source_kind"]) for p in pending] == [
+    # Order-insensitive: created_at ties break on the random command_id.
+    assert sorted((p["number"], p["command"], p["source_kind"]) for p in pending) == [
         (17, "review", "issue_comment"),
         (18, "explain", "pull_request_review_comment"),
     ]

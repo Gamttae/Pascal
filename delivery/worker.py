@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import timezone
@@ -1042,7 +1043,11 @@ class DeliveryWorker:
                         fetched[id(f)] = fut.result()
                     except Exception:  # noqa: BLE001 — fetch already swallows; belt
                         fetched[id(f)] = None
-            except TimeoutError:
+            except FuturesTimeoutError:
+                # concurrent.futures.TimeoutError is the builtin
+                # TimeoutError only on Python >=3.11; naming the
+                # futures class keeps the deadline catch correct on
+                # older interpreters too (#384 review).
                 pass
         finally:
             # Cancel what never started and do NOT wait for in-flight

@@ -564,6 +564,14 @@ def _endpoint_candidates(endpoints, est_prompt_tokens: int | None = None,
     display-cased), and stated capacity that fits the estimated prompt.
     The price cap is checked separately against the selected minimum:
     the cheapest candidate decides it for the whole set.
+
+    Rows are grouped by slug and priced at the slug's WORST (maximum)
+    blended rate: a ``provider.only`` pin selects the upstream, not
+    the row/quantization (see ``provider_cost_bounds``), so the cap
+    and the selection rate must reflect the dearest quantization the
+    pin may serve, not the cheapest row that happens to carry the
+    slug (#452). Latency/throughput for tie-breaking come from the
+    best row at that worst rate (fastest wins — ``_speed_key``).
     """
     approved = None
     if allowed_providers:
@@ -586,7 +594,31 @@ def _endpoint_candidates(endpoints, est_prompt_tokens: int | None = None,
             continue
         candidates.append((rate, _endpoint_latency(e),
                            _endpoint_throughput(e), slug))
-    return candidates
+    return _worst_rate_per_slug(candidates)
+
+
+def _worst_rate_per_slug(candidates):
+    """Collapse eligible rows to one candidate per slug, priced at the
+    slug's maximum blended rate (#452).
+
+    The returned tuple keeps catalog order of each slug's first row;
+    latency/throughput are the best (fastest, then highest-throughput)
+    among the rows attaining that worst rate, so ``_speed_key``
+    tie-breaking stays meaningful.
+    """
+    by_slug: dict[str, tuple[float, float | None, float | None, str]] = {}
+    for rate, latency, throughput, slug in candidates:
+        current = by_slug.get(slug)
+        if current is None:
+            by_slug[slug] = (rate, latency, throughput, slug)
+            continue
+        if rate > current[0]:
+            by_slug[slug] = (rate, latency, throughput, slug)
+        elif rate == current[0] and _speed_key(rate, latency, throughput) < _speed_key(
+            current[0], current[1], current[2]
+        ):
+            by_slug[slug] = (rate, latency, throughput, slug)
+    return list(by_slug.values())
 
 
 def _speed_key(rate: float, latency: float | None, throughput: float | None
@@ -612,9 +644,9 @@ def cheapest_provider_slug(endpoints, est_prompt_tokens: int | None = None,
     rate, an allowed upstream when the allowlist is non-empty, and
     stated capacity that fits the estimated prompt. Price ties break on
     latency then throughput (see ``_speed_key``). Raises OverBudgetError
-    when the winner's rate is above ``max_rate`` — the cap is only ever
-    compared against the cheapest candidate, since no other can be
-    cheaper.
+    when the winner's rate is above ``max_rate`` — candidates are priced
+    per slug at the worst serveable row (#452), so the cap gates the
+    dearest quantization the pin may serve, not the cheapest row.
     """
     candidates = _endpoint_candidates(endpoints, est_prompt_tokens, allowed_providers)
     if not candidates:

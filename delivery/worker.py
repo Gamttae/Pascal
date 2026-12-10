@@ -49,6 +49,10 @@ _CONTEXT_MAX_TOTAL_CHARS = 262144
 # the burst now runs in parallel under this deadline.
 _CONTEXT_FETCH_DEADLINE_S = 15.0
 _CONTEXT_FETCH_WORKERS = 5
+# How often a configured retention sweep may run (#455): the deletes
+# are cheap indexed scans, but there is no reason to take the write
+# lock more than hourly.
+_RETENTION_INTERVAL_S = 3600.0
 _SUMMARY_MAX_CHARS = 1500
 
 
@@ -256,6 +260,7 @@ class DeliveryWorker:
         lease_seconds: float = _DEFAULT_LEASE_S,
         review_body: str = "",
         comment_body: str = "",
+        retention_days: float | None = None,
     ):
         if isinstance(budget_usd, bool):
             raise ValueError("budget_usd must be a finite positive amount")
@@ -275,6 +280,13 @@ class DeliveryWorker:
             raise ValueError("dry_run must be a boolean")
         if not math.isfinite(lease_seconds) or lease_seconds <= 0:
             raise ValueError("lease_seconds must be finite and positive")
+        if retention_days is not None and (
+            isinstance(retention_days, bool)
+            or not isinstance(retention_days, (int, float))
+            or not math.isfinite(retention_days)
+            or retention_days <= 0
+        ):
+            raise ValueError("retention_days must be finite and positive")
         self.store = store
         self.github = github
         self.settings = settings
@@ -284,11 +296,14 @@ class DeliveryWorker:
         self.lease_seconds = lease_seconds
         self.review_body = review_body
         self.comment_body = comment_body
+        self.retention_days = retention_days
+        self._last_retention_at: float | None = None
 
     def run_once(
         self, *, worker_id: str = "review-worker", now: float | None = None
     ) -> dict | None:
         current = time.time() if now is None else float(now)
+        self._maybe_prune_retention(current)
         self._drain_commands()
         dead_lettered: list[DeadLetter] = []
         claim = self.store.claim_next(
@@ -312,6 +327,32 @@ class DeliveryWorker:
         finally:
             stop_renewal.set()
             renewal.join(timeout=1)
+
+    def _maybe_prune_retention(self, now: float) -> None:
+        """Hourly retention sweep when retention_days is configured (#455).
+
+        Best-effort like the rest of the drain: a sweep failure is
+        logged, never allowed to stop command/job processing, and
+        the timestamp only advances on success so the next pass
+        retries. Disabled entirely when retention_days is None.
+        """
+        if self.retention_days is None:
+            return
+        if (
+            self._last_retention_at is not None
+            and now - self._last_retention_at < _RETENTION_INTERVAL_S
+        ):
+            return
+        try:
+            pruned = self.store.prune_retention(
+                max_age_seconds=self.retention_days * 86400.0, now=now
+            )
+        except Exception as exc:  # noqa: BLE001 — sweep must not block the drain
+            logger.warning("ledger retention sweep failed: %s", exc)
+            return
+        self._last_retention_at = now
+        if pruned["webhook_deliveries"] or pruned["pascal_commands"]:
+            logger.info("ledger retention pruned %s", pruned)
 
     def _renew_lease_loop(self, claim: JobClaim, stop: threading.Event) -> None:
         """Extend the claim lease periodically while a review runs (#67).
@@ -1350,6 +1391,26 @@ class DeliveryWorker:
         return {"job_id": claim.job_id, "status": "posted", "review_id": review_id}
 
 
+def _parse_retention_days_env() -> float | None:
+    """REVIEW_RETENTION_DAYS, fail-closed (#455): unset or a
+    non-positive value disables the sweep (returns None); a finite
+    positive number is the max ledger-row age in days. Anything
+    unparseable is a SystemExit, mirroring REVIEW_DRY_RUN, so a
+    typo cannot silently disable retention forever."""
+    raw = os.environ.get("REVIEW_RETENTION_DAYS")
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw.strip())
+    except ValueError as exc:
+        raise SystemExit(
+            f"REVIEW_RETENTION_DAYS must be a number of days, got {raw!r}"
+        ) from exc
+    if not math.isfinite(value):
+        raise SystemExit(f"REVIEW_RETENTION_DAYS must be finite, got {raw!r}")
+    return value if value > 0 else None
+
+
 def _parse_dry_run_env() -> bool:
     """REVIEW_DRY_RUN, fail-closed (#350): strip + recognise
     true/false/1/0/yes/no (case-insensitive); anything else is a
@@ -1453,6 +1514,7 @@ def main() -> int:
     # dry-run mode (fetch + review + store, but never post to GitHub).
     # Parsed fail-closed (#350): unrecognised values abort startup.
     dry_run = _parse_dry_run_env()
+    retention_days = _parse_retention_days_env()
     review_body = os.environ.get("REVIEW_REVIEW_BODY", "Pascal approves this change 🐶\n\n")
     comment_body = os.environ.get("REVIEW_COMMENT_BODY", "Pascal at your service 🐶\n\n")
     worker = DeliveryWorker(
@@ -1464,6 +1526,7 @@ def main() -> int:
         dry_run=dry_run,
         review_body=review_body,
         comment_body=comment_body,
+        retention_days=retention_days,
     )
     try:
         run_worker_loop(worker, once=args.once, poll_seconds=args.poll_seconds)

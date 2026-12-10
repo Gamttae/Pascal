@@ -892,6 +892,109 @@ def test_dry_run_result_cannot_be_claimed_for_posting(tmp_path):
     assert store.begin_review_post(job.job_id, "marker-1") is False
 
 
+def _counts(store):
+    conn = sqlite3.connect(store.path)
+    try:
+        return {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("webhook_deliveries", "pascal_commands")
+        }
+    finally:
+        conn.close()
+
+
+def test_prune_retention_deletes_only_stale_terminal_rows(tmp_path):
+    """Retention prunes stale terminal dedupe + processed commands (#455).
+
+    Rows that are still load-bearing must survive: deliveries for a
+    live (queued) job, an unprocessed command, and a merely claimed
+    one. review_jobs / review_results / spend_attempts are audit and
+    explain/feedback surfaces and are never pruned by this sweep.
+    """
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    now = 1_700_000_000.0
+    day = 86400.0
+    old = now - 40 * day
+
+    # Terminal job (complete) delivered long ago -> dedupe row prunable.
+    done = _enqueue(store, delivery_id="old-delivery")
+    conn = sqlite3.connect(store.path)
+    conn.execute(
+        "UPDATE review_jobs SET state = 'complete', updated_at = ? WHERE job_id = ?",
+        (old, done.job_id),
+    )
+    conn.execute(
+        "UPDATE webhook_deliveries SET received_at = ? WHERE delivery_id = 'old-delivery'",
+        (old,),
+    )
+    conn.execute(
+        "UPDATE webhook_deliveries SET received_at = ? WHERE job_id = ?",
+        (old, done.job_id),
+    )
+    conn.commit()
+    conn.close()
+    # Live job delivered long ago -> dedupe row must survive.
+    live = _enqueue(store, delivery_id="live-delivery", head_sha="b" * 40)
+    fresh = _enqueue(store, delivery_id="fresh-delivery", head_sha="c" * 40)
+    conn = sqlite3.connect(store.path)
+    conn.execute(
+        "UPDATE webhook_deliveries SET received_at = ? WHERE delivery_id = 'live-delivery'",
+        (old,),
+    )
+    conn.execute(
+        "UPDATE webhook_deliveries SET received_at = ? WHERE job_id = ?",
+        (now - day, fresh.job_id),
+    )
+    conn.execute(
+        "UPDATE review_jobs SET state = 'complete', updated_at = ? WHERE job_id = ?",
+        (now - day, fresh.job_id),
+    )
+    conn.commit()
+    conn.close()
+
+    old_cmd = store.record_command(
+        repo="owner/repo", number=17, installation_id=3, command="review",
+        source_comment_id=101, source_kind="issue_comment",
+    )
+    assert store.mark_command_processed(old_cmd, now=old) is True
+    pending_cmd = store.record_command(
+        repo="owner/repo", number=17, installation_id=3, command="explain",
+        argument="2", source_comment_id=102, source_kind="issue_comment",
+    )
+    claimed_cmd = store.record_command(
+        repo="owner/repo", number=17, installation_id=3, command="review",
+        source_comment_id=103, source_kind="issue_comment",
+    )
+    assert store.claim_command(claimed_cmd, "tok", now=old) is True
+    conn = sqlite3.connect(store.path)
+    conn.execute("UPDATE pascal_commands SET created_at = ? WHERE command_id = ?", (old, pending_cmd))
+    conn.commit()
+    conn.close()
+    assert _counts(store) == {"webhook_deliveries": 3, "pascal_commands": 3}
+    assert live.job_id  # live job exists; its delivery row is the one kept
+
+    pruned = store.prune_retention(max_age_seconds=30 * day, now=now)
+    assert pruned == {"webhook_deliveries": 1, "pascal_commands": 1}
+    assert _counts(store) == {"webhook_deliveries": 2, "pascal_commands": 2}
+    # Nothing left to prune on a second sweep.
+    assert store.prune_retention(max_age_seconds=30 * day, now=now) == {
+        "webhook_deliveries": 0, "pascal_commands": 0,
+    }
+    # Audit surfaces untouched.
+    conn = sqlite3.connect(store.path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM review_jobs").fetchone()[0] == 3
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("bad_age", [-1.0, float("inf"), float("nan"), True, "30"])
+def test_prune_retention_rejects_bad_age(tmp_path, bad_age):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    with pytest.raises(ValueError):
+        store.prune_retention(max_age_seconds=bad_age)
+
+
 def test_ambiguous_post_can_be_blocked_without_becoming_retryable(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     job = _enqueue(store)

@@ -247,6 +247,10 @@ def _handle_comment_event(
                 and source_comment_id > 0
                 else None
             ),
+            # #346: GitHub allocates issue-comment and review-comment ids
+            # from separate sequences, so the numeric id alone cannot
+            # dedupe across the two event kinds.
+            source_kind=event,
         )
     except ValueError:
         return _response(400, "invalid_payload")

@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS pascal_commands (
     argument         TEXT,
     actor            TEXT,
     source_comment_id INTEGER,
+    source_kind      TEXT,
     created_at       REAL NOT NULL,
     processed_at     REAL,
     claimed_at       REAL,
@@ -115,7 +116,8 @@ CREATE TABLE IF NOT EXISTS pascal_commands (
 CREATE INDEX IF NOT EXISTS idx_pascal_commands_pending
     ON pascal_commands(processed_at, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pascal_commands_source
-    ON pascal_commands(repo, source_comment_id) WHERE source_comment_id IS NOT NULL;
+    ON pascal_commands(repo, source_kind, source_comment_id)
+    WHERE source_comment_id IS NOT NULL AND source_kind IS NOT NULL;
 CREATE TABLE IF NOT EXISTS comment_feedback (
     repo           TEXT NOT NULL,
     number         INTEGER NOT NULL CHECK (number > 0),
@@ -276,6 +278,40 @@ class DeliveryStore:
                 command_columns = {
                     row[1] for row in conn.execute("PRAGMA table_info(pascal_commands)")
                 }
+                if "source_kind" not in command_columns:
+                    conn.execute(
+                        "ALTER TABLE pascal_commands ADD COLUMN source_kind TEXT"
+                    )
+                # #346: the old (repo, source_comment_id) unique index
+                # conflated GitHub's separate issue-comment and
+                # review-comment id sequences. Backfill pre-existing
+                # rows as issue_comment (the dominant @pascal source;
+                # a redelivered legacy review-comment webhook would
+                # simply re-queue, never silently drop) and swap in the
+                # kind-scoped index. This is gated on the stored index
+                # definition, not column presence, so it is re-runnable:
+                # an interrupted init between the ALTER and the swap
+                # (ALTER autocommits; the rest lands at commit) is
+                # repaired by the next init instead of stranding the DB
+                # on the old index, which would break every upsert.
+                source_index_row = conn.execute(
+                    "SELECT sql FROM sqlite_master "
+                    "WHERE type = 'index' AND name = 'idx_pascal_commands_source'"
+                ).fetchone()
+                source_index_sql = source_index_row[0] if source_index_row else ""
+                if "source_kind" not in source_index_sql:
+                    conn.execute(
+                        "UPDATE pascal_commands SET source_kind = 'issue_comment' "
+                        "WHERE source_comment_id IS NOT NULL "
+                        "AND source_kind IS NULL"
+                    )
+                    conn.execute("DROP INDEX IF EXISTS idx_pascal_commands_source")
+                    conn.execute(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS idx_pascal_commands_source "
+                        "ON pascal_commands(repo, source_kind, source_comment_id) "
+                        "WHERE source_comment_id IS NOT NULL "
+                        "AND source_kind IS NOT NULL"
+                    )
                 if "claimed_at" not in command_columns:
                     conn.execute(
                         "ALTER TABLE pascal_commands ADD COLUMN claimed_at REAL"
@@ -1730,6 +1766,7 @@ class DeliveryStore:
         argument: str | None = None,
         actor: str | None = None,
         source_comment_id: int | None = None,
+        source_kind: str | None = None,
     ) -> str:
         """Durably queue one @pascal command for the worker to drain."""
         self._validate_command(repo, number, installation_id)
@@ -1747,26 +1784,34 @@ class DeliveryStore:
             or source_comment_id <= 0
         ):
             raise ValueError("source comment id must be a positive integer")
+        if source_kind is not None and source_kind not in {
+            "issue_comment", "pull_request_review_comment",
+        }:
+            raise ValueError("unknown source comment kind")
         command_id = uuid.uuid4().hex
         with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "INSERT INTO pascal_commands "
                 "(command_id, repo, number, installation_id, command, argument, "
-                "actor, source_comment_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(repo, source_comment_id) "
-                "WHERE source_comment_id IS NOT NULL DO NOTHING",
+                "actor, source_comment_id, source_kind, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(repo, source_kind, source_comment_id) "
+                "WHERE source_comment_id IS NOT NULL AND source_kind IS NOT NULL "
+                "DO NOTHING",
                 (
                     command_id, repo, number, installation_id, command, argument,
-                    actor, source_comment_id, time.time(),
+                    actor, source_comment_id, source_kind, time.time(),
                 ),
             )
-            if cursor.rowcount == 0 and source_comment_id is not None:
-                # Redelivered comment webhook: return the original command
-                # so the worker executes it exactly once.
+            if cursor.rowcount == 0 and source_comment_id is not None \
+                    and source_kind is not None:
+                # Redelivered comment webhook (same kind + id namespace):
+                # return the original command so the worker executes it
+                # exactly once (#346).
                 existing = conn.execute(
                     "SELECT command_id FROM pascal_commands "
-                    "WHERE repo = ? AND source_comment_id = ?",
-                    (repo, source_comment_id),
+                    "WHERE repo = ? AND source_kind = ? AND source_comment_id = ?",
+                    (repo, source_kind, source_comment_id),
                 ).fetchone()
                 conn.commit()
                 return existing[0]
@@ -1784,7 +1829,7 @@ class DeliveryStore:
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT command_id, repo, number, installation_id, command, "
-                "argument, actor, source_comment_id, created_at "
+                "argument, actor, source_comment_id, source_kind, created_at "
                 "FROM pascal_commands WHERE processed_at IS NULL "
                 "AND (claimed_at IS NULL OR claimed_at <= ?) "
                 "ORDER BY created_at, command_id LIMIT ?",
@@ -1792,7 +1837,7 @@ class DeliveryStore:
             ).fetchall()
         keys = (
             "command_id", "repo", "number", "installation_id", "command",
-            "argument", "actor", "source_comment_id", "created_at",
+            "argument", "actor", "source_comment_id", "source_kind", "created_at",
         )
         return [dict(zip(keys, row)) for row in rows]
 

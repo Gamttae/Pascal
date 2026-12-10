@@ -957,6 +957,32 @@ def test_worker_resumes_under_changed_env_budget_without_conflict(
     assert store.spend_state(job.job_id)["limit_usd"] == "0.50"
 
 
+@pytest.mark.parametrize("raw,expected", [
+    ("true", True), (" TRUE ", True), ("1", True), ("yes", True),
+    ("false", False), ("0", False), ("no", False), ("", False),
+])
+def test_review_dry_run_env_recognised_spellings(monkeypatch, raw, expected):
+    """#350: surrounding whitespace and 1/0/yes/no must be recognised."""
+    from delivery.worker import _parse_dry_run_env
+    monkeypatch.setenv("REVIEW_DRY_RUN", raw)
+    assert _parse_dry_run_env() is expected
+
+
+def test_review_dry_run_env_unset_defaults_live(monkeypatch):
+    from delivery.worker import _parse_dry_run_env
+    monkeypatch.delenv("REVIEW_DRY_RUN", raising=False)
+    assert _parse_dry_run_env() is False
+
+
+@pytest.mark.parametrize("raw", [" truex", "tru", "2", "enabled"])
+def test_review_dry_run_env_unrecognised_fails_loudly(monkeypatch, raw):
+    """#350: a malformed safety switch must abort, never mean live."""
+    from delivery.worker import _parse_dry_run_env
+    monkeypatch.setenv("REVIEW_DRY_RUN", raw)
+    with pytest.raises(SystemExit, match="REVIEW_DRY_RUN"):
+        _parse_dry_run_env()
+
+
 def test_worker_status_failure_never_blocks_the_review(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)

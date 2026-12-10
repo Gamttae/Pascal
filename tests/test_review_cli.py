@@ -1,6 +1,7 @@
 """TDD for scripts/review.py: the local pre-push CLI (issue #16)."""
 import json
 import os
+import shlex
 import subprocess
 
 import pytest
@@ -384,6 +385,108 @@ def test_run_check_command_malformed_command_is_clean_error():
     returncode, output = cli._run_check_command("echo 'unterminated")
     assert returncode == 2
     assert "invalid check command" in output
+
+
+@pytest.mark.skipif(
+    __import__("os").name == "nt",
+    reason="POSIX-only check primitives (killpg/SIGKILL); shlex mangles spaced exe",
+)
+def test_run_check_command_bounds_oversized_output():
+    """#143: a chatty check must not buffer its whole output.
+
+    Emits ~20MB; _run_check_command returns only the bounded tail,
+    fast (streamed drain, not buffered-then-sliced). Retention
+    through a text pipe is not directly observable from the return
+    value, so the drain trimming is proven exactly in
+    test_drain_tail_keeps_only_bounded_tail below.
+    """
+    import sys
+    import time
+
+    # A quoted -c payload: shlex.split keeps TAIL-MARKER as one token
+    # (inner backslash-escapes are preserved verbatim by the split).
+    emit = "import sys;sys.stdout.write(chr(120)*20000000);sys.stdout.write(\"TAIL-MARKER\")"
+    cmd = f"{shlex.quote(sys.executable)} -c '{emit}'"
+    started = time.monotonic()
+    returncode, output = cli._run_check_command(cmd)
+    elapsed = time.monotonic() - started
+    assert returncode == 0
+    assert len(output) == cli._CHECK_TAIL_CHARS
+    assert output.endswith("TAIL-MARKER")
+    assert elapsed < 60  # streamed, not buffered-then-sliced
+
+
+def test_drain_tail_keeps_only_bounded_tail():
+    """Direct drain proof: 100k fed in -> exactly the bounded tail."""
+    import io
+
+    stream = io.StringIO("a" * 100000 + "END")
+    tail = cli._drain_tail(stream, keep=2000)
+    assert len(tail) == 2000
+    assert tail.endswith("END")
+    assert set(tail[:1997]) == {"a"}
+
+
+def test_run_check_command_timeout_kills_and_returns_124(monkeypatch):
+    """Timeout path: sleep past a tiny timeout -> 124, prompt return.
+
+    Prompt return also proves the group kill reaped the child (an
+    unkilled sleeper would hold the pipes and stall the joins).
+    """
+    import sys
+    import time
+
+    monkeypatch.setattr(cli, "_CHECK_TIMEOUT_S", 0.5)
+    started = time.monotonic()
+    returncode, _output = cli._run_check_command(
+        f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(60)'"
+    )
+    elapsed = time.monotonic() - started
+    assert returncode == 124
+    assert elapsed < 10
+
+
+@pytest.mark.skipif(
+    __import__("os").name == "nt",
+    reason="signal.signal cannot wire SIGHUP on Windows; install degrades there",
+)
+def test_signal_cleanup_handlers_installed_during_check(monkeypatch):
+    """SIGHUP/SIGTERM cleanup handlers are installed while checking.
+
+    Catches the malformed hasattr guard ("SIG_HUP" never exists,
+    so no handler was ever installed). The spy records every
+    signal.signal call; the restore path legitimately re-installs
+    SIG_DFL afterwards, so we only assert the cleanup handler
+    appears at least once per signal. Note: the naive version of
+    this test (dict[signum] = last handler) overwrote the install
+    with the restore and asserted SIG_DFL — record history, not
+    last-wins. A child-process probe cannot work either: the child
+    reads its own handlers, not the parent CLI's.
+    """
+    import signal
+    import sys
+
+    calls: list = []
+    real_signal = signal.signal
+
+    def spy(signum, handler):
+        calls.append((signum, handler))
+        return real_signal(signum, handler)
+
+    monkeypatch.setattr(signal, "signal", spy)
+    rc, _out = cli._run_check_command(
+        f"{shlex.quote(sys.executable)} -c 'import sys; sys.exit(0)'"
+    )
+    assert rc == 0
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        assert (signum, cli._signal_cleanup_handler) in calls
+
+
+def test_run_check_command_missing_binary_is_127():
+    # (works on Windows too: Popen raises FileNotFoundError there)
+    returncode, output = cli._run_check_command("pascal-no-such-binary-xyz --check")
+    assert returncode == 127
+    assert output
 
 
 def test_main_fix_check_failure_feeds_next_review(monkeypatch, tmp_path, capsys):

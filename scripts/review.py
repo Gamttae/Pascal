@@ -32,10 +32,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from engine.config import Settings
@@ -285,8 +288,45 @@ def apply_suggestions(
     return applied
 
 
+# Retained output per stream for the check command (#143). Capture
+# is streamed — a chatty child can no longer grow memory without
+# bound over the 600s window.
+_CHECK_TAIL_CHARS = 2000
+_CHECK_TIMEOUT_S = 600
+
+
+def _drain_tail(stream, keep: int = _CHECK_TAIL_CHARS) -> str:
+    """Read a pipe to EOF keeping only the bounded tail (#143).
+
+    Same bounded-tail contract as engine.executor._drain_stream
+    (there the sink keeps up to 2x in flight; here the accumulator
+    is trimmed to `keep` so the tail length is exact): incremental
+    capture so a runaway check cannot OOM the CLI before the timeout.
+    The local
+    CLI cannot reuse run_check itself — that scrubs the environment
+    and runs in an ephemeral workspace; the check here must run in
+    the user's tree with their env — so the bounded drain is
+    duplicated rather than the execution contract changed.
+    """
+    tail = ""
+    try:
+        for chunk in iter(lambda: stream.read(4096), ""):
+            tail = (tail + chunk)[-keep:]
+    except (OSError, ValueError):
+        pass
+    return tail
+
+
 def _run_check_command(command: str) -> tuple[int, str]:
-    """Run the user's check command (no shell); return (exit, output tail)."""
+    """Run the user's check command (no shell); return (exit, output tail).
+
+    Output is streamed with a bounded tail (#143, same treatment as
+    engine.executor.run_check): subprocess.run(capture_output=True)
+    buffered the child's entire stdout+stderr before the tail slice,
+    so a chatty/runaway check grew memory without bound for the full
+    600s timeout. A timeout kills the child's process group so
+    grandchildren cannot outlive it; spawn errors return 127.
+    """
     try:
         argv = shlex.split(command)
     except ValueError as exc:
@@ -294,14 +334,140 @@ def _run_check_command(command: str) -> tuple[int, str]:
     if not argv:
         return 2, "empty check command"
     try:
-        result = subprocess.run(
-            argv, capture_output=True, text=True, errors="replace",
-            timeout=600, check=False,
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            start_new_session=True,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError) as exc:
         return 127, str(exc)
-    output = ((result.stdout or "") + (result.stderr or ""))[-2000:]
-    return result.returncode, output
+    assert proc.stdout is not None and proc.stderr is not None
+    tails: dict[str, str] = {}
+    readers = [
+        threading.Thread(
+            target=lambda s=proc.stdout: tails.__setitem__("out", _drain_tail(s)),
+            daemon=True,
+        ),
+        threading.Thread(
+            target=lambda s=proc.stderr: tails.__setitem__("err", _drain_tail(s)),
+            daemon=True,
+        ),
+    ]
+    # POSIX-only primitives (os.killpg/SIGKILL/start_new_session) —
+    # same conscious platform commitment as engine.executor (#25);
+    # on Windows the kill degrades to proc.kill() and no new
+    # session is implied (guard below; the oversized-output test
+    # skips there for the same reason). Same for signal handlers:
+    # SIGHUP/SIGTERM exist on Windows as constants but signal.signal
+    # only wires SIGINT/SIGTERM/BREAK there — guard with hasattr so
+    # a missing handler degrades to the old orphan behavior instead
+    # of crashing the CLI.
+    #
+    # The detached child (own session) sees no terminal signals:
+    # SIGINT arrives as KeyboardInterrupt (handled below), but
+    # SIGHUP/SIGTERM would kill the CLI and orphan the child where
+    # the old subprocess.run child shared our group and died with
+    # us. Install handlers that kill the group, restore the default
+    # handler, and re-raise so exit semantics stay conventional
+    # (128+signo). Restored in the finally below.
+    _active_check_proc.proc = proc  # type: ignore[attr-defined]
+    previous_handlers: dict[int, object] = {}
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        try:
+            previous_handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, _signal_cleanup_handler)
+        except (OSError, ValueError):
+            previous_handlers.pop(signum, None)
+    for reader in readers:
+        reader.start()
+    timed_out = False
+    try:
+        try:
+            returncode = proc.wait(timeout=_CHECK_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_group(proc)
+            # Bound the post-kill wait: _kill_group swallows kill
+            # failures (e.g. PermissionError against a uid-dropping
+            # check) — an unbounded wait would hang the CLI forever
+            # instead of returning the timeout code.
+            try:
+                returncode = proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                returncode = 124
+    except KeyboardInterrupt:
+        # Ctrl-C: the child has its own session (start_new_session),
+        # so it never sees the terminal SIGINT — kill its group
+        # before propagating or it is orphaned and keeps running.
+        _kill_group(proc)
+        _active_check_proc.proc = None  # type: ignore[attr-defined]
+        _restore_signal_handlers(previous_handlers)
+        raise
+    # Kill the group on BOTH paths: a child that exits leaving a
+    # background descendant holding the pipes would block the readers
+    # forever (same guard as engine.executor.run_check).
+    _kill_group(proc)
+    for reader in readers:
+        reader.join(timeout=5)
+    output = (tails.get("out", "") + tails.get("err", ""))[-_CHECK_TAIL_CHARS:]
+    # 124 matches timeout(1): the killed child's -SIGKILL is not a
+    # meaningful exit code to hand back to the fix loop.
+    # Restore handlers: our handlers delegate to the defaults via
+    # re-raise, and leaving them installed after the check would
+    # kill a *finished* child's group on a later unrelated signal.
+    _active_check_proc.proc = None  # type: ignore[attr-defined]
+    _restore_signal_handlers(previous_handlers)
+    return (124 if timed_out else returncode), output
+
+
+def _signal_cleanup_handler(signum, _frame) -> None:
+    """Kill the check child's group, then die the default way.
+
+    Installed for SIGHUP/SIGTERM while the check runs (#143 review):
+    the child is in its own session and would otherwise be orphaned.
+    Restoring SIG_DFL and re-sending the signal to ourselves keeps
+    the CLI's exit status conventional (terminated by the signal)
+    instead of swallowing it — handlers run on the main thread, so
+    the re-sent signal terminates immediately.
+    """
+    proc = getattr(_active_check_proc, "proc", None)
+    if proc is not None:
+        _kill_group(proc)
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+def _restore_signal_handlers(previous: dict[int, object]) -> None:
+    for signum, handler in previous.items():
+        try:
+            signal.signal(signum, handler)  # type: ignore[arg-type]
+        except (OSError, ValueError):
+            pass
+
+
+_active_check_proc: threading.local = threading.local()
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    # os.killpg/SIGKILL are POSIX-only. On Windows (os.name == 'nt')
+    # neither exists and start_new_session is a no-op — fall back to
+    # killing just the child; a leaked grandchild there degrades to
+    # the old behavior rather than crashing the CLI. AttributeError
+    # is caught too so a missing symbol can never escape this guard.
+    if os.name == "nt" or not hasattr(os, "killpg"):
+        try:
+            proc.kill()
+        except (OSError, ValueError):
+            pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError, AttributeError):
+        pass
 
 
 def _meets_fail_threshold(comments: list[Comment], fail_on: str | None) -> bool:

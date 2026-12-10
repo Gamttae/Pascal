@@ -91,6 +91,36 @@ def test_parse_unified_diff_unescapes_octal_quoted_paths():
     assert "+new" in files[0]["patch"]
 
 
+def test_parse_unified_diff_preserves_significant_filename_spaces():
+    """#352: a filename trailing/leading space is not git delimiters.
+
+    Text header path is tab-terminated; a trailing space before that
+    tab is part of the name. The header-less binary fallback carries
+    its spaces through too (only the prefix/suffix quoting is removed).
+    """
+    diff = (
+        "diff --git a/trailing.txt  b/trailing.txt \n"
+        "--- a/trailing.txt \n"
+        "+++ b/trailing.txt \t2026-01-01 00:00:00 +0000\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+        "diff --git a/ leading.bin b/ leading.bin\n"
+        "index 1111111..2222222 100644\n"
+        "Binary files a/ leading.bin and b/ leading.bin differ\n"
+        "diff --git a/trailing.bin  b/trailing.bin \n"
+        "index 1111111..2222222 100644\n"
+        "Binary files a/trailing.bin  and b/trailing.bin  differ\n"
+    )
+    files = cli.parse_unified_diff(diff)
+    assert [f["filename"] for f in files] == [
+        "trailing.txt ",
+        " leading.bin",
+        "trailing.bin ",
+    ]
+    assert "+new" in files[0]["patch"]
+
+
 def test_fetch_diff_passes_errors_replace_to_runner():
     seen = {}
 

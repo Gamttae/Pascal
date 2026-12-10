@@ -266,6 +266,40 @@ def test_create_review_left_side_uses_old_line():
     assert "new_line" not in position
 
 
+def test_create_review_refuses_when_diff_refs_head_moved():
+    """#351: MR advanced after the worker head-check. Mixing the new
+    version base/start with the reviewed commit head would reject in
+    GitLab and then be swallowed behind the marker note. Refuse
+    before any POST so nothing partial lands."""
+    import pytest
+
+    seen = []
+
+    def note(request):
+        seen.append("note")
+        return {"id": 77}
+
+    def discussion(request):
+        seen.append("discussion")
+        return {"id": "disc-1"}
+
+    moved = {
+        **MR,
+        "diff_refs": {"base_sha": "b" * 40, "head_sha": "9" * 40, "start_sha": "c" * 40},
+    }
+    client = _client([
+        ("merge_requests/7/discussions", discussion),
+        ("merge_requests/7/notes", note),
+        ("merge_requests/7", moved),
+    ])
+    with pytest.raises(ValueError, match="no diff refs"):
+        client.create_review(
+            "g/p", 7, 1, commit_id="a" * 40, body="summary <!-- marker -->",
+            comments=[{"path": "src/a.py", "line": 3, "body": "look here", "side": "RIGHT"}],
+        )
+    assert seen == []  # nothing posted: no marker note, no discussions
+
+
 def test_create_review_summary_only_and_request_changes_post_note():
     seen = []
 

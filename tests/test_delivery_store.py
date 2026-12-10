@@ -150,6 +150,9 @@ def test_command_source_kind_migration_repairs_interrupted_swap(tmp_path):
     index in place; the next init must still finish the migration
     (the swap is gated on the index definition, not the column)."""
     path = tmp_path / "interrupted.sqlite3"
+    # The hand-built table mirrors every column pending_commands()/
+    # record_command() touch (incl. argument/actor), so the only
+    # anomaly under test is source_kind present + OLD index in place.
     with sqlite3.connect(path) as conn:
         conn.execute(
             "CREATE TABLE pascal_commands ("

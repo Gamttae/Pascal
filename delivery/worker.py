@@ -1294,6 +1294,25 @@ class DeliveryWorker:
         return {"job_id": claim.job_id, "status": "posted", "review_id": review_id}
 
 
+def _parse_dry_run_env() -> bool:
+    """REVIEW_DRY_RUN, fail-closed (#350): strip + recognise
+    true/false/1/0/yes/no (case-insensitive); anything else is a
+    SystemExit so a malformed safety switch fails loudly instead of
+    silently meaning live posting. Unset keeps the documented default
+    (false = live)."""
+    raw = os.environ.get("REVIEW_DRY_RUN")
+    if raw is None:
+        return False
+    value = raw.strip().lower()
+    if value in ("true", "1", "yes"):
+        return True
+    if value in ("false", "0", "no", ""):
+        return False
+    raise SystemExit(
+        f"REVIEW_DRY_RUN must be true/false, got {raw!r}"
+    )
+
+
 def run_worker_loop(
     worker, *, once: bool = False, poll_seconds: float = 5.0
 ) -> dict | None:
@@ -1375,7 +1394,8 @@ def main() -> int:
         app = GitHubApp(app_id=app_id, private_key_path=key_path)
     # Live posting is the default; set REVIEW_DRY_RUN=true to run in
     # dry-run mode (fetch + review + store, but never post to GitHub).
-    dry_run = os.environ.get("REVIEW_DRY_RUN", "false").lower() == "true"
+    # Parsed fail-closed (#350): unrecognised values abort startup.
+    dry_run = _parse_dry_run_env()
     review_body = os.environ.get("REVIEW_REVIEW_BODY", "Pascal approves this change 🐶\n\n")
     comment_body = os.environ.get("REVIEW_COMMENT_BODY", "Pascal at your service 🐶\n\n")
     worker = DeliveryWorker(

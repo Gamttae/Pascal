@@ -104,6 +104,21 @@ def test_parse_repo_config_ignores_invalid_fields_keeps_valid_siblings():
     assert config.skip_labels == ("ok",)
 
 
+def test_parse_repo_config_huge_int_min_confidence_falls_back():
+    """Regression #450: a TOML int too large for float() must fall
+    back to the default, not raise OverflowError out of the
+    validator — and valid siblings must still apply."""
+    huge = "min_confidence = 1" + "0" * 309 + "\nallow_nits = true\n"
+    config = parse_repo_config(huge)
+    assert config.min_confidence is None
+    assert config.allow_nits is True
+    # Controls: a huge negative int and an infinite float behave the same.
+    negative = "min_confidence = -1" + "0" * 309 + "\nallow_nits = true\n"
+    config = parse_repo_config(negative)
+    assert config.min_confidence is None and config.allow_nits is True
+    assert parse_repo_config("min_confidence = inf\n").min_confidence is None
+
+
 @pytest.mark.parametrize("value", ["true", "0", "-1", "1.5", '"3"'])
 def test_parse_repo_config_rejects_non_positive_or_non_int_max_comments(value):
     assert parse_repo_config(f"max_comments = {value}").max_comments is None

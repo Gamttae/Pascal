@@ -16,6 +16,11 @@ from pathlib import Path
 
 from engine.config import KNOWN_PASS_MODES
 
+# Terminal review-job states: once here a job is never claimed again,
+# so its dedupe row is the only ledger row that becomes safe to
+# prune once it is also older than the retention window (#455).
+_TERMINAL_JOB_STATES = ("complete", "blocked", "failed")
+
 _SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 # A job claimed this many times without finishing is dead-lettered to
 # the terminal 'failed' state instead of retrying forever (#67).
@@ -1887,6 +1892,61 @@ class DeliveryStore:
             )
             conn.commit()
             return cursor.rowcount > 0
+
+    def prune_retention(
+        self, *, max_age_seconds: float, now: float | None = None
+    ) -> dict[str, int]:
+        """Delete ledger rows that are over the retention age AND dead (#455).
+
+        Only two tables always grow and carry no audit/explain value
+        once finished:
+
+        * ``webhook_deliveries`` — dedupe memory for ``enqueue_review``.
+          A row is deleted only once its job has reached a terminal
+          state (terminal jobs are never claimed again, so the
+          dedupe answer can no longer change an outcome) and the
+          delivery is older than the window. Deleting sooner would
+          let a GitHub redelivery be treated as new.
+        * ``pascal_commands`` — deleted only once ``processed_at`` is
+          set and older than the window. Unprocessed and merely
+          claimed rows are live work and survive; deleting a
+          processed row also frees its partial-unique source index,
+          so a very late redelivery of an old comment re-queues it —
+          by then the answer it would recompute has long been
+          superseded.
+
+        ``review_jobs``, ``review_results``, ``spend_attempts`` and
+        ``comment_feedback`` are deliberately untouched: jobs are
+        the audit trail (``review_metrics``), ``posted`` results feed
+        explain/feedback/previous-review tracking, and spend rows
+        back the shared caps. Returns the deleted row counts.
+        """
+        if (
+            isinstance(max_age_seconds, bool)
+            or not isinstance(max_age_seconds, (int, float))
+            or not math.isfinite(max_age_seconds)
+            or max_age_seconds < 0
+        ):
+            raise ValueError("max_age_seconds must be finite and non-negative")
+        current = time.time() if now is None else float(now)
+        if not math.isfinite(current):
+            raise ValueError("now must be finite")
+        cutoff = current - float(max_age_seconds)
+        placeholders = ", ".join("?" for _ in _TERMINAL_JOB_STATES)
+        with closing(self._connect()) as conn:
+            deliveries = conn.execute(
+                "DELETE FROM webhook_deliveries WHERE received_at < ? "
+                f"AND job_id IN (SELECT job_id FROM review_jobs "
+                f"WHERE state IN ({placeholders}))",
+                (cutoff, *_TERMINAL_JOB_STATES),
+            ).rowcount
+            commands = conn.execute(
+                "DELETE FROM pascal_commands WHERE processed_at IS NOT NULL "
+                "AND processed_at < ?",
+                (cutoff,),
+            ).rowcount
+            conn.commit()
+        return {"webhook_deliveries": deliveries, "pascal_commands": commands}
 
     def latest_review_comments(self, repo: str, number: int) -> list[dict]:
         """Inline comments of the newest POSTED review result for a PR.

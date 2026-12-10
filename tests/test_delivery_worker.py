@@ -757,6 +757,85 @@ def test_worker_skips_repo_context_when_flag_disabled(tmp_path, monkeypatch):
     assert result is not None and result["status"] == "dry_run"
 
 
+def _counting_store(store, calls):
+    class CountingStore:
+        def __getattr__(self, name):
+            attr = getattr(store, name)
+            if name == "prune_retention":
+                def _prune(*args, **kwargs):
+                    calls.append((args, kwargs))
+                    return attr(*args, **kwargs)
+                return _prune
+            return attr
+    return CountingStore()
+
+
+def test_retention_sweep_runs_hourly_when_configured(tmp_path):
+    """Configured retention prunes from run_once, at most hourly (#455)."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    conn = sqlite3.connect(store.path)
+    conn.execute("UPDATE review_jobs SET state = 'complete'")
+    conn.execute(
+        "UPDATE webhook_deliveries SET received_at = ?", (time.time() - 40 * 86400.0,)
+    )
+    conn.commit()
+    conn.close()
+    calls = []
+    counting = _counting_store(store, calls)
+    worker = DeliveryWorker(
+        counting, cast(GitHubApp, FakeGitHub()), _settings(),
+        budget_usd="0.01", max_completion_tokens=100, retention_days=30,
+    )
+    t0 = time.time()
+    assert worker.run_once(worker_id="test", now=t0) is None
+    assert len(calls) == 1
+    assert calls[0][1]["max_age_seconds"] == 30 * 86400.0
+    conn = sqlite3.connect(store.path)
+    try:
+        remaining = conn.execute("SELECT COUNT(*) FROM webhook_deliveries").fetchone()[0]
+    finally:
+        conn.close()
+    assert remaining == 0
+    # Second pass inside the interval must not sweep again.
+    assert worker.run_once(worker_id="test", now=t0 + 60) is None
+    assert len(calls) == 1
+    # After the interval it sweeps again (here: finds nothing).
+    assert worker.run_once(worker_id="test", now=t0 + 3601) is None
+    assert len(calls) == 2
+
+
+def test_retention_sweep_disabled_by_default(tmp_path):
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    calls = []
+    worker = DeliveryWorker(
+        _counting_store(store, calls), cast(GitHubApp, FakeGitHub()), _settings(),
+        budget_usd="0.01", max_completion_tokens=100,
+    )
+    worker.run_once(worker_id="test", now=time.time())
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [(None, None), ("", None), ("0", None), ("-3", None), ("30", 30.0), (" 7.5 ", 7.5)],
+)
+def test_parse_retention_days_env(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("REVIEW_RETENTION_DAYS", raising=False)
+    else:
+        monkeypatch.setenv("REVIEW_RETENTION_DAYS", raw)
+    assert worker_module._parse_retention_days_env() == expected
+
+
+@pytest.mark.parametrize("raw", ["abc", "inf", "nan"])
+def test_parse_retention_days_env_rejects_garbage(monkeypatch, raw):
+    monkeypatch.setenv("REVIEW_RETENTION_DAYS", raw)
+    with pytest.raises(SystemExit):
+        worker_module._parse_retention_days_env()
+
+
 class RepoRulesGitHub(FakeGitHub):
     """FakeGitHub + base/labels + .pascal files served at the BASE sha."""
 

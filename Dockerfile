@@ -1,5 +1,7 @@
 # Pascal delivery image: webhook server + worker in one container.
-FROM python:3.12-slim
+# Pinned by digest: what 3.12-slim resolves to at pin time (#385);
+# bump deliberately by updating the digest (and tag) together.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 WORKDIR /app
 

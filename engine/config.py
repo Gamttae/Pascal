@@ -312,7 +312,11 @@ def load_dotenv(path: str | Path = ".env") -> None:
     p = Path(path)
     if not p.exists():
         return
-    for raw in p.read_text().splitlines():
+    # utf-8-sig strips a leading BOM (#345) that plain utf-8 leaves on
+    # the first key, where .strip() cannot remove it (U+FEFF is not
+    # whitespace): a BOM'd first line was silently stored under a
+    # "\ufeffKEY" name nothing reads. No-BOM files decode identically.
+    for raw in p.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

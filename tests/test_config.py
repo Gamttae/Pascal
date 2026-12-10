@@ -37,6 +37,21 @@ def test_load_dotenv_reads_file_without_overriding_env(tmp_path, monkeypatch):
     assert os.environ["REVIEW_BASE_URL"] == "https://example.invalid/v1"
 
 
+def test_load_dotenv_strips_utf8_bom_from_first_key(tmp_path, monkeypatch):
+    """Regression #345: a BOM'd .env stored the first variable under a
+    \ufeff-prefixed key nothing reads; later lines were unaffected."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REVIEW_MIN_CONFIDENCE", raising=False)
+    monkeypatch.delenv("REVIEW_TIMEOUT_S", raising=False)
+    (tmp_path / ".env").write_bytes(
+        b"\xef\xbb\xbfREVIEW_MIN_CONFIDENCE=0.99\nREVIEW_TIMEOUT_S=42\n"
+    )
+    load_dotenv()
+    assert os.environ["REVIEW_MIN_CONFIDENCE"] == "0.99"
+    assert os.environ["REVIEW_TIMEOUT_S"] == "42"
+    assert not any(key.startswith("\ufeff") for key in os.environ)
+
+
 def test_load_dotenv_missing_file_is_noop(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REVIEW_BASE_URL", raising=False)

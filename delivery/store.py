@@ -2005,22 +2005,6 @@ class DeliveryStore:
             )
             conn.commit()
 
-    def feedback_for(self, repo: str, number: int) -> list[dict]:
-        self._validate_command(repo, number)
-        with closing(self._connect()) as conn:
-            rows = conn.execute(
-                "SELECT comment_id, sentiment, reaction_count, updated_at, "
-                "finding_key, path, finding_title "
-                "FROM comment_feedback WHERE repo = ? AND number = ? "
-                "ORDER BY comment_id, sentiment",
-                (repo, number),
-            ).fetchall()
-        keys = (
-            "comment_id", "sentiment", "reaction_count", "updated_at",
-            "finding_key", "path", "finding_title",
-        )
-        return [dict(zip(keys, row)) for row in rows]
-
     def review_metrics(self, *, since: float | None = None) -> dict:
         """Read-only delivery aggregates over the ledger (#24).
 

@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import sqlite3
 import time
 from email.message import Message
 from typing import cast
@@ -1181,10 +1182,14 @@ def test_worker_polls_reaction_feedback_for_stored_findings(tmp_path, monkeypatc
     )
     result = worker.run_once(worker_id="test", now=time.time())
     assert result is not None and result["status"] == "dry_run"
-    rows = store.feedback_for("owner/repo", 17)
-    assert [(r["comment_id"], r["sentiment"], r["reaction_count"]) for r in rows] == [
-        (99, "negative", 1), (99, "positive", 2),
-    ]
+    # feedback_for was deleted (#388): read the rows back via SQL.
+    with sqlite3.connect(tmp_path / "delivery.sqlite3") as conn:
+        rows = conn.execute(
+            "SELECT comment_id, sentiment, reaction_count "
+            "FROM comment_feedback WHERE repo = 'owner/repo' "
+            "ORDER BY comment_id, sentiment"
+        ).fetchall()
+    assert rows == [(99, "negative", 1), (99, "positive", 2)]
 
 
 class LinkedIssueGitHub(FakeGitHub):

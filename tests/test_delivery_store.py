@@ -224,10 +224,14 @@ def test_feedback_upserts_reaction_counts(tmp_path):
                           sentiment="positive", reaction_count=5)
     store.record_feedback(repo="owner/repo", number=17, comment_id=9,
                           sentiment="negative", reaction_count=1)
-    rows = store.feedback_for("owner/repo", 17)
-    assert [(r["comment_id"], r["sentiment"], r["reaction_count"]) for r in rows] == [
-        (9, "negative", 1), (9, "positive", 5),
-    ]
+    # feedback_for was deleted (#388): read the rows back via SQL.
+    with sqlite3.connect(tmp_path / "delivery.sqlite3") as conn:
+        rows = conn.execute(
+            "SELECT comment_id, sentiment, reaction_count "
+            "FROM comment_feedback WHERE repo = 'owner/repo' "
+            "ORDER BY comment_id, sentiment"
+        ).fetchall()
+    assert rows == [(9, "negative", 1), (9, "positive", 5)]
     with pytest.raises(ValueError):
         store.record_feedback(repo="owner/repo", number=17, comment_id=9,
                               sentiment="meh", reaction_count=1)

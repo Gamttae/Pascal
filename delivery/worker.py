@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import timezone
 from decimal import Decimal, InvalidOperation
@@ -41,6 +42,12 @@ _DEFAULT_LEASE_S = 1800.0
 # anyway, these bound the GitHub API work and prompt payload size).
 _CONTEXT_MAX_FILES = 20
 _CONTEXT_MAX_TOTAL_CHARS = 262144
+# Overall wall-clock bound for the context burst (#384): best-effort
+# context must never dominate review latency. One slow contents call
+# (10s client timeout) or a few of them used to serialize to ~200s;
+# the burst now runs in parallel under this deadline.
+_CONTEXT_FETCH_DEADLINE_S = 15.0
+_CONTEXT_FETCH_WORKERS = 5
 _SUMMARY_MAX_CHARS = 1500
 
 
@@ -986,28 +993,53 @@ class DeliveryWorker:
 
         Best-effort: a missing, binary, oversized, or failing file is skipped;
         context is optional and never blocks a review. Largest patches first,
-        capped by file count and total chars.
+        capped by file count and total chars. Fetches run as one bounded
+        parallel burst under an overall deadline (#384): the char budget
+        is still applied in largest-patch order afterwards, so results
+        are identical to the old serial loop on the fast path.
         """
-        budget = _CONTEXT_MAX_TOTAL_CHARS
-        candidates = sorted(
-            (f for f in files if f.get("patch")),
-            key=lambda f: len(f.get("patch") or ""),
-            reverse=True,
-        )
-        for f in candidates[:_CONTEXT_MAX_FILES]:
-            if budget <= 0:
-                break
-            path = f.get("filename")
-            if not isinstance(path, str) or not path:
-                continue
+        candidates = [
+            f for f in sorted(
+                (f for f in files if f.get("patch")),
+                key=lambda f: len(f.get("patch") or ""),
+                reverse=True,
+            )[:_CONTEXT_MAX_FILES]
+            if isinstance(f.get("filename"), str) and f.get("filename")
+        ]
+        if not candidates:
+            return
+
+        def fetch(f: dict) -> str | None:
             try:
                 text = self.github.get_file_contents(
-                    claim.repo, path, claim.head_sha, claim.installation_id
+                    claim.repo, f["filename"], claim.head_sha,
+                    claim.installation_id,
                 )
             except Exception:  # noqa: BLE001 — context is best-effort
-                logger.debug("repo context skipped for %s", path)
-                continue
-            if not isinstance(text, str) or not text:
+                logger.debug("repo context skipped for %s", f["filename"])
+                return None
+            return text if isinstance(text, str) and text else None
+
+        deadline = time.monotonic() + _CONTEXT_FETCH_DEADLINE_S
+        fetched: dict[int, str | None] = {}
+        with ThreadPoolExecutor(
+            max_workers=min(_CONTEXT_FETCH_WORKERS, len(candidates))
+        ) as ex:
+            futures = {ex.submit(fetch, f): f for f in candidates}
+            for fut in as_completed(futures, timeout=_CONTEXT_FETCH_DEADLINE_S):
+                if time.monotonic() > deadline:
+                    break
+                f = futures[fut]
+                try:
+                    fetched[id(f)] = fut.result()
+                except Exception:  # noqa: BLE001 — fetch already swallows; belt
+                    fetched[id(f)] = None
+        budget = _CONTEXT_MAX_TOTAL_CHARS
+        for f in candidates:
+            if budget <= 0:
+                break
+            text = fetched.get(id(f))
+            if not text:
                 continue
             # Never exceed the total budget: store only the remaining chars,
             # so the summed context across files stays under the documented cap.

@@ -631,6 +631,49 @@ def test_worker_fetches_repo_context_when_flag_enabled(tmp_path, monkeypatch):
     assert captured["files"][0]["context"] == "// src/a.py@aaaaaaaa"
 
 
+def test_repo_context_fetch_is_parallel_and_deadline_bounded(tmp_path, monkeypatch):
+    """Context fan-out is one bounded burst, not 20 serial calls (#384).
+
+    20 files at 50ms latency must finish far under the serial 1.0s, and
+    every candidate still gets its context in largest-patch order.
+    """
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+
+    class SlowContextGitHub(FakeGitHub):
+        def get_file_contents(self, repo, path, ref, installation_id):
+            time.sleep(0.05)
+            return f"// {path}"
+
+    github = SlowContextGitHub()
+    captured = {}
+
+    def context_review(pr, settings, *, budget):
+        captured["files"] = pr["files"]
+        return _fake_review(store)(pr, settings, budget=budget)
+
+    monkeypatch.setattr("delivery.worker.review_pr", context_review)
+    worker = DeliveryWorker(
+        store, cast(GitHubApp, github), _settings(repo_context=True),
+        budget_usd="0.01", max_completion_tokens=100,
+    )
+    files = [
+        {"filename": f"src/f{i}.py", "patch": "p" * (i + 1) * 10}
+        for i in range(25)
+    ]
+    claim = store.claim_next(worker_id="w")
+    assert claim is not None
+    start = time.monotonic()
+    worker._add_repo_context(claim, files)
+    elapsed = time.monotonic() - start
+    # Serial would be 20 * 0.05 = 1.0s; a bounded burst of >=4 workers
+    # finishes in ~0.25s. 0.6s leaves generous CI headroom.
+    assert elapsed < 0.6
+    with_context = [f["filename"] for f in files if f.get("context")]
+    assert len(with_context) == 20
+    assert files[24]["context"] == "// src/f24.py"  # largest patch kept
+
+
 def test_worker_skips_repo_context_when_flag_disabled(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)

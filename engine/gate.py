@@ -25,20 +25,50 @@ from .schema import Comment
 
 NIT_CATEGORIES = {"style"}
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+# Combined (diff --cc) header: one -start,count per parent, then the
+# new side — `@@@ -1,2 -1,2 +1,3 @@@`. Body lines carry TWO prefix
+# chars (one per parent): `++` added vs both, ` +`/`+ ` added vs one
+# parent only (present in the result, so NOT a right-side addition),
+# `--` removed from both, `  ` context. The right (new) side adds a
+# line exactly when the second prefix char is '+' (#449).
+_COMBINED_HUNK = re.compile(
+    r"^@@@(?: -\d+(?:,\d+)?)+ \+(\d+)(?:,(\d+))? @@@"
+)
 
 
 def changed_right_lines(patch: str | None) -> set[int]:
-    """Return new-side added lines from a unified diff patch."""
+    """Return new-side added lines from a unified diff patch.
+
+    Handles both plain `@@` hunks (one-char prefixes) and combined
+    `@@@` hunks from `diff --cc` (two-char prefixes; an addition is
+    any line whose second char is '+').
+    """
     if not isinstance(patch, str) or not patch:
         return set()
     added: set[int] = set()
     right_line: int | None = None
+    combined = False
     for line in patch.splitlines():
+        if line.startswith("@@@"):
+            match = _COMBINED_HUNK.match(line)
+            right_line = int(match.group(1)) if match else None
+            combined = right_line is not None
+            continue
         if line.startswith("@@"):
             match = _HUNK.match(line)
             right_line = int(match.group(1)) if match else None
+            combined = False
             continue
         if right_line is None or line.startswith("\\"):
+            continue
+        if combined:
+            prefix = line[:2]
+            if len(prefix) < 2:
+                continue
+            if prefix[1] == "+":
+                added.add(right_line)
+            if prefix[1] in "+ ":
+                right_line += 1
             continue
         if line.startswith("+"):
             added.add(right_line)

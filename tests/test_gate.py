@@ -1,5 +1,5 @@
 """TDD for engine.gate: the precision rules."""
-from engine.gate import apply_gate, filter_added_line_comments, passes_gate
+from engine.gate import apply_gate, changed_right_lines, filter_added_line_comments, passes_gate
 from engine.schema import Comment
 
 
@@ -8,6 +8,24 @@ def _c(**kw):
                 title="t", body="b", confidence=0.8)
     base.update(kw)
     return Comment(**base)
+
+
+def test_changed_right_lines_reads_combined_hunks():
+    """#449: combined @@ hunks use two-char prefixes; the new-side
+    range is the third triple and ++ / + (space) / ' +' lines count
+    exactly like their one-char counterparts."""
+    patch = (
+        "@@@ -1,2 -1,2 +1,3 @@@\n"
+        "  ctx\n"          # line 1: context (both parents) -> right 1
+        "++added\n"        # both-parents addition -> right line 2
+        " +from_p2\n"      # parents-2-only addition -> right line 3
+        "- removed\n"      # no right-side line
+        "\\ No newline at end of file\n"
+    )
+    assert changed_right_lines(patch) == {2, 3}
+    # A `+ ` line adds only to parent 1's side — NOT a right-side add.
+    patch2 = "@@@ -1,1 -1,1 +1,1 @@@\n+ only_p1\n"
+    assert changed_right_lines(patch2) == set()
 
 
 def test_confidence_floor_drops_unsure_findings():

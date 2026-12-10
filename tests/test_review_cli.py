@@ -59,6 +59,45 @@ def test_parse_unified_diff_splits_files_and_keeps_hunks():
     assert by_name["logo.png"] == ""
 
 
+COMBINED_DIFF = (
+    "diff --cc f.py\n"
+    "index 1,2..3\n"
+    "--- a/f.py\n"
+    "+++ b/f.py\n"
+    "@@@ -1,1 -1,1 +1,1 @@@\n"
+    "- old1\n"
+    "++new\n"
+)
+
+
+def test_parse_unified_diff_recognizes_combined_diff_cc():
+    """#449: combined `diff --cc` entries are diff output too — the
+    file must appear with its @@ antal hunk, not vanish."""
+    files = cli.parse_unified_diff(COMBINED_DIFF)
+    assert [f["filename"] for f in files] == ["f.py"]
+    assert files[0]["patch"].startswith("@@@ -1,1 -1,1 +1,1 @@@")
+    assert "++new\n" in files[0]["patch"]
+
+
+def test_parse_unified_diff_combined_after_normal_does_not_corrupt():
+    """#449: a combined entry following a normal file must not be
+    appended to the previous file's patch."""
+    diff = (
+        "diff --git a/a.py b/a.py\n"
+        "--- a/a.py\n"
+        "+++ b/a.py\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+    ) + COMBINED_DIFF
+    files = cli.parse_unified_diff(diff)
+    by_name = {f["filename"]: f["patch"] for f in files}
+    assert set(by_name) == {"a.py", "f.py"}
+    assert "diff --cc" not in by_name["a.py"]
+    assert by_name["a.py"].endswith("+new\n")
+    assert by_name["f.py"].startswith("@@@")
+
+
 def test_parse_unified_diff_hunk_body_lookalikes_are_not_headers():
     """Removed `-- x` / added `++ x` lines arrive as ---/+++ lookalikes
     inside hunks and must stay body, not corrupt filename/patch."""

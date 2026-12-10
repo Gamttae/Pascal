@@ -433,7 +433,14 @@ def create_server(
             if raw_length is None or not raw_length.isdecimal() or int(raw_length) > 65536:
                 self._send(413, {"status": "body_too_large"})
                 return
-            body = self.rfile.read(int(raw_length))
+            length = int(raw_length)
+            body = self.rfile.read(length)
+            if len(body) != length:
+                # Same framing guard as the webhook route (#348): a
+                # mid-body disconnect must not parse as a valid short
+                # body and rewrite .env behind a 200.
+                self._send(400, {"status": "truncated_body"})
+                return
             try:
                 payload = json.loads(body)
             except (UnicodeDecodeError, json.JSONDecodeError):

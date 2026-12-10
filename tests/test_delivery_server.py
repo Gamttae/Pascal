@@ -183,6 +183,41 @@ def test_dashboard_backup_model_persists_to_env(tmp_path):
         server.server_close()
 
 
+def test_dashboard_backup_model_rejects_truncated_body(tmp_path):
+    """Regression #348: Content-Length promises more than the client
+    sends before half-closing; the route must 400 truncated_body
+    (like the webhook route) and never rewrite .env."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    env_path = tmp_path / ".env"
+    env_path.write_text("REVIEW_MODEL=model-a\n")
+    server, _thread = _serve(
+        store, SECRET, settings=_dashboard_settings(), env_path=env_path,
+    )
+    try:
+        payload = json.dumps({"model": "model-b"}).encode()
+        request = (
+            f"POST /api/backup-model HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"X-Pascal-Secret: {SECRET}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: 9999\r\n"
+            f"Connection: close\r\n"
+            f"\r\n"
+        ).encode() + payload
+        with socket.create_connection(("127.0.0.1", server.server_port)) as sock:
+            sock.sendall(request)
+            sock.shutdown(socket.SHUT_WR)
+            response = b""
+            while chunk := sock.recv(4096):
+                response += chunk
+        head, _, body = response.partition(b"\r\n\r\n")
+        assert b" 400 " in head
+        assert json.loads(body) == {"status": "truncated_body"}
+        assert env_path.read_text() == "REVIEW_MODEL=model-a\n"
+    finally:
+        server.server_close()
+
+
 def test_local_server_queues_signed_webhook_and_rejects_bad_signature(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     server, thread = _serve(store, SECRET)

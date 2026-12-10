@@ -366,6 +366,54 @@ def test_claim_next_dead_letter_unblocks_queue(tmp_path):
     assert state == "failed"
 
 
+@pytest.mark.parametrize("result_kind,expected_job,expected_result,reported", [
+    ("posted", "complete", "posted", False),
+    ("dry_run", "complete", "dry_run", False),
+    ("blocked", "blocked", "blocked", True),
+    ("posting", "blocked", "blocked", True),
+    ("ready", "blocked", "blocked", True),
+    ("none", "failed", None, True),
+])
+def test_claim_next_exhausted_follows_result_state(tmp_path, result_kind, expected_job, expected_result, reported):
+    """Regression #347: exhaustion must not stamp a posted review's job
+    failed, nor strand a posting result forever."""
+    path = tmp_path / "delivery.sqlite3"
+    store = DeliveryStore(path)
+    job = _enqueue(store)
+    if result_kind != "none":
+        state = "ready" if result_kind in ("posted", "posting") else result_kind
+        assert store.save_review_result(job.job_id, "marker-347", {"ok": True}, state=state)
+        if result_kind == "posting":
+            assert store.begin_review_post(job.job_id, "marker-347")
+        if result_kind == "posted":
+            assert store.mark_review_posted(job.job_id, "marker-347", 42)
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE review_jobs SET attempt_count = 5 WHERE job_id = ?", (job.job_id,)
+        )
+        conn.commit()
+    dead_lettered: list[DeadLetter] = []
+    assert store.claim_next(
+        worker_id="w", now=600.0, max_attempts=5, dead_lettered=dead_lettered,
+    ) is None
+    assert [d.job_id for d in dead_lettered] == ([job.job_id] if reported else [])
+    with sqlite3.connect(path) as conn:
+        job_state = conn.execute(
+            "SELECT state FROM review_jobs WHERE job_id = ?", (job.job_id,)
+        ).fetchone()[0]
+        result = conn.execute(
+            "SELECT state, reason FROM review_results WHERE job_id = ?", (job.job_id,)
+        ).fetchone()
+    assert job_state == expected_job
+    assert (result[0] if result else None) == expected_result
+    if result_kind == "posting":
+        assert result[1] == "attempts exhausted, POST outcome unresolved"
+    # Terminal: a later scan never re-reports it.
+    again: list[DeadLetter] = []
+    assert store.claim_next(worker_id="w", now=700.0, dead_lettered=again) is None
+    assert again == []
+
+
 def test_enqueue_rejects_unknown_pass_mode(tmp_path):
     """Regression #70: bogus modes raise instead of silently downgrading."""
     store = DeliveryStore(tmp_path / "delivery.sqlite3")

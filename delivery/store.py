@@ -282,14 +282,24 @@ class DeliveryStore:
                     conn.execute(
                         "ALTER TABLE pascal_commands ADD COLUMN source_kind TEXT"
                     )
-                    # #346: the old (repo, source_comment_id) unique index
-                    # conflated GitHub's separate issue-comment and
-                    # review-comment id sequences. Backfill pre-existing
-                    # rows as issue_comment (the dominant @pascal source;
-                    # a redelivered legacy review-comment webhook would
-                    # simply re-queue, never silently drop) and swap in
-                    # the kind-scoped index. DROP IF EXISTS covers DBs
-                    # where the fresh schema already created the new one.
+                # #346: the old (repo, source_comment_id) unique index
+                # conflated GitHub's separate issue-comment and
+                # review-comment id sequences. Backfill pre-existing
+                # rows as issue_comment (the dominant @pascal source;
+                # a redelivered legacy review-comment webhook would
+                # simply re-queue, never silently drop) and swap in the
+                # kind-scoped index. This is gated on the stored index
+                # definition, not column presence, so it is re-runnable:
+                # an interrupted init between the ALTER and the swap
+                # (ALTER autocommits; the rest lands at commit) is
+                # repaired by the next init instead of stranding the DB
+                # on the old index, which would break every upsert.
+                source_index_row = conn.execute(
+                    "SELECT sql FROM sqlite_master "
+                    "WHERE type = 'index' AND name = 'idx_pascal_commands_source'"
+                ).fetchone()
+                source_index_sql = source_index_row[0] if source_index_row else ""
+                if "source_kind" not in source_index_sql:
                     conn.execute(
                         "UPDATE pascal_commands SET source_kind = 'issue_comment' "
                         "WHERE source_comment_id IS NOT NULL "

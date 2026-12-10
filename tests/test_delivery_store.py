@@ -143,6 +143,53 @@ def test_command_source_kind_migrates_legacy_rows(tmp_path):
     ) == "legacy-1"
 
 
+def test_command_source_kind_migration_repairs_interrupted_swap(tmp_path):
+    """Regression #346 review: an init interrupted after the ALTER but
+    before the index swap leaves the column present with the OLD
+    index in place; the next init must still finish the migration
+    (the swap is gated on the index definition, not the column)."""
+    path = tmp_path / "interrupted.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE pascal_commands ("
+            "command_id TEXT PRIMARY KEY, repo TEXT NOT NULL, "
+            "number INTEGER NOT NULL, installation_id INTEGER NOT NULL, "
+            "command TEXT NOT NULL, argument TEXT, actor TEXT, "
+            "source_comment_id INTEGER, source_kind TEXT, "
+            "created_at REAL NOT NULL, processed_at REAL, "
+            "claimed_at REAL, claim_token TEXT)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_pascal_commands_source "
+            "ON pascal_commands(repo, source_comment_id) "
+            "WHERE source_comment_id IS NOT NULL"
+        )
+        conn.execute(
+            "INSERT INTO pascal_commands "
+            "(command_id, repo, number, installation_id, command, "
+            "source_comment_id, created_at) VALUES "
+            "('legacy-1', 'owner/repo', 17, 3, 'review', 555, 1.0)"
+        )
+        conn.commit()
+    store = DeliveryStore(path)
+    # Backfill landed even though the column pre-existed.
+    assert store.pending_commands()[0]["source_kind"] == "issue_comment"
+    # The kind-scoped index replaced the old one: the other namespace
+    # queues, and upserts stop erroring with an unmatched conflict target.
+    assert store.record_command(
+        repo="owner/repo", number=18, installation_id=3, command="explain",
+        argument="1", source_comment_id=555,
+        source_kind="pull_request_review_comment",
+    ) != "legacy-1"
+    assert store.record_command(
+        repo="owner/repo", number=17, installation_id=3, command="review",
+        source_comment_id=555, source_kind="issue_comment",
+    ) == "legacy-1"
+    # Re-running init on the repaired DB is a stable no-op.
+    DeliveryStore(path)
+    assert len(store.pending_commands(limit=5)) == 2
+
+
 def test_command_claim_lease_excludes_concurrent_workers(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     command_id = store.record_command(

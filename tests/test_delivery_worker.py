@@ -884,6 +884,42 @@ def test_worker_blocks_deterministic_budget_refusals_before_send(
     assert store.claim_next(worker_id="next") is None
 
 
+def test_worker_posts_failure_status_for_dead_lettered_poison_job(
+    tmp_path, monkeypatch
+):
+    """#359: a poison job that always raises dead-letters after exhausting
+    its claims; the final status must be failure, not a standing pending."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = StatusGitHub()
+
+    def always_raise(_pr, _settings, *, budget):
+        raise RuntimeError("poison")
+
+    monkeypatch.setattr("delivery.worker.review_pr", always_raise)
+    worker = DeliveryWorker(
+        store, cast(GitHubApp, github), _settings(),
+        budget_usd="0.01", max_completion_tokens=100, lease_seconds=1.0,
+    )
+    # 5 claims (DEFAULT_MAX_ATTEMPTS) at retry_later, lease-expired between.
+    for i in range(5):
+        result = worker.run_once(worker_id="test", now=1000.0 + i * 10)
+        assert result is not None and result["status"] == "retry_later"
+    # Next scan dead-letters the job: run_once returns None (queue empty)
+    # but exactly one terminal failure status is posted.
+    assert worker.run_once(worker_id="test", now=1100.0) is None
+    assert github.statuses[-1] == (
+        "owner/repo", "a" * 40, 3, "failure",
+        "Pascal review failed: attempts exhausted",
+    )
+    assert github.statuses.count(github.statuses[-1]) == 1
+    # A later scan never re-posts: the dead-letter is once-only.
+    assert worker.run_once(worker_id="test", now=1200.0) is None
+    assert github.statuses.count(github.statuses[-1]) == 1
+    assert github.statuses[-1][3] == "failure"
+    assert job.job_id  # silence unused-name lint in some configs
+
+
 def test_worker_status_failure_never_blocks_the_review(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)

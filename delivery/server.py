@@ -362,6 +362,9 @@ def create_server(
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "ReviewAgentDelivery/1"
+        # version_string() appends " " + sys_version; blanking it keeps
+        # the interpreter version out of every Server header (#387).
+        sys_version = ""
 
         def setup(self) -> None:
             super().setup()
@@ -371,6 +374,7 @@ def create_server(
             raw = json.dumps(value, separators=(",", ":")).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Connection", "close")
             self.end_headers()
@@ -380,6 +384,13 @@ def create_server(
             raw = html.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            # The dashboard asks operators to type the webhook secret:
+            # never frameable or sniffable (#387).
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header(
+                "Content-Security-Policy", "frame-ancestors 'none'"
+            )
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Connection", "close")
             self.end_headers()

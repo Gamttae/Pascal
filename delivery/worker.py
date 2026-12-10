@@ -1252,7 +1252,11 @@ class DeliveryWorker:
             return {"job_id": claim.job_id, "status": "blocked"}
         if not self.store.begin_review_post(claim.job_id, marker):
             return {"job_id": claim.job_id, "status": "post_claim_unavailable"}
-        body = self._review_body(result, event) + marker
+        # Join the marker on its own paragraph-terminated line (#353):
+        # the shipped .env.example REVIEW_*_BODY values carry no trailing
+        # blank line, and the .env loader does not unescape \n, so fixing
+        # only the template is fragile. Normalise at concatenation.
+        body = self._review_body(result, event).rstrip("\n") + "\n\n" + marker
         try:
             review_id = self.github.create_review(
                 claim.repo,

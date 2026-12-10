@@ -55,15 +55,92 @@ def test_commands_are_recorded_drained_once_and_validated(tmp_path):
         store.record_command(repo="not-a-repo", number=17, installation_id=3, command="review")
 
 
-def test_command_recording_is_idempotent_per_source_comment(tmp_path):
+@pytest.mark.parametrize("source_kind", [None, "issue_comment"])
+def test_command_recording_is_idempotent_per_source_comment(tmp_path, source_kind):
+    # Kindless rows never dedupe (#346: the partial unique index only
+    # covers rows carrying both id and kind); kinded rows do.
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     kwargs = dict(repo="owner/repo", number=17, installation_id=3,
                   command="explain", argument="1", actor="alice",
-                  source_comment_id=42)
+                  source_comment_id=42, source_kind=source_kind)
     first = store.record_command(**kwargs)
     second = store.record_command(**kwargs)  # redelivered webhook
-    assert second == first
-    assert len(store.pending_commands()) == 1
+    if source_kind is None:
+        assert second != first
+        assert len(store.pending_commands(limit=5)) == 2
+    else:
+        assert second == first
+        assert len(store.pending_commands()) == 1
+
+
+def test_command_dedupe_scopes_to_comment_kind(tmp_path):
+    """Regression #346: GitHub issues the same numeric id in both the
+    issue-comment and review-comment sequences. Same id + different
+    kind must queue TWO commands; same kind + same id dedupes."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    common = dict(repo="owner/repo", installation_id=3, source_comment_id=555)
+    issue_cmd = store.record_command(
+        number=17, command="review", source_kind="issue_comment", **common,
+    )
+    review_cmd = store.record_command(
+        number=18, command="explain", argument="1",
+        source_kind="pull_request_review_comment", **common,
+    )
+    assert review_cmd != issue_cmd
+    pending = store.pending_commands(limit=5)
+    assert [(p["number"], p["command"], p["source_kind"]) for p in pending] == [
+        (17, "review", "issue_comment"),
+        (18, "explain", "pull_request_review_comment"),
+    ]
+    # Redelivery of the same kind+id still returns the original id.
+    assert store.record_command(
+        number=17, command="review", source_kind="issue_comment", **common,
+    ) == issue_cmd
+    assert len(store.pending_commands(limit=5)) == 2
+    with pytest.raises(ValueError, match="source comment kind"):
+        store.record_command(
+            number=17, command="review", source_kind="bogus", **common,
+        )
+
+
+def test_command_source_kind_migrates_legacy_rows(tmp_path):
+    """Regression #346: a pre-kind DB gains the column backfilled to
+    issue_comment and the kind-scoped unique index replaces the old
+    (repo, source_comment_id) one."""
+    path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE pascal_commands ("
+            "command_id TEXT PRIMARY KEY, repo TEXT NOT NULL, "
+            "number INTEGER NOT NULL, installation_id INTEGER NOT NULL, "
+            "command TEXT NOT NULL, argument TEXT, actor TEXT, "
+            "source_comment_id INTEGER, created_at REAL NOT NULL, "
+            "processed_at REAL)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_pascal_commands_source "
+            "ON pascal_commands(repo, source_comment_id) "
+            "WHERE source_comment_id IS NOT NULL"
+        )
+        conn.execute(
+            "INSERT INTO pascal_commands VALUES "
+            "('legacy-1', 'owner/repo', 17, 3, 'review', NULL, 'alice', 555, 1.0, NULL)"
+        )
+        conn.commit()
+    store = DeliveryStore(path)
+    pending = store.pending_commands()
+    assert [p["source_kind"] for p in pending] == ["issue_comment"]
+    # The other namespace's id 555 now queues instead of colliding.
+    assert store.record_command(
+        repo="owner/repo", number=18, installation_id=3, command="explain",
+        argument="1", source_comment_id=555,
+        source_kind="pull_request_review_comment",
+    ) != "legacy-1"
+    # And the legacy row still dedupes within its backfilled kind.
+    assert store.record_command(
+        repo="owner/repo", number=17, installation_id=3, command="review",
+        source_comment_id=555, source_kind="issue_comment",
+    ) == "legacy-1"
 
 
 def test_command_claim_lease_excludes_concurrent_workers(tmp_path):

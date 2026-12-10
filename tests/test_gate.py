@@ -15,14 +15,15 @@ def test_changed_right_lines_reads_combined_hunks():
     range is the third triple and ++ / + (space) / ' +' lines count
     exactly like their one-char counterparts."""
     patch = (
-        "@@@ -1,2 -1,2 +1,3 @@@\n"
+        "@@@ -1,2 -1,2 +1,4 @@@\n"
         "  ctx\n"          # line 1: context (both parents) -> right 1
         "++added\n"        # both-parents addition -> right line 2
         " +from_p2\n"      # parents-2-only addition -> right line 3
-        "- removed\n"      # no right-side line
+        "- removed\n"      # parent-1-only line: absent from result, no number
+        "++after\n"        # -> right line 4 (NOT 5: `- ` must not advance)
         "\\ No newline at end of file\n"
     )
-    assert changed_right_lines(patch) == {2, 3}
+    assert changed_right_lines(patch) == {2, 3, 4}
     # A `+ ` line adds only to parent 1's side — NOT a right-side add.
     patch2 = "@@@ -1,1 -1,1 +1,1 @@@\n+ only_p1\n"
     assert changed_right_lines(patch2) == set()

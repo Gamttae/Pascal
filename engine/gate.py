@@ -67,7 +67,11 @@ def changed_right_lines(patch: str | None) -> set[int]:
                 continue
             if prefix[1] == "+":
                 added.add(right_line)
-            if prefix[1] in "+ ":
+            # Advance only when the line is present in the result:
+            # a '-' in ANY parent column means absent. `- ` (parent-1
+            # only) consumes no +N,C number — advancing on it would
+            # shift every later addition in the hunk (#449 review).
+            if prefix[1] in "+ " and prefix[0] != "-":
                 right_line += 1
             continue
         if line.startswith("+"):

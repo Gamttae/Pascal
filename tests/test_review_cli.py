@@ -351,6 +351,30 @@ def test_apply_suggestions_never_writes_outside_reviewed_diff():
         assert (root / "a.py").read_text() == "one\ntwo\nthree\n"
 
 
+def test_apply_suggestions_never_writes_through_symlink():
+    """Regression #349: allowed path is a symlink to an untracked
+    victim inside the root; resolve()+root-containment passes, so
+    the lexical allowed_paths invariant must refuse symlinks."""
+    import tempfile
+    from pathlib import Path as _P
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _P(td)
+        (root / "victim.py").write_text("IMPORTANT = 'do not touch'\nsecond line\n")
+        (root / "link.py").symlink_to(root / "victim.py")
+        (root / "dirlink").symlink_to(root, target_is_directory=True)
+        comments = [
+            _comment(path="link.py", line=1, title="t", suggestion="pwned = 1"),
+            _comment(path="dirlink/victim.py", line=1, title="t2", suggestion="pwned = 2"),
+        ]
+        applied = cli.apply_suggestions(
+            comments, root, allowed_paths={"link.py", "dirlink/victim.py"},
+        )
+        assert applied == []
+        assert (root / "victim.py").read_text() == "IMPORTANT = 'do not touch'\nsecond line\n"
+        assert (root / "link.py").is_symlink()
+
+
 @pytest.mark.skipif(
     getattr(os, "geteuid", lambda: -1)() == 0,
     reason="root ignores read-only file permissions",

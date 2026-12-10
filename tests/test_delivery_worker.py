@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import threading
 import time
 from email.message import Message
 from typing import cast
@@ -11,6 +12,7 @@ import pytest
 
 from delivery.github import GitHubApp
 from delivery.store import DeliveryStore
+from delivery import worker as worker_module
 from delivery.worker import DeliveryWorker, run_worker_loop
 from engine.budget import RpcBudgetExceeded, SpendAttemptUnsettled
 from engine.providers import OverBudgetError
@@ -629,6 +631,101 @@ def test_worker_fetches_repo_context_when_flag_enabled(tmp_path, monkeypatch):
 
     assert result is not None and result["status"] == "dry_run"
     assert captured["files"][0]["context"] == "// src/a.py@aaaaaaaa"
+
+
+def test_repo_context_fetch_is_parallel_and_deadline_bounded(tmp_path, monkeypatch):
+    """Context fan-out is one bounded burst, not 20 serial calls (#384).
+
+    Parallelism is asserted structurally — the fake records peak
+    concurrent calls and must reach >=4 in flight — instead of a
+    wall-clock bound that can flake on a loaded CI runner. Every
+    candidate still gets its context in largest-patch order.
+    """
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+
+    class SlowContextGitHub(FakeGitHub):
+        def __init__(self):
+            self._lock = threading.Lock()
+            self._in_flight = 0
+            self.peak_concurrency = 0
+
+        def get_file_contents(self, repo, path, ref, installation_id):
+            with self._lock:
+                self._in_flight += 1
+                self.peak_concurrency = max(
+                    self.peak_concurrency, self._in_flight
+                )
+            try:
+                time.sleep(0.05)
+                return f"// {path}"
+            finally:
+                with self._lock:
+                    self._in_flight -= 1
+
+    github = SlowContextGitHub()
+    captured = {}
+
+    def context_review(pr, settings, *, budget):
+        captured["files"] = pr["files"]
+        return _fake_review(store)(pr, settings, budget=budget)
+
+    monkeypatch.setattr("delivery.worker.review_pr", context_review)
+    worker = DeliveryWorker(
+        store, cast(GitHubApp, github), _settings(repo_context=True),
+        budget_usd="0.01", max_completion_tokens=100,
+    )
+    files = [
+        {"filename": f"src/f{i}.py", "patch": "p" * (i + 1) * 10}
+        for i in range(25)
+    ]
+    claim = store.claim_next(worker_id="w")
+    assert claim is not None
+    worker._add_repo_context(claim, files)
+    # Structural parallelism proof: a serial loop peaks at 1 in flight;
+    # the burst must overlap at least 4 calls.
+    assert github.peak_concurrency >= 4
+    with_context = [f["filename"] for f in files if f.get("context")]
+    assert len(with_context) == 20
+    assert files[24]["context"] == "// src/f24.py"  # largest patch kept
+
+
+def test_repo_context_slow_endpoint_hits_deadline_without_blocking(tmp_path, monkeypatch):
+    """A slower-than-deadline contents endpoint must not block, raise,
+    or drain the queue at shutdown (#384 review).
+
+    The old serial loop could never raise; the burst must keep that
+    contract: past the deadline, late context is dropped and the
+    function returns promptly with whatever completed in time.
+    """
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+
+    class HungContextGitHub(FakeGitHub):
+        def get_file_contents(self, repo, path, ref, installation_id):
+            time.sleep(2.0)
+            return f"// {path}"
+
+    monkeypatch.setattr(worker_module, "_CONTEXT_FETCH_DEADLINE_S", 0.3)
+    worker = DeliveryWorker(
+        store, cast(GitHubApp, HungContextGitHub()),
+        _settings(repo_context=True),
+        budget_usd="0.01", max_completion_tokens=100,
+    )
+    files = [
+        {"filename": f"src/f{i}.py", "patch": "p" * (i + 1) * 10}
+        for i in range(20)
+    ]
+    claim = store.claim_next(worker_id="w")
+    assert claim is not None
+    start = time.monotonic()
+    worker._add_repo_context(claim, files)  # must not raise
+    elapsed = time.monotonic() - start
+    # Deadline is 0.3s; the drain-the-queue bug would take ~8s
+    # (20 files / 5 workers x 2s) and an escaping TimeoutError fails
+    # the call outright.
+    assert elapsed < 1.5
+    assert not any(f.get("context") for f in files)
 
 
 def test_worker_skips_repo_context_when_flag_disabled(tmp_path, monkeypatch):

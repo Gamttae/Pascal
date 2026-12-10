@@ -1818,6 +1818,39 @@ def test_worker_prepends_summary_to_posted_review_body(tmp_path, monkeypatch):
     assert "<!-- pascal:" in body  # idempotency marker preserved
 
 
+@pytest.mark.parametrize("comment_body", ["Pascal at your service 🐶", "Pascal at your service 🐶\n\n\n"])
+def test_worker_never_glues_idempotency_marker_to_body(
+    tmp_path, monkeypatch, comment_body
+):
+    """#353: shipped .env.example bodies omit the trailing blank line;
+    the marker must still land on its own line after exactly \\n\\n."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+
+    class SummarizingGitHub(FakeGitHub):
+        def create_review(
+            self, repo, number, installation_id, *, commit_id, body, comments, event="COMMENT"
+        ) -> int:
+            self.create_count += 1
+            self.bodies.append(body)
+            self.reviews.append({"id": 45, "body": body, "commit_id": commit_id})
+            return 45
+
+    github = SummarizingGitHub()
+    github.bodies = []
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store, cast(GitHubApp, github), _settings(),
+        budget_usd="0.01", max_completion_tokens=100, dry_run=False,
+        comment_body=comment_body,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "posted"
+    body = github.bodies[0]
+    assert "Pascal at your service 🐶\n\n<!-- pascal:" in body
+    assert "\n\n\n<!-- pascal:" not in body  # normalised, not stacked
+
+
 def test_worker_stores_summary_in_dry_run_result(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     job = _job(store)

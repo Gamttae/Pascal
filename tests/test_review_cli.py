@@ -502,6 +502,43 @@ def test_main_fix_check_failure_feeds_next_review(monkeypatch, tmp_path, capsys)
     assert "Check command failed (exit 3)" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "argv,option",
+    [
+        (["--check-command", "pytest"], "--check-command"),
+        (["--check-command", ""], "--check-command"),
+        *[(["--max-fix-iterations", str(n)], "--max-fix-iterations")
+          for n in (-1, 0, 1, 2, 5, 6)],
+    ],
+)
+def test_main_rejects_fix_options_without_fix(monkeypatch, capsys, argv, option):
+    # Reject ignored options before fetching a diff or contacting a review provider.
+    calls = []
+
+    def fetch_diff(**kwargs):
+        calls.append(kwargs)
+        return ""
+
+    monkeypatch.setattr(cli, "fetch_diff", fetch_diff)
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(argv)
+    assert excinfo.value.code == 2
+    assert f"{option} requires --fix" in capsys.readouterr().err
+    assert calls == []
+
+
+@pytest.mark.parametrize("iterations", [None, 1, 2, 5])
+def test_main_fix_accepts_iteration_bounds_and_default(monkeypatch, iterations):
+    captured = []
+    monkeypatch.setattr(cli, "_run_fix_loop", lambda args: captured.append(args) or 0)
+    argv = ["--fix", "--check-command", "pytest"]
+    if iterations is not None:
+        argv += ["--max-fix-iterations", str(iterations)]
+    assert cli.main(argv) == 0
+    assert captured[0].max_fix_iterations == (2 if iterations is None else iterations)
+    assert captured[0].check_command == "pytest"
+
+
 def test_main_fix_rejects_staged_and_out_of_range_iterations(monkeypatch, tmp_path):
     _fix_main_setup(monkeypatch, tmp_path, [])
     with pytest.raises(SystemExit) as staged:

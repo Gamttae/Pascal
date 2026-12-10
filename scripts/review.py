@@ -503,17 +503,25 @@ def main(argv: list[str] | None = None) -> int:
         help="apply gated suggestions to the working tree and re-review (bounded loop)",
     )
     parser.add_argument(
-        "--max-fix-iterations", type=int, default=2,
-        help="--fix apply/re-review rounds, 1..5 (default 2)",
+        "--max-fix-iterations", type=int, default=None,
+        help="requires --fix: apply/re-review rounds, 1..5 (default 2)",
     )
     parser.add_argument(
-        "--check-command", default="",
-        help="with --fix: command run after each apply round; failure output feeds the next review",
+        "--check-command", default=None,
+        help="requires --fix: command run after each apply round; failure output feeds the next review",
     )
     args = parser.parse_args(argv)
 
     if args.fix and (args.staged or args.base):
         parser.error("--fix requires the default working-tree diff (cannot combine with --staged/--base)")
+    # Check explicit options before filling defaults, including an explicit cap of 2.
+    if not args.fix:
+        if args.check_command is not None:
+            parser.error("--check-command requires --fix")
+        if args.max_fix_iterations is not None:
+            parser.error("--max-fix-iterations requires --fix")
+    if args.max_fix_iterations is None:
+        args.max_fix_iterations = 2
     if args.fix and not 1 <= args.max_fix_iterations <= HARD_MAX_FIX_ITERATIONS:
         parser.error(f"--max-fix-iterations must be 1..{HARD_MAX_FIX_ITERATIONS}")
 

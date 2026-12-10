@@ -11,7 +11,8 @@ import pytest
 from delivery.github import GitHubApp
 from delivery.store import DeliveryStore
 from delivery.worker import DeliveryWorker, run_worker_loop
-from engine.budget import SpendAttemptUnsettled
+from engine.budget import RpcBudgetExceeded, SpendAttemptUnsettled
+from engine.providers import OverBudgetError
 from engine.config import Route, Settings
 from engine.prompt import PROMPT_VERSION
 from engine.schema import Comment
@@ -845,6 +846,42 @@ def test_worker_posts_failure_status_with_reason_when_blocked(tmp_path, monkeypa
         ("owner/repo", "a" * 40, 3, "failure",
          "Pascal review blocked: unsupported prompt version"),
     ]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RpcBudgetExceeded("request bound $0.75 exceeds per-RPC cap $0.50"),
+        OverBudgetError("cheapest $1000/Mtok > cap"),
+    ],
+)
+def test_worker_blocks_deterministic_budget_refusals_before_send(
+    tmp_path, monkeypatch, exc
+):
+    # #360: engine-side pre-send budget refusals are deterministic like
+    # the store-side BudgetExceeded — block with a failure status
+    # instead of returning retry_later and burning every attempt.
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = StatusGitHub()
+
+    def refused(_pr, _settings, *, budget):
+        raise exc
+
+    monkeypatch.setattr("delivery.worker.review_pr", refused)
+    worker = DeliveryWorker(
+        store, cast(GitHubApp, github), _settings(),
+        budget_usd="0.01", max_completion_tokens=100,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "blocked"
+    assert github.statuses == [
+        ("owner/repo", "a" * 40, 3, "pending", "Pascal review in progress"),
+        ("owner/repo", "a" * 40, 3, "failure",
+         "Pascal review blocked: budget exceeded"),
+    ]
+    assert store.spend_state(job.job_id)["charged_usd"] == "0"
+    assert store.claim_next(worker_id="next") is None
 
 
 def test_worker_status_failure_never_blocks_the_review(tmp_path, monkeypatch):

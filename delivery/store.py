@@ -559,16 +559,24 @@ class DeliveryStore:
         """Claim one queued/expired job under an atomic lease.
 
         Jobs whose attempt_count already reached `max_attempts` are
-        transitioned to the terminal 'failed' state instead of being
-        returned again (#67 dead-letter for poison jobs), and the
-        scan continues to the next eligible job in the same call so
-        an exhausted job never head-of-line blocks the queue.
+        transitioned to a terminal state instead of being returned again
+        (#67 dead-letter for poison jobs), and the scan continues to the
+        next eligible job in the same call so an exhausted job never
+        head-of-line blocks the queue. The terminal job state follows
+        any stored review result (#347): a `posted`/`dry_run` result
+        already delivered (or intentionally not delivered) -> job
+        `complete`; a `blocked` result, or a `posting` result whose POST
+        outcome is unresolved -> result and job `blocked`; a `ready`
+        result is never resumable again, so it is blocked too; no result
+        -> job `failed` as before.
 
         Jobs dead-lettered by this scan are appended to `dead_lettered`
         when the caller supplies a list (#359), so the worker can post
         each one's terminal failure commit status exactly once — the
-        transition itself is the once-only guard, since a 'failed' job
-        is never scanned again.
+        transition itself is the once-only guard, since a terminal job
+        is never scanned again. Jobs whose result already posted/dry-ran
+        are NOT appended: their review is live (or deliberately
+        unposted), so a failure status would contradict it.
         """
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ValueError("worker_id is required")
@@ -603,13 +611,45 @@ class DeliveryStore:
                     conn.commit()
                     return None
                 if row[7] >= max_attempts:
+                    # #347: consult the stored result before stamping the
+                    # job 'failed'. posted/dry_run results already have
+                    # their outcome; posting (POST committed, outcome
+                    # unknown) and ready (never delivered, now never
+                    # resumable) are blocked so no second POST can ever
+                    # be attempted against them.
+                    result_row = conn.execute(
+                        "SELECT state FROM review_results WHERE job_id = ?",
+                        (row[0],),
+                    ).fetchone()
+                    result_state = result_row[0] if result_row else None
+                    if result_state in ("posted", "dry_run"):
+                        job_state = "complete"
+                    elif result_state in ("posting", "ready"):
+                        conn.execute(
+                            "UPDATE review_results SET state = 'blocked', "
+                            "reason = ?, updated_at = ? "
+                            "WHERE job_id = ? AND state = ?",
+                            (
+                                "attempts exhausted, POST outcome unresolved"
+                                if result_state == "posting"
+                                else "attempts exhausted before posting",
+                                current,
+                                row[0],
+                                result_state,
+                            ),
+                        )
+                        job_state = "blocked"
+                    elif result_state == "blocked":
+                        job_state = "blocked"
+                    else:
+                        job_state = "failed"
                     conn.execute(
-                        "UPDATE review_jobs SET state = 'failed', updated_at = ?, "
+                        "UPDATE review_jobs SET state = ?, updated_at = ?, "
                         "lease_owner = NULL, lease_token = NULL, lease_until = NULL "
                         "WHERE job_id = ?",
-                        (current, row[0]),
+                        (job_state, current, row[0]),
                     )
-                    if dead_lettered is not None:
+                    if dead_lettered is not None and job_state != "complete":
                         dead_lettered.append(
                             DeadLetter(row[0], row[1], row[2], row[3], row[4])
                         )

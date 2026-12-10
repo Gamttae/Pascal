@@ -30,7 +30,7 @@ from .gitlab import GitLabClient
 from .platform import DeliveryClient
 from engine.providers import OverBudgetError, UnpriceableRoute
 from .review_payload import build_inline_comments
-from .store import BudgetExceeded, DeliveryStore, JobClaim
+from .store import BudgetExceeded, DeadLetter, DeliveryStore, JobClaim
 
 logger = logging.getLogger(__name__)
 # Floor for the total lease-age cap in _renew_lease_loop: renewal never
@@ -282,9 +282,16 @@ class DeliveryWorker:
     ) -> dict | None:
         current = time.time() if now is None else float(now)
         self._drain_commands()
+        dead_lettered: list[DeadLetter] = []
         claim = self.store.claim_next(
-            worker_id=worker_id, now=current, lease_seconds=self.lease_seconds
+            worker_id=worker_id, now=current, lease_seconds=self.lease_seconds,
+            dead_lettered=dead_lettered,
         )
+        # Jobs this scan dead-lettered exhausted their attempts without
+        # ever finishing; their last posted status is still `pending`.
+        # Post the terminal failure status once per job (#359).
+        for dead in dead_lettered:
+            self._post_dead_letter_status(dead)
         if claim is None:
             return None
         stop_renewal = threading.Event()
@@ -708,6 +715,21 @@ class DeliveryWorker:
             )
         elif status in ("posted", "complete"):
             self._post_review_status(claim, "success", "Pascal review posted")
+
+    def _post_dead_letter_status(self, dead: DeadLetter) -> None:
+        """Terminal failure status for a job dead-lettered by a claim
+        scan (#359). DeadLetter is not a JobClaim, so post directly via
+        the same best-effort seam as _post_review_status."""
+        create_status = getattr(self.github, "create_status", None)
+        if create_status is None:
+            return
+        try:
+            create_status(
+                dead.repo, dead.head_sha, dead.installation_id, "failure",
+                "Pascal review failed: attempts exhausted",
+            )
+        except Exception:  # noqa: BLE001 — status feedback is best-effort
+            logger.debug("dead-letter status post skipped (%s)", dead.job_id)
 
     def _review(self, claim: JobClaim, now: float) -> dict:
         # The queued pass mode governs execution (#48), with one

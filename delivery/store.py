@@ -166,6 +166,21 @@ class EnqueueResult:
 
 
 @dataclass(frozen=True)
+class DeadLetter:
+    """A job dead-lettered by a claim scan (attempts exhausted, #359).
+
+    Carries only the identity the worker needs to post the terminal
+    failure commit status for a job it never claimed.
+    """
+
+    job_id: str
+    repo: str
+    number: int
+    head_sha: str
+    installation_id: int
+
+
+@dataclass(frozen=True)
 class JobClaim:
     job_id: str
     repo: str
@@ -534,6 +549,7 @@ class DeliveryStore:
         now: float | None = None,
         lease_seconds: float = 1800.0,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        dead_lettered: list[DeadLetter] | None = None,
     ) -> JobClaim | None:
         """Claim one queued/expired job under an atomic lease.
 
@@ -542,6 +558,12 @@ class DeliveryStore:
         returned again (#67 dead-letter for poison jobs), and the
         scan continues to the next eligible job in the same call so
         an exhausted job never head-of-line blocks the queue.
+
+        Jobs dead-lettered by this scan are appended to `dead_lettered`
+        when the caller supplies a list (#359), so the worker can post
+        each one's terminal failure commit status exactly once — the
+        transition itself is the once-only guard, since a 'failed' job
+        is never scanned again.
         """
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ValueError("worker_id is required")
@@ -582,6 +604,10 @@ class DeliveryStore:
                         "WHERE job_id = ?",
                         (current, row[0]),
                     )
+                    if dead_lettered is not None:
+                        dead_lettered.append(
+                            DeadLetter(row[0], row[1], row[2], row[3], row[4])
+                        )
                     continue
                 token = uuid.uuid4().hex
                 attempt = row[7] + 1

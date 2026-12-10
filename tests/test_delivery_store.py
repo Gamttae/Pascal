@@ -6,6 +6,7 @@ import pytest
 
 from delivery.store import (
     BudgetExceeded,
+    DeadLetter,
     DeliveryStore,
     SpendSettlementConflict,
     UnresolvedSpendAttempt,
@@ -318,9 +319,12 @@ def test_claim_next_dead_letters_after_max_attempts(tmp_path):
         )
         assert claim is not None and claim.job_id == job.job_id
     # Fourth claim: exhausted -> dead-lettered, never returned again.
+    dead_lettered: list[DeadLetter] = []
     assert store.claim_next(
         worker_id="w", now=103.0, lease_seconds=0.1, max_attempts=3,
+        dead_lettered=dead_lettered,
     ) is None
+    assert [d.job_id for d in dead_lettered] == [job.job_id]
     with sqlite3.connect(path) as conn:
         state = conn.execute(
             "SELECT state FROM review_jobs WHERE job_id = ?", (job.job_id,)
@@ -332,6 +336,7 @@ def test_claim_next_dead_letters_after_max_attempts(tmp_path):
 
 
 def test_claim_next_dead_letter_unblocks_queue(tmp_path):
+    """#359: the scan surfaces each dead-lettered job exactly once."""
     path = tmp_path / "delivery.sqlite3"
     store = DeliveryStore(path)
     poison = _enqueue(store, delivery_id="p1", digest="a" * 64, head_sha="a" * 40)
@@ -342,8 +347,18 @@ def test_claim_next_dead_letter_unblocks_queue(tmp_path):
             (poison.job_id,),
         )
         conn.commit()
-    claim = store.claim_next(worker_id="w", now=1000.0, max_attempts=5)
+    dead_lettered: list[DeadLetter] = []
+    claim = store.claim_next(
+        worker_id="w", now=1000.0, max_attempts=5, dead_lettered=dead_lettered,
+    )
     assert claim is not None and claim.job_id == good.job_id
+    assert dead_lettered == [
+        DeadLetter(poison.job_id, "owner/repo", 17, "a" * 40, 3),
+    ]
+    # A later scan never re-reports the same job (failed is terminal).
+    again: list[DeadLetter] = []
+    assert store.claim_next(worker_id="w", now=1002.0, dead_lettered=again) is None
+    assert again == []
     with sqlite3.connect(path) as conn:
         state = conn.execute(
             "SELECT state FROM review_jobs WHERE job_id = ?", (poison.job_id,)

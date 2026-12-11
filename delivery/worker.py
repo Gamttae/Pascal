@@ -296,14 +296,7 @@ class DeliveryWorker:
         comment_body: str = "",
         retention_days: float | None = None,
     ):
-        if isinstance(budget_usd, bool):
-            raise ValueError("budget_usd must be a finite positive amount")
-        try:
-            budget = Decimal(str(budget_usd))
-        except (InvalidOperation, TypeError, ValueError) as exc:
-            raise ValueError("budget_usd must be a finite positive amount") from exc
-        if not budget.is_finite() or budget <= 0:
-            raise ValueError("budget_usd must be a finite positive amount")
+        budget = self._validate_budget(budget_usd)
         if (
             isinstance(max_completion_tokens, bool)
             or not isinstance(max_completion_tokens, int)
@@ -332,6 +325,23 @@ class DeliveryWorker:
         self.comment_body = comment_body
         self.retention_days = retention_days
         self._last_retention_at: float | None = None
+
+    @staticmethod
+    def _validate_budget(budget_usd) -> Decimal:
+        """Parse the per-review cost cap; ValueError unless finite and positive.
+
+        Shared by the ctor and main()'s startup guard (#546) so a
+        malformed REVIEW_MAX_REVIEW_COST_USD aborts via main()'s
+        clean SystemExit instead of a boot traceback."""
+        if isinstance(budget_usd, bool):
+            raise ValueError("budget_usd must be a finite positive amount")
+        try:
+            budget = Decimal(str(budget_usd))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("budget_usd must be a finite positive amount") from exc
+        if not budget.is_finite() or budget <= 0:
+            raise ValueError("budget_usd must be a finite positive amount")
+        return budget
 
     def run_once(
         self, *, worker_id: str = "review-worker", now: float | None = None
@@ -1531,6 +1541,11 @@ def main() -> int:
             "REVIEW_MAX_REVIEW_COST_USD, and REVIEW_MAX_COMPLETION_TOKENS are required"
         )
     try:
+        # Budget validated inside this guard too (#546): the ctor's
+        # Decimal parse raises ValueError, which must abort with
+        # the clean SystemExit the sibling int() above already gets,
+        # not a boot traceback.
+        budget_usd = DeliveryWorker._validate_budget(budget)
         max_tokens = int(max_tokens)
         settings = Settings.from_env()
     except (ValueError, TypeError) as exc:
@@ -1554,7 +1569,7 @@ def main() -> int:
         store,
         app,
         settings,
-        budget_usd=budget,
+        budget_usd=budget_usd,
         max_completion_tokens=max_tokens,
         dry_run=dry_run,
         review_body=review_body,

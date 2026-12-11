@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import sys
 import threading
 import time
 from email.message import Message
@@ -2171,3 +2172,79 @@ def test_signed_webhook_flows_through_queue_to_dry_run_result(tmp_path, monkeypa
     assert result is not None and result["status"] == "dry_run"
     assert github.create_count == 0
     assert store.claim_next(worker_id="after") is None
+
+
+# ── main() startup validation (#546) ──────────────────────────────────
+
+
+def _main_env(monkeypatch, tmp_path, **overrides):
+    """Valid worker.main() env (github platform); overrides patch it.
+
+    A None override deletes the variable."""
+    env = {
+        "PASCAL_PLATFORM": "github",
+        "GITHUB_APP_ID": "12345",
+        "GITHUB_APP_PRIVATE_KEY_PATH": str(tmp_path / "key.pem"),
+        "REVIEW_MAX_REVIEW_COST_USD": "1.00",
+        "REVIEW_MAX_COMPLETION_TOKENS": "100",
+        # Settings.from_env() needs a keyed route; the explicit
+        # REVIEW_BASE_URL pins one without touching the Hermes chain.
+        "REVIEW_BASE_URL": "https://example.invalid/v1",
+        "REVIEW_API_KEY": "dummy-key",
+        "REVIEW_DELIVERY_DB": str(tmp_path / "delivery.sqlite3"),
+    }
+    env.update(overrides)
+    for key, value in env.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    (tmp_path / "key.pem").write_text("dummy-key-material")
+    monkeypatch.setattr(worker_module, "load_dotenv", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["worker.py"])
+
+
+@pytest.mark.parametrize("bad_budget", ["abc", "-5", "0", "inf", "nan"])
+def test_main_malformed_budget_exits_cleanly_not_traceback(
+    monkeypatch, tmp_path, bad_budget
+):
+    """#546: a malformed REVIEW_MAX_REVIEW_COST_USD must abort with
+    the entrypoint's clean SystemExit, not a ctor traceback."""
+    _main_env(monkeypatch, tmp_path, REVIEW_MAX_REVIEW_COST_USD=bad_budget)
+    with pytest.raises(SystemExit, match="budget_usd"):
+        worker_module.main()
+
+
+def test_main_missing_required_vars_exits_cleanly(monkeypatch, tmp_path):
+    """#546: missing required config aborts at the documented guard."""
+    _main_env(monkeypatch, tmp_path, REVIEW_MAX_REVIEW_COST_USD=None)
+    with pytest.raises(SystemExit, match="REVIEW_MAX_REVIEW_COST_USD"):
+        worker_module.main()
+
+
+def test_main_malformed_max_tokens_exits_cleanly(monkeypatch, tmp_path):
+    """#546: the pre-existing guard for the sibling var still fires."""
+    _main_env(monkeypatch, tmp_path, REVIEW_MAX_COMPLETION_TOKENS="abc")
+    with pytest.raises(SystemExit):
+        worker_module.main()
+
+
+def test_main_valid_config_runs_once_and_returns_zero(monkeypatch, tmp_path):
+    """#546: happy path — main() builds the worker and runs the loop."""
+    _main_env(monkeypatch, tmp_path)
+    seen = {}
+
+    def fake_loop(worker, *, once, poll_seconds):
+        seen["once"] = once
+        seen["poll_seconds"] = poll_seconds
+        seen["budget"] = str(worker.budget_usd)
+
+    monkeypatch.setattr(worker_module, "run_worker_loop", fake_loop)
+
+    class _StubApp:
+        def __init__(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(worker_module, "GitHubApp", _StubApp)
+    assert worker_module.main() == 0
+    assert seen == {"once": False, "poll_seconds": 5.0, "budget": "1.00"}

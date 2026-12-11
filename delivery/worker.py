@@ -53,6 +53,19 @@ _CONTEXT_FETCH_WORKERS = 5
 # are cheap indexed scans, but there is no reason to take the write
 # lock more than hourly.
 _RETENTION_INTERVAL_S = 3600.0
+
+
+def _retention_days_seconds_finite(retention_days: int | float) -> bool:
+    """True iff ``retention_days * 86400`` stays a finite float (#479).
+
+    ``math.isfinite`` on a huge int raises OverflowError (#477), and
+    a finite-but-huge float (1e308 days) overflows to inf once
+    multiplied by 86400 — which the store sweep rejects forever —
+    so both are treated as not finite here."""
+    try:
+        return math.isfinite(retention_days * 86400.0)
+    except OverflowError:
+        return False
 _SUMMARY_MAX_CHARS = 1500
 
 
@@ -283,7 +296,7 @@ class DeliveryWorker:
         if retention_days is not None and (
             isinstance(retention_days, bool)
             or not isinstance(retention_days, (int, float))
-            or not math.isfinite(retention_days)
+            or not _retention_days_seconds_finite(retention_days)
             or retention_days <= 0
         ):
             raise ValueError("retention_days must be finite and positive")
@@ -1406,7 +1419,7 @@ def _parse_retention_days_env() -> float | None:
         raise SystemExit(
             f"REVIEW_RETENTION_DAYS must be a number of days, got {raw!r}"
         ) from exc
-    if not math.isfinite(value):
+    if not _retention_days_seconds_finite(value):
         raise SystemExit(f"REVIEW_RETENTION_DAYS must be finite, got {raw!r}")
     return value if value > 0 else None
 

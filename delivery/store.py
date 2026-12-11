@@ -1921,14 +1921,26 @@ class DeliveryStore:
         explain/feedback/previous-review tracking, and spend rows
         back the shared caps. Returns the deleted row counts.
         """
-        if (
-            isinstance(max_age_seconds, bool)
-            or not isinstance(max_age_seconds, (int, float))
-            or not math.isfinite(max_age_seconds)
-            or max_age_seconds < 0
+        if isinstance(max_age_seconds, bool) or not isinstance(
+            max_age_seconds, (int, float)
         ):
             raise ValueError("max_age_seconds must be finite and non-negative")
-        current = time.time() if now is None else float(now)
+        try:
+            # math.isfinite(huge_int) raises OverflowError (#477);
+            # a magnitude beyond float range is not finite for our
+            # purposes, so map it onto the documented ValueError.
+            age_ok = math.isfinite(max_age_seconds) and max_age_seconds >= 0
+        except OverflowError:
+            age_ok = False
+        if not age_ok:
+            raise ValueError("max_age_seconds must be finite and non-negative")
+        if now is None:
+            current = time.time()
+        else:
+            try:
+                current = float(now)
+            except OverflowError:
+                raise ValueError("now must be finite") from None
         if not math.isfinite(current):
             raise ValueError("now must be finite")
         cutoff = current - float(max_age_seconds)

@@ -829,11 +829,35 @@ def test_parse_retention_days_env(monkeypatch, raw, expected):
     assert worker_module._parse_retention_days_env() == expected
 
 
-@pytest.mark.parametrize("raw", ["abc", "inf", "nan"])
+@pytest.mark.parametrize("raw", ["abc", "inf", "nan", "1e308"])
 def test_parse_retention_days_env_rejects_garbage(monkeypatch, raw):
     monkeypatch.setenv("REVIEW_RETENTION_DAYS", raw)
     with pytest.raises(SystemExit):
         worker_module._parse_retention_days_env()
+
+
+def test_retention_ctor_rejects_huge_int_not_overflow(tmp_path):
+    """#477: isfinite(10**400) raises OverflowError in the ctor
+    validator; it must surface as the documented ValueError."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    with pytest.raises(ValueError):
+        DeliveryWorker(
+            store, cast(GitHubApp, FakeGitHub()), _settings(),
+            budget_usd="0.01", max_completion_tokens=100,
+            retention_days=10**400,
+        )
+
+
+def test_retention_ctor_rejects_days_whose_seconds_overflow(tmp_path):
+    """#479: 1e308 days is finite but *86400 overflows to inf, which
+    the store sweep then rejects forever; the ctor must fail fast."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    with pytest.raises(ValueError):
+        DeliveryWorker(
+            store, cast(GitHubApp, FakeGitHub()), _settings(),
+            budget_usd="0.01", max_completion_tokens=100,
+            retention_days=1e308,
+        )
 
 
 class RepoRulesGitHub(FakeGitHub):

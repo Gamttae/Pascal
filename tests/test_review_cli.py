@@ -170,6 +170,21 @@ def test_fetch_diff_passes_errors_replace_to_runner():
     cli.fetch_diff(runner=runner)
     assert seen["errors"] == "replace"
     assert seen["text"] is True
+    # Regression #567: the diff subprocess must carry a time bound and
+    # must not inherit the terminal on stdin (a credential/filter prompt
+    # or a stalling external diff driver would otherwise hang forever).
+    assert seen["timeout"] == cli._FETCH_DIFF_TIMEOUT_S
+    assert seen["stdin"] == subprocess.DEVNULL
+
+
+def test_fetch_diff_timeout_becomes_runtime_error():
+    """#567: a stalling git diff driver surfaces as RuntimeError from
+    fetch_diff, not a hung CLI."""
+    def runner(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        cli.fetch_diff(runner=runner)
 
 
 def test_parse_unified_diff_short_escapes_and_form_feed_content():

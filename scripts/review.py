@@ -191,9 +191,18 @@ def fetch_diff(
         args = ["git", "diff", "HEAD"]
     # errors="replace": a changed line in a legacy-encoded file must not
     # crash the CLI with UnicodeDecodeError — review what we can decode.
-    result = runner(
-        args, capture_output=True, text=True, errors="replace", cwd=cwd, check=False
-    )
+    # timeout/stdin (#567): a stalling external diff/textconv/filter driver
+    # must not hang the pre-push gate forever, and git must never read a
+    # credential/filter prompt from the inherited terminal.
+    try:
+        result = runner(
+            args, capture_output=True, text=True, errors="replace", cwd=cwd,
+            check=False, timeout=_FETCH_DIFF_TIMEOUT_S, stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"git diff timed out after {_FETCH_DIFF_TIMEOUT_S}s"
+        ) from exc
     if result.returncode != 0:
         detail = (result.stderr or "").strip() or f"git diff exited {result.returncode}"
         raise RuntimeError(detail)
@@ -337,6 +346,11 @@ def apply_suggestions(
 # bound over the 600s window.
 _CHECK_TAIL_CHARS = 2000
 _CHECK_TIMEOUT_S = 600
+
+# fetch_diff bound (#567): `git diff` itself never legitimately runs
+# tens of seconds; a stalled external diff/filter driver must fail the
+# pre-push gate cleanly rather than hang it.
+_FETCH_DIFF_TIMEOUT_S = 30
 
 
 def _drain_tail(stream, keep: int = _CHECK_TAIL_CHARS) -> str:

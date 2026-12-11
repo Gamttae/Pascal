@@ -68,9 +68,10 @@ def changed_right_lines(patch: str | None) -> set[int]:
         if right_line is None or line.startswith("\\"):
             continue
         if combined:
-            prefix = line[:2]
-            if len(prefix) < 2:
-                continue
+            # Pad short prefixes (trailing-whitespace-stripped blank
+            # context "" or "+ " -> "+") with spaces so stripped
+            # lines account exactly like canonical ones (#480).
+            prefix = line[:2].ljust(2)
             if prefix[0] == "+":
                 added.add(right_line)
             # Advance only when the line is present in the result:
@@ -85,7 +86,10 @@ def changed_right_lines(patch: str | None) -> set[int]:
             right_line += 1
         elif line.startswith("-"):
             continue
-        elif line.startswith(" "):
+        elif line.startswith(" ") or line == "":
+            # A bare "" is a blank context line whose leading space
+            # was stripped in transit; git apply treats it as
+            # context, so it advances the counter (#227).
             right_line += 1
     return added
 

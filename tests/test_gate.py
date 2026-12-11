@@ -54,6 +54,37 @@ def test_changed_right_lines_rejects_three_parent_combined_hunks():
     assert changed_right_lines(patch4) == set()
 
 
+def test_combined_hunk_tolerates_trailing_stripped_short_lines():
+    """#480: trailing-whitespace stripping turns blank context `"  "`
+    into `""` and `"+ "` into `"+"` inside combined hunks; short
+    prefixes are padded so accounting matches canonical patches."""
+    # "" == "  " context: advances, no addition.
+    assert changed_right_lines(
+        "@@@ -1,2 -1,2 +1,3 @@@\n\n++added\n"
+    ) == {2}
+    # "+" == "+ " (parent-2-only addition): adds and advances.
+    assert changed_right_lines(
+        "@@@ -1,1 -1,1 +1,2 @@@\n+\n++next\n"
+    ) == {1, 2}
+    # "-" == "- " (parent-1-only removal): no add, no advance.
+    assert changed_right_lines(
+        "@@@ -1,2 -1,2 +1,2 @@@\n-\n++next\n"
+    ) == {1}
+    # Single space == "  " with second column stripped.
+    assert changed_right_lines(
+        "@@@ -1,2 -1,2 +1,3 @@@\n \n++added\n"
+    ) == {2}
+
+
+def test_plain_hunk_blank_line_without_space_advances():
+    """#227: a bare "" inside a plain hunk is a blank context line
+    whose leading space was stripped in transit — it advances."""
+    patch = "@@ -1,3 +1,4 @@\n ctx\n\n+added\n"
+    assert changed_right_lines(patch) == {3}
+    patch_spaced = "@@ -1,3 +1,4 @@\n ctx\n \n+added\n"
+    assert changed_right_lines(patch_spaced) == {3}
+
+
 def test_confidence_floor_drops_unsure_findings():
     unsure = _c(confidence=0.65)
     assert passes_gate(unsure, min_confidence=0.7, allow_nits=False) is False

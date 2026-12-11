@@ -35,7 +35,8 @@ MAX_CONTENT_BYTES = 65536
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-def _read_bounded(response, *, cap: int = MAX_RESPONSE_BYTES) -> bytes:
+def _read_bounded(response, *, cap: int = MAX_RESPONSE_BYTES,
+                  timeout_s: float | None = None) -> bytes:
     """Read at most `cap`+1 bytes; raise ValueError on overflow (#144).
 
     `response.read(n)` on a real HTTPResponse returns up to n bytes
@@ -46,8 +47,11 @@ def _read_bounded(response, *, cap: int = MAX_RESPONSE_BYTES) -> bytes:
     degrades through the callers' existing ValueError handling —
     the worker treats transport/shape errors as best-effort where
     the endpoint is context, and fails the review cleanly where
-    the payload is load-bearing.
+    TimeoutError past `timeout_s` seconds of total read time
+    (#547 twin): the socket timeout is per-recv inactivity only,
+    so a slow-drip body would otherwise hold the call forever.
     """
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
     chunks: list[bytes] = []
     total = 0
     while True:
@@ -58,6 +62,10 @@ def _read_bounded(response, *, cap: int = MAX_RESPONSE_BYTES) -> bytes:
         if total > cap:
             raise ValueError(f"API response exceeds {cap} byte cap")
         chunks.append(chunk)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"API response exceeded {timeout_s}s total read deadline"
+            )
     return b"".join(chunks)
 
 
@@ -158,7 +166,7 @@ class GitHubApp:
                 },
             )
             with self._opener.open(request, timeout=self._timeout_s) as response:
-                payload = json.loads(_read_bounded(response))
+                payload = json.loads(_read_bounded(response, timeout_s=self._timeout_s))
             token = payload.get("token") if isinstance(payload, dict) else None
             expires = payload.get("expires_at") if isinstance(payload, dict) else None
             if not isinstance(token, str) or not token:
@@ -216,7 +224,7 @@ class GitHubApp:
             },
         )
         with self._opener.open(request, timeout=self._timeout_s) as response:
-            raw = _read_bounded(response)
+            raw = _read_bounded(response, timeout_s=self._timeout_s)
         if not raw:
             return None
         return json.loads(raw)

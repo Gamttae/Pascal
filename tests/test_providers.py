@@ -582,6 +582,55 @@ def test_read_bounded_boundary():
     assert providers.read_bounded(_Chunky(b""), cap=cap) == b""
 
 
+def test_read_bounded_slow_drip_times_out():
+    """#547: a body dripping 1 byte per 0.05s must trip the total
+    deadline (TimeoutError) instead of outliving the per-recv
+    socket timeout, which each dripped byte resets. The drip
+    self-terminates after 40 bytes so a broken deadline fails
+    cleanly (DID NOT RAISE) instead of hanging the suite."""
+    import threading
+    import time as _time
+
+    class _Drip:
+        def __init__(self):
+            self._stop = threading.Event()
+            self._n = 0
+
+        def read(self, size=-1):
+            if self._stop.wait(0.05):
+                return b""
+            self._n += 1
+            return b"" if self._n > 40 else b"x"
+
+    drip = _Drip()
+    started = _time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            providers.read_bounded(drip, timeout_s=0.2)
+    finally:
+        drip._stop.set()
+    assert _time.monotonic() - started < 2.0
+
+
+def test_read_bounded_within_deadline_reads_fully():
+    """#547: a body that finishes inside the deadline is unaffected."""
+    class _Chunky:
+        def __init__(self, data, chunk=7):
+            self._data, self._chunk, self._off = data, chunk, 0
+
+        def read(self, size=-1):
+            if self._off >= len(self._data):
+                return b""
+            n = self._chunk if size < 0 else min(size, self._chunk)
+            out = self._data[self._off:self._off + n]
+            self._off += len(out)
+            return out
+
+    assert providers.read_bounded(
+        _Chunky(b"x" * 100), cap=100, timeout_s=30.0
+    ) == b"x" * 100
+
+
 def test_fetch_endpoints_empty_on_raising_transport(monkeypatch):
     def boom(*a, **kw):
         raise RuntimeError("simulated catalog infrastructure failure")

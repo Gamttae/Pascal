@@ -88,6 +88,36 @@ def test_read_bounded_enforces_cap_and_exact_boundary():
     assert github._read_bounded(_Chunky(b""), cap=cap) == b""
 
 
+def test_read_bounded_slow_drip_times_out():
+    """#547: same total-deadline contract as providers.read_bounded.
+
+    (github.py's own comment names this twin loop an aggravator.)"""
+    import threading
+    import time as _time
+
+    class _Drip:
+        def __init__(self):
+            self._stop = threading.Event()
+            self._n = 0
+
+        def read(self, size=-1):
+            if self._stop.wait(0.05):
+                return b""
+            self._n += 1
+            # Self-terminate after 40 bytes so a broken deadline
+            # fails DID NOT RAISE instead of hanging the suite (#547 review).
+            return b"" if self._n > 40 else b"x"
+
+    drip = _Drip()
+    started = _time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            github._read_bounded(drip, timeout_s=0.2)
+    finally:
+        drip._stop.set()
+    assert _time.monotonic() - started < 2.0
+
+
 def test_api_json_refuses_oversized_response(tmp_path, monkeypatch):
     """#144: GitHub _api_json must refuse an over-cap body."""
     path, _ = _key_file(tmp_path)

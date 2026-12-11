@@ -163,7 +163,7 @@ def canonical_model_slug(base_url: str, model: str, api_key: str) -> str | None:
             headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
         )
         with open_no_redirect(request, timeout=_FETCH_TIMEOUT_S) as response:
-            payload = json.loads(read_bounded(response))
+            payload = json.loads(read_bounded(response, timeout_s=_FETCH_TIMEOUT_S))
         data = payload.get("data") if isinstance(payload, dict) else None
         canonical = data.get("canonical_slug") if isinstance(data, dict) else None
         if isinstance(canonical, str) and canonical.strip():
@@ -196,7 +196,8 @@ _FETCH_TIMEOUT_S = 30.0
 MAX_FETCH_BYTES = 4 * 1024 * 1024
 
 
-def read_bounded(response, *, cap: int = MAX_FETCH_BYTES) -> bytes:
+def read_bounded(response, *, cap: int = MAX_FETCH_BYTES,
+                 timeout_s: float | None = None) -> bytes:
     """Read at most `cap`+1 bytes; raise ValueError on overflow (#146).
 
     Same contract as delivery.github._read_bounded, kept local:
@@ -204,7 +205,15 @@ def read_bounded(response, *, cap: int = MAX_FETCH_BYTES) -> bytes:
     the delivery layer builds on). Chunked loop rather than a single
     read(cap+1): real HTTPResponse.read(n) may short-read, and the
     loop also bounds retained bytes on chunked streams.
+
+    `timeout_s` is a TOTAL monotonic deadline for the whole body
+    (#547): the socket timeout is only a per-recv inactivity bound,
+    so a slow-drip body (1 byte per <30s) would otherwise hold the
+    fetch — and the catalog pool / generation wait budget /
+    worker review — indefinitely. Past the deadline raises
+    TimeoutError so each caller's existing degrade path fires.
     """
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
     chunks: list[bytes] = []
     total = 0
     while True:
@@ -215,6 +224,10 @@ def read_bounded(response, *, cap: int = MAX_FETCH_BYTES) -> bytes:
         if total > cap:
             raise ValueError(f"provider response exceeds {cap} byte cap")
         chunks.append(chunk)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"provider response exceeded {timeout_s}s total read deadline"
+            )
     return b"".join(chunks)
 
 # Upper bound on the parallel endpoints burst for a route group's cold
@@ -384,7 +397,7 @@ def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
     try:
         with open_no_redirect(req, timeout=_FETCH_TIMEOUT_S) as resp:
-            data = json.loads(read_bounded(resp))
+            data = json.loads(read_bounded(resp, timeout_s=_FETCH_TIMEOUT_S))
         endpoints = data.get("data", {}).get("endpoints", [])
         return endpoints if isinstance(endpoints, list) else []
     except Exception as e:  # noqa: BLE001 — any fetch failure degrades to unpinned
@@ -1137,7 +1150,7 @@ def get_generation_stats(
                 headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
             )
             with open_no_redirect(request, timeout=_FETCH_TIMEOUT_S) as response:
-                payload = json.loads(read_bounded(response), parse_float=Decimal)
+                payload = json.loads(read_bounded(response, timeout_s=_FETCH_TIMEOUT_S), parse_float=Decimal)
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 raise

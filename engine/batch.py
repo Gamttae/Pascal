@@ -107,11 +107,11 @@ def _http(method: str, base_url: str, api_key: str, path: str,
             # Bounded reads (#146): the batch body carries inline
             # results, so it gets its own larger cap (_MAX_BODY_BYTES);
             # the error path below is diagnostic only, 64 KiB slice.
-            raw = providers.read_bounded(resp, cap=_MAX_BODY_BYTES)
+            raw = providers.read_bounded(resp, cap=_MAX_BODY_BYTES, timeout_s=_TIMEOUT_S)
             return resp.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         try:
-            return e.code, json.loads(providers.read_bounded(e, cap=_ERROR_BODY_CAP))
+            return e.code, json.loads(providers.read_bounded(e, cap=_ERROR_BODY_CAP, timeout_s=_TIMEOUT_S))
         except Exception:  # noqa: BLE001 — unreadable/oversized error body
             return e.code, None
 

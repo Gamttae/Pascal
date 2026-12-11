@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -55,6 +56,7 @@ def test_load_pr_preserves_unicode_separators_in_jsonl(tmp_path, separator, newl
             "print(json.dumps(_load_pr(Path(sys.argv[1]))))",
             str(pr_file),
         ],
+        cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
         text=True,
         timeout=10,

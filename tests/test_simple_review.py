@@ -1,5 +1,6 @@
 """TDD for scripts/simple_review argv handling (issue #62)."""
 import json
+import subprocess
 import sys
 
 import pytest
@@ -46,4 +47,18 @@ def test_load_pr_preserves_unicode_separators_in_jsonl(tmp_path, separator, newl
     contents = newline.join(["", "  ", json.dumps(record, ensure_ascii=False), '{"title": "later"}', ""])
     pr_file.write_bytes(contents.encode("utf-8"))
 
-    assert simple_review._load_pr(pr_file) == record
+    # Isolate the line-boundary regression from the system encoding issue (#317).
+    result = subprocess.run(
+        [
+            sys.executable, "-X", "utf8", "-c",
+            "import json, sys; from pathlib import Path; from scripts.simple_review import _load_pr; "
+            "print(json.dumps(_load_pr(Path(sys.argv[1]))))",
+            str(pr_file),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == record

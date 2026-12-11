@@ -98,11 +98,15 @@ def test_read_bounded_slow_drip_times_out():
     class _Drip:
         def __init__(self):
             self._stop = threading.Event()
+            self._n = 0
 
         def read(self, size=-1):
             if self._stop.wait(0.05):
                 return b""
-            return b"x"
+            self._n += 1
+            # Self-terminate after 40 bytes so a broken deadline
+            # fails DID NOT RAISE instead of hanging the suite (#547 review).
+            return b"" if self._n > 40 else b"x"
 
     drip = _Drip()
     started = _time.monotonic()

@@ -33,8 +33,12 @@ _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 # parent 1 (first parent / ours / HEAD), so a right-side addition
 # is '+' in the FIRST column (`++` or `+ `); ` +` is content already
 # present in parent 1 and is NOT an addition (#449 review).
+# The header is pinned to exactly two parent ranges: >=3-parent
+# (octopus) hunks would carry wider prefixes the two-column body
+# logic cannot read, so they fail closed (right_line=None skips
+# the hunk) instead of mis-numbering later additions.
 _COMBINED_HUNK = re.compile(
-    r"^@@@(?: -\d+(?:,\d+)?)+ \+(\d+)(?:,(\d+))? @@@"
+    r"^@@@ -\d+(?:,\d+)? -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@@"
 )
 
 

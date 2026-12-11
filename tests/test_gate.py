@@ -35,6 +35,25 @@ def test_changed_right_lines_reads_combined_hunks():
     assert changed_right_lines(patch3) == {1}
 
 
+def test_changed_right_lines_rejects_three_parent_combined_hunks():
+    """#449 review: the body accounting reads exactly two prefix
+    columns, so headers with !=2 parent ranges must fail closed
+    (hunk skipped) rather than mis-number later additions — a
+    3-parent line whose only '-' is in column 3 has blank columns
+    1-2 and would wrongly advance the counter."""
+    patch = (
+        "@@@ -1,1 -1,1 -1,1 +1,1 @@@\n"
+        "  -gone_from_p3\n"  # absent from result: consumes no number
+        "+++added\n"          # would be mis-numbered as line 2 if read
+    )
+    assert changed_right_lines(patch) == set()
+    patch4 = (
+        "@@@@ -1,1 -1,1 -1,1 +1,1 @@@@\n"
+        "+++added\n"
+    )
+    assert changed_right_lines(patch4) == set()
+
+
 def test_confidence_floor_drops_unsure_findings():
     unsure = _c(confidence=0.65)
     assert passes_gate(unsure, min_confidence=0.7, allow_nits=False) is False

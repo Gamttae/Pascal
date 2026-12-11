@@ -52,6 +52,27 @@ _CONTEXT_FETCH_WORKERS = 5
 # How often a configured retention sweep may run (#455): the deletes
 # are cheap indexed scans, but there is no reason to take the write
 # lock more than hourly.
+_MAX_POLL_SECONDS = 3600.0
+
+
+def _poll_seconds_plausible(poll_seconds: int | float) -> bool:
+    """Bound the sleep interval to a plausible (0, 3600] range (#514).
+
+    A huge finite value (1e20) passes finiteness/positivity checks
+    but ``time.sleep(1e20)`` raises OverflowError after the first
+    poll, crash-looping the container instead of failing at
+    startup. The upper bound is range-checked on the original
+    numeric first so a huge int also maps to False rather than
+    OverflowError (#477 pattern)."""
+    try:
+        return (
+            math.isfinite(poll_seconds)
+            and 0 < poll_seconds <= _MAX_POLL_SECONDS
+        )
+    except OverflowError:
+        return False
+
+
 _RETENTION_INTERVAL_S = 3600.0
 
 
@@ -1452,8 +1473,7 @@ def run_worker_loop(
     if (
         isinstance(poll_seconds, bool)
         or not isinstance(poll_seconds, (int, float))
-        or not math.isfinite(poll_seconds)
-        or poll_seconds <= 0
+        or not _poll_seconds_plausible(poll_seconds)
     ):
         raise ValueError("poll_seconds must be finite and positive")
     while True:
@@ -1487,7 +1507,7 @@ def main() -> int:
         help="sleep interval when the queue is empty or deferred",
     )
     args = parser.parse_args()
-    if not math.isfinite(args.poll_seconds) or args.poll_seconds <= 0:
+    if not _poll_seconds_plausible(args.poll_seconds):
         parser.error("--poll-seconds must be finite and positive")
     configure_logging()  # without this every worker INFO log is dropped (#386)
     load_dotenv()

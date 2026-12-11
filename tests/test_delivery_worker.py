@@ -602,6 +602,37 @@ def test_worker_loop_polls_until_interrupted_and_one_shot_runs_once(monkeypatch)
     assert sleeps == [0.25]
 
 
+@pytest.mark.parametrize(
+    "bad_poll", [0, -1.0, float("inf"), float("nan"), True, "5", 1e20, 3601]
+)
+def test_worker_loop_rejects_implausible_poll_seconds(bad_poll):
+    """#514: 1e20 is finite+positive but time.sleep(1e20) raises
+    OverflowError after the first poll; huge values must fail at
+    startup (ValueError), not crash-loop the container."""
+    class FakeWorker:
+        def run_once(self):
+            raise AssertionError("must not poll with a bad interval")
+
+    with pytest.raises(ValueError, match="poll_seconds"):
+        run_worker_loop(FakeWorker(), poll_seconds=bad_poll)
+
+
+def test_worker_loop_accepts_poll_seconds_at_bounds(monkeypatch):
+    """#514: the plausible range (0, 3600] still runs."""
+    calls = []
+
+    class FakeWorker:
+        def run_once(self):
+            calls.append(1)
+            raise KeyboardInterrupt
+
+    sleeps = []
+    monkeypatch.setattr("delivery.worker.time.sleep", sleeps.append)
+    with pytest.raises(KeyboardInterrupt):
+        run_worker_loop(FakeWorker(), poll_seconds=3600)
+    assert calls == [1]
+
+
 def test_worker_fetches_repo_context_when_flag_enabled(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)

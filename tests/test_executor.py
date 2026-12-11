@@ -17,6 +17,41 @@ def test_run_check_executes_and_captures(tmp_path):
     assert "exit 0" in result.evidence_text()
 
 
+def test_run_check_captures_stderr_tail_into_evidence(tmp_path):
+    """#542: compilers/linters/make speak on stderr; the stderr tail
+    must reach both stderr_tail and the verify evidence text on the
+    normal-exit path (deleting the inclusion lines used to keep the
+    whole suite green while losing the diagnostics)."""
+    result = run_check(
+        [sys.executable, "-c",
+         "import sys; print('diag-err', file=sys.stderr); sys.exit(3)"],
+        workspace=tmp_path,
+    )
+    assert result.returncode == 3
+    assert "diag-err" in result.stderr_tail
+    assert "stderr (tail):" in result.evidence_text()
+    assert "diag-err" in result.evidence_text()
+
+
+def test_run_check_timeout_preserves_stderr_evidence(tmp_path):
+    """#542: stderr emitted before a hang must survive into the
+    timeout evidence, mirroring the stdout path."""
+    result = run_check(
+        [sys.executable, "-c",
+         "import sys, time; "
+         "print('pre-hang-diag', file=sys.stderr, flush=True); time.sleep(5)"],
+        workspace=tmp_path,
+        # 1.0s (not 0.3s): the child must fork/exec a fresh
+        # interpreter and flush stderr before the kill lands; on a
+        # cold/loaded CI runner 0.3s can expire during startup (#542 review).
+        timeout_s=1.0,
+    )
+    assert result.timed_out is True
+    assert "pre-hang-diag" in result.stderr_tail
+    assert "stderr (tail before timeout):" in result.evidence_text()
+    assert "pre-hang-diag" in result.evidence_text()
+
+
 def test_run_check_env_is_scrubbed(tmp_path, monkeypatch):
     monkeypatch.setenv("SUPER_SECRET_TOKEN", "leak-me-not")
     result = run_check(

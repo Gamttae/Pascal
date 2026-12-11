@@ -52,6 +52,9 @@ _CONTEXT_FETCH_WORKERS = 5
 # How often a configured retention sweep may run (#455): the deletes
 # are cheap indexed scans, but there is no reason to take the write
 # lock more than hourly.
+_RETENTION_INTERVAL_S = 3600.0
+
+
 _MAX_POLL_SECONDS = 3600.0
 
 
@@ -71,9 +74,6 @@ def _poll_seconds_plausible(poll_seconds: int | float) -> bool:
         )
     except OverflowError:
         return False
-
-
-_RETENTION_INTERVAL_S = 3600.0
 
 
 def _retention_days_seconds_finite(retention_days: int | float) -> bool:
@@ -1475,7 +1475,7 @@ def run_worker_loop(
         or not isinstance(poll_seconds, (int, float))
         or not _poll_seconds_plausible(poll_seconds)
     ):
-        raise ValueError("poll_seconds must be finite and positive")
+        raise ValueError("poll_seconds must be finite, positive, and <= 3600")
     while True:
         result = worker.run_once()
         if result is None:
@@ -1508,7 +1508,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     if not _poll_seconds_plausible(args.poll_seconds):
-        parser.error("--poll-seconds must be finite and positive")
+        parser.error("--poll-seconds must be finite, positive, and <= 3600")
     configure_logging()  # without this every worker INFO log is dropped (#386)
     load_dotenv()
     platform = os.environ.get("PASCAL_PLATFORM", "github").lower()

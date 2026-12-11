@@ -125,6 +125,17 @@ def parse_unified_diff(diff: str) -> list[dict]:
     if lines and lines[-1] == "":
         lines.pop()  # artifact of a trailing newline, not a body line
     for line in lines:
+        if line.startswith(("diff --cc ", "diff --combined ")):
+            # Combined format (merge conflicts): ONE path token, no
+            # a/ b/ pair (#449). Like `diff --git` it starts a new
+            # file — ignoring it merged its text into the previous
+            # file's patch or dropped the file entirely.
+            rest = line.split(" ", 2)[2] if line.count(" ") >= 2 else ""
+            fallback = _unquote_git_path(rest) if rest.startswith('"') else rest.strip('"')
+            current = {"filename": fallback, "patch": ""}
+            files.append(current)
+            old_path = ""
+            continue
         if line.startswith("diff --git "):
             # Fallback name for files without ---/+++ headers (binary,
             # mode-only): the b-side of `diff --git a/<path> b/<path>`.

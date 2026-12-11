@@ -41,7 +41,10 @@ def test_run_check_timeout_preserves_stderr_evidence(tmp_path):
          "import sys, time; "
          "print('pre-hang-diag', file=sys.stderr, flush=True); time.sleep(5)"],
         workspace=tmp_path,
-        timeout_s=0.3,
+        # 1.0s (not 0.3s): the child must fork/exec a fresh
+        # interpreter and flush stderr before the kill lands; on a
+        # cold/loaded CI runner 0.3s can expire during startup (#542 review).
+        timeout_s=1.0,
     )
     assert result.timed_out is True
     assert "pre-hang-diag" in result.stderr_tail

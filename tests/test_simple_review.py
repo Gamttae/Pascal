@@ -1,5 +1,8 @@
 """TDD for scripts/simple_review argv handling (issue #62)."""
+import json
 import sys
+
+import pytest
 
 from scripts import simple_review
 
@@ -33,3 +36,14 @@ def test_main_none_falls_back_to_sys_argv(monkeypatch, capsys):
     # proving the None fallback reads process argv.
     monkeypatch.setattr(sys, "argv", ["prog", "/nonexistent.jsonl"])
     assert simple_review.main(None) == 1
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_load_pr_preserves_unicode_separators_in_jsonl(tmp_path, separator, newline):
+    pr_file = tmp_path / "pr.jsonl"
+    record = {"title": f"Fix{separator}thing", "body": f"First{separator}second", "files": []}
+    contents = newline.join(["", "  ", json.dumps(record, ensure_ascii=False), '{"title": "later"}', ""])
+    pr_file.write_bytes(contents.encode("utf-8"))
+
+    assert simple_review._load_pr(pr_file) == record

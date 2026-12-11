@@ -995,6 +995,22 @@ def test_prune_retention_rejects_bad_age(tmp_path, bad_age):
         store.prune_retention(max_age_seconds=bad_age)
 
 
+def test_prune_retention_huge_int_age_is_value_error_not_overflow(tmp_path):
+    """#477: math.isfinite(10**400) raises OverflowError; the validator
+    must map it to the documented ValueError."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    with pytest.raises(ValueError):
+        store.prune_retention(max_age_seconds=10**400)
+
+
+def test_prune_retention_huge_int_now_is_value_error_not_overflow(tmp_path):
+    """#477: float(now) on a huge int overflows before the finite
+    check; it must surface as ValueError, not OverflowError."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    with pytest.raises(ValueError):
+        store.prune_retention(max_age_seconds=1.0, now=10**400)
+
+
 def test_ambiguous_post_can_be_blocked_without_becoming_retryable(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     job = _enqueue(store)

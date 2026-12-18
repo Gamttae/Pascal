@@ -1380,6 +1380,177 @@ def test_blocked_job_with_result_never_resurrects(tmp_path):
     assert store.claim_next(worker_id="w") is None
 
 
+def _complete_posted(store, job, result, marker="marker-1"):
+    _save_posted(store, job, marker, result)
+    conn = sqlite3.connect(store.path)
+    conn.execute(
+        "UPDATE review_jobs SET state = 'complete' WHERE job_id = ?", (job.job_id,)
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_explicit_retry_spawns_fresh_job_for_posted_findings_head(tmp_path):
+    """#2194: an explicit @pascal review on a head whose completed job
+    POSTED findings spawns a fresh incarnation (new job id, claimable)
+    instead of silently deduping onto the finished row. The old row's
+    stored result stays immutable for audit."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    _complete_posted(store, first, {"comments": [{"path": "x.py", "body": "b"}]})
+    spawned = store.enqueue_review(
+        delivery_id="command:c1",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
+    )
+    assert spawned.created is True
+    assert spawned.job_id != first.job_id
+    assert spawned.resurrected is False
+    # The prior result is untouched: still readable under the old job.
+    prior = store.get_review_result(first.job_id)
+    assert prior["result"]["comments"]
+    claim = store.claim_next(worker_id="w")
+    assert claim is not None and claim.job_id == spawned.job_id
+    assert claim.attempt == 1
+
+
+def test_explicit_retry_dedupes_clean_posted_head(tmp_path):
+    """#2194/#1794: a clean posted head (no findings, head-stable LGTM
+    marker) stays deduped even on an explicit command — a spawned job
+    would collide with the prior marker and burn a paid review only
+    to be discarded at delivery."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    _complete_posted(store, first, {"comments": []})
+    again = store.enqueue_review(
+        delivery_id="command:c1",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
+    )
+    assert again.job_id == first.job_id and again.created is False
+    assert store.claim_next(worker_id="w") is None
+
+
+def test_plain_delivery_never_spawns_posted_findings_head(tmp_path):
+    """#2194: the spawn arm is explicit-command-only — a webhook
+    redelivery of a posted-findings head still dedupes, so deliveries
+    cannot loop paid reviews."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    _complete_posted(store, first, {"comments": [{"path": "x.py", "body": "b"}]})
+    again = _enqueue(store, delivery_id="delivery-2", digest="b" * 64)
+    assert again.job_id == first.job_id and again.created is False
+    assert store.claim_next(worker_id="w") is None
+
+
+def test_explicit_retry_spawns_only_once_per_completion(tmp_path):
+    """#2194: after a spawned incarnation completes posted, the next
+    explicit command spawns again from THAT row (each command is one
+    paid re-review, trusted-only) — but a replay of the same command
+    delivery still dedupes at the delivery-id gate."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    _complete_posted(store, first, {"comments": [{"path": "x.py", "body": "b"}]})
+    spawned = store.enqueue_review(
+        delivery_id="command:c1",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
+    )
+    # Exact replay of the same command delivery: duplicate, no twin.
+    replay = store.enqueue_review(
+        delivery_id="command:c1",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
+    )
+    assert replay.duplicate_delivery is True
+    assert replay.job_id == spawned.job_id
+    # The spawned incarnation completes posted with findings; a NEW
+    # explicit command spawns from it.
+    _complete_posted(
+        store, spawned, {"comments": [{"path": "y.py", "body": "b"}]}, marker="marker-2"
+    )
+    second = store.enqueue_review(
+        delivery_id="command:c2",
+        payload_sha256="d" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
+    )
+    assert second.created is True and second.job_id != spawned.job_id
+    claim = store.claim_next(worker_id="w")
+    assert claim is not None and claim.job_id == second.job_id
+
+
+def test_delivery_after_takeover_adopts_spawned_row(tmp_path):
+    """#2225: after a takeover spawn (no received_at-IS-NULL holder —
+    the spawn stamps the old row and the takeover row carries its
+    ramp origin), a redelivery must adopt the spawned incarnation,
+    not insert a third row for the head that would double-bill."""
+    import hashlib as _hashlib
+    import time as _time
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    takeover_delivery = "takeover:nonce-1"
+    takeover = store.enqueue_review(
+        delivery_id=takeover_delivery,
+        payload_sha256=_hashlib.sha256(takeover_delivery.encode()).hexdigest(),
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        spawn=True,
+        received_at=_time.time(),
+    )
+    assert takeover.created is True and takeover.job_id != first.job_id
+    again = _enqueue(store, delivery_id="delivery-2", digest="b" * 64)
+    assert again.job_id == takeover.job_id and again.created is False
+    # Tie-break (review round 2): even when the takeover row's
+    # created_at ties or steps BACKWARD behind the retired row's
+    # (same-tick spawn, clock adjustment #493), adoption must still
+    # pick the live incarnation — rowid insertion order, not the
+    # wall clock, defines "latest".
+    conn = sqlite3.connect(store.path)
+    conn.execute(
+        "UPDATE review_jobs SET created_at = created_at - 100000 WHERE job_id = ?",
+        (takeover.job_id,),
+    )
+    conn.commit()
+    conn.close()
+    adopted = _enqueue(store, delivery_id="delivery-3", digest="e" * 64)
+    assert adopted.job_id == takeover.job_id and adopted.created is False
+    conn = sqlite3.connect(store.path)
+    count = conn.execute(
+        "SELECT count(*) FROM review_jobs WHERE repo = 'owner/repo' AND number = 17"
+    ).fetchone()[0]
+    conn.close()
+    assert count == 2
+
+
 def test_enqueue_rejects_non_bool_explicit_retry(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     with pytest.raises(ValueError):

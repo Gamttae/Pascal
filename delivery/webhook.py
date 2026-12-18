@@ -11,6 +11,7 @@ import re
 import sqlite3
 from collections.abc import Mapping
 
+from engine.config import KNOWN_PROMPT_VERSIONS
 from engine.prompt import PROMPT_VERSION
 
 from .store import DeliveryConflict, DeliveryStore
@@ -181,6 +182,21 @@ def _response(status: int, value: str) -> tuple[int, dict[str, str]]:
     return status, {"status": value}
 
 
+def _queued_prompt_version() -> str:
+    """The operator-configured prompt version for intake jobs (#2277).
+
+    Webhook/GitLab intake has no Settings object, so read the same
+    REVIEW_PROMPT_VERSION env knob here (defaulting to the code
+    constant). An invalid value falls back to the constant so intake
+    stays available; the worker/server startup validation still reports
+    the misconfiguration.
+    """
+    configured = os.environ.get("REVIEW_PROMPT_VERSION", "")
+    if configured in KNOWN_PROMPT_VERSIONS:
+        return configured
+    return PROMPT_VERSION
+
+
 def handle_webhook(
     headers: Mapping[str, str],
     body: bytes,
@@ -318,7 +334,7 @@ def handle_webhook(
             number=number,
             head_sha=head_sha,
             installation_id=installation_id,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=_queued_prompt_version(),
             pass_mode="single",  # webhook deliveries default to single-pass
         )
     except DeliveryConflict:

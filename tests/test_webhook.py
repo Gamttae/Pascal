@@ -137,6 +137,18 @@ def test_allowed_installation_still_queues(tmp_path, monkeypatch):
     assert store.claim_next(worker_id="test") is not None
 
 
+def test_webhook_queues_configured_prompt_version_2277(tmp_path, monkeypatch):
+    """Regression #2277: REVIEW_PROMPT_VERSION must reach queued
+    webhook jobs instead of always stamping the code constant."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    monkeypatch.setenv("REVIEW_PROMPT_VERSION", "v15")
+    headers, raw = _request(_payload())
+    assert handle_webhook(headers, raw, SECRET, store) == (202, {"status": "queued"})
+    claim = store.claim_next(worker_id="test")
+    assert claim is not None
+    assert claim.prompt_version == "v15"
+
+
 def test_issue_comment_review_command_is_queued_for_worker(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     headers, raw = _request(_comment_payload(), event="issue_comment")

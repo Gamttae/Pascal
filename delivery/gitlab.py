@@ -35,12 +35,11 @@ import urllib.request
 from urllib.parse import quote, urlencode
 
 from engine.gate import path_skipped
-from engine.prompt import PROMPT_VERSION
 
 from .github import MAX_CONTENT_BYTES, _NoRedirectHandler, _read_bounded
 from .platform import PageBoundExceeded
 from .store import DeliveryConflict
-from .webhook import MAX_BODY_BYTES
+from .webhook import MAX_BODY_BYTES, _queued_prompt_version
 
 logger = logging.getLogger(__name__)
 
@@ -857,7 +856,7 @@ def handle_gitlab_webhook(headers, body: bytes, secret: str, store) -> tuple[int
             number=number,
             head_sha=head_sha,
             installation_id=project_id,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=_queued_prompt_version(),
             pass_mode="single",
         )
     except DeliveryConflict:

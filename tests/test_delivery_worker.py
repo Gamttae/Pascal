@@ -4894,8 +4894,10 @@ def test_worker_truncates_context_to_total_budget(tmp_path, monkeypatch):
 
 
 def test_worker_runs_review_with_queued_prompt_version(tmp_path, monkeypatch):
+    """A queued non-default known prompt version (e.g. v15) governs the
+    review even when the worker is configured for another version."""
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
-    _job(store)  # stamps PROMPT_VERSION, even if env defaults elsewhere
+    _job(store, prompt_version="v15")
     github = FakeGitHub()
     seen = {}
 
@@ -4907,7 +4909,7 @@ def test_worker_runs_review_with_queued_prompt_version(tmp_path, monkeypatch):
     worker = DeliveryWorker(
         store,
         cast(GitHubApp, github),
-        _settings(),
+        _settings(prompt_version=PROMPT_VERSION),
         budget_usd="0.01",
         max_completion_tokens=100,
     )
@@ -4915,7 +4917,40 @@ def test_worker_runs_review_with_queued_prompt_version(tmp_path, monkeypatch):
     result = worker.run_once(worker_id="test", now=time.time())
 
     assert result is not None and result["status"] == "dry_run"
-    assert seen["prompt_version"] == PROMPT_VERSION
+    assert seen["prompt_version"] == "v15"
+
+
+def test_worker_configured_prompt_version_applies_to_default_stamped_job_2277(
+    tmp_path, monkeypatch
+):
+    """Regression #2277: enqueue paths stamp the code PROMPT_VERSION as
+    a sentinel, so the worker's REVIEW_PROMPT_VERSION setting must
+    override it instead of being inert. The executed prompt and the
+    stored result metadata both record the resolved pin."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)  # default enqueue stamp == PROMPT_VERSION sentinel
+    github = FakeGitHub()
+    seen = {}
+
+    def capture_review(pr, settings, *, budget):
+        seen["prompt_version"] = settings.prompt_version
+        return _fake_review(store)(pr, settings, budget=budget)
+
+    monkeypatch.setattr("delivery.worker.review_pr", capture_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(prompt_version="v15"),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result is not None and result["status"] == "dry_run"
+    assert seen["prompt_version"] == "v15"
+    stored = store.get_review_result(job.job_id)
+    assert stored["result"]["prompt_version"] == "v15"
 
 
 def test_worker_prepends_summary_to_posted_review_body(tmp_path, monkeypatch):

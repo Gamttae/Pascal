@@ -2429,6 +2429,48 @@ def test_attempt_hold_blocks_the_incarnation_and_offers_the_head(tmp_path, monke
     assert attempt == "reserved"
 
 
+def test_run_once_recognizes_expired_handle_claim_after_budget_replace_2273(
+    tmp_path, monkeypatch
+):
+    """Regression #2273: _run_claimed replaces claim.budget_limit (None
+    -> Decimal) before _run_held records _handle_claim, so full JobClaim
+    equality in run_once's hold-expired guard was always False. The
+    guard must match by (job_id, lease_token): an expired handle
+    normalizes a late result to 'attempt timed out' and must not launch
+    the after-leash hand-on."""
+    from dataclasses import replace
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+    launched = []
+    monkeypatch.setattr(
+        worker,
+        "_launch_after_leash",
+        lambda claim, now, result: launched.append((claim.job_id, result)),
+    )
+
+    def fake_run_claimed(claim, current):
+        worker._handle_expired = True
+        worker._handle_claim = replace(claim, budget_limit=worker.budget_usd)
+        return {"job_id": claim.job_id, "status": "lease_lost"}
+
+    monkeypatch.setattr(worker, "_run_claimed", fake_run_claimed)
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result == {
+        "job_id": result["job_id"],
+        "status": "blocked",
+        "reason": "attempt timed out",
+    }
+    assert launched == []
+
+
 def test_run_once_duplicate_follow_up_clears_mark_and_claims_ready_2274(
     tmp_path,
 ):

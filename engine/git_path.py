@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 
+def _encode_utf8_tolerant(text: str) -> bytes:
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        return "".join(
+            "\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in text
+        ).encode("utf-8")
+
+
 def unquote_git_path(raw: str) -> str:
     """Unescape a git C-style quoted path (`"b/\\303\\251.txt"` → `b/é.txt`).
 
@@ -32,15 +41,15 @@ def unquote_git_path(raw: str) -> str:
                     # 377 is malformed. Keep it as literal text instead
                     # of letting bytearray.append raise ValueError on
                     # hostile/corrupt paths (#1936).
-                    out.extend(body[i:j].encode("utf-8"))
+                    out.extend(_encode_utf8_tolerant(body[i:j]))
                 i = j
             elif nxt in simple:
                 out.append(simple[nxt])
                 i += 2
             else:  # \" and \\ (and any other escaped char, taken literally)
-                out.extend(nxt.encode("utf-8"))
+                out.extend(_encode_utf8_tolerant(nxt))
                 i += 2
         else:
-            out.extend(ch.encode("utf-8"))
+            out.extend(_encode_utf8_tolerant(ch))
             i += 1
     return out.decode("utf-8", errors="replace")

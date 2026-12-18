@@ -900,9 +900,17 @@ class DeliveryWorker:
         renewal.start()
         try:
             result = self._run_claimed(claim, current)
-            if getattr(self, "_handle_expired", False) and (
-                getattr(self, "_handle_claim", None) == claim
-            ):
+            handle_claim = getattr(self, "_handle_claim", None)
+            # Compare the incarnation identity, not the whole JobClaim
+            # dataclass: _run_claimed replaces budget_limit on its copy
+            # before _run_held records the handle claim, so dataclass
+            # equality was always False (#2273).
+            handle_matches = (
+                handle_claim is not None
+                and handle_claim.job_id == claim.job_id
+                and handle_claim.lease_token == claim.lease_token
+            )
+            if getattr(self, "_handle_expired", False) and handle_matches:
                 # The hold retired the incarnation, not this result: its
                 # own thread already offered the head, so only the
                 # terminal status is left to publish.

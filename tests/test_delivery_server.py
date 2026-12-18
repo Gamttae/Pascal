@@ -1569,3 +1569,46 @@ def test_set_env_model_preserves_symlinked_env(tmp_path):
 
     assert link.is_symlink()
     assert real.read_text() == "REVIEW_MODEL=new-model\n"
+
+
+def test_server_sanitizes_unverified_delivery_header_in_handler_error_log(
+    tmp_path, caplog, monkeypatch
+):
+    """Regression #2252: the handler-error path logged the UNVERIFIED
+    X-GitHub-Delivery / X-Gitlab-Event-UUID header verbatim, so ANSI/NUL
+    bytes from an unauthenticated request reached the server log."""
+    import logging
+    import socket
+
+    import delivery.server as server_module
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated handler failure")
+
+    monkeypatch.setattr(server_module, "handle_webhook", boom)
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    server, _thread = _serve(store, SECRET, settings=_dashboard_settings())
+    try:
+        host, port = server.server_address[:2]
+        body = b'{"action":"opened"}'
+        with caplog.at_level(logging.ERROR, logger="delivery.server"):
+            with socket.create_connection((host, port), timeout=5) as sock:
+                sock.sendall(
+                    b"POST /github/webhook HTTP/1.1\r\n"
+                    b"Host: localhost\r\n"
+                    b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                    b"X-GitHub-Event: pull_request\r\n"
+                    b"X-GitHub-Delivery: dl\x1b[31mRED\x1b[0m\x00x\r\n"
+                    b"X-Hub-Signature-256: sha256=" + b"0" * 64 + b"\r\n"
+                    b"Connection: close\r\n\r\n" + body
+                )
+                sock.recv(4096)
+        messages = [
+            rec.getMessage() for rec in caplog.records if rec.name == "delivery.server"
+        ]
+        assert any("handler raised" in m for m in messages), messages
+        for m in messages:
+            assert "\x1b" not in m
+            assert "\x00" not in m
+    finally:
+        server.server_close()

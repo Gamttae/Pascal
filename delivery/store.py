@@ -1372,32 +1372,22 @@ class DeliveryStore:
                             "allow_draft",
                             "received_at",
                         ]
-                        # #1567: capture index SQL together with its
-                        # columns and skip any index that references a
-                        # column dropped by the rebuild — replaying it
-                        # raised OperationalError and wedged init forever.
-                        indexes = []
-                        for _index_row in conn.execute(
-                            "SELECT sql, name FROM sqlite_master "
-                            "WHERE type = 'index' AND tbl_name = 'review_jobs' "
-                            "AND sql IS NOT NULL"
-                        ):
-                            _index_sql, _index_name = _index_row[0], _index_row[1]
-                            _index_cols = [
-                                _r[2]
-                                for _r in conn.execute(
-                                    f"PRAGMA index_info({_index_name!r})"
-                                )
-                            ]
-                            if any(_col not in new_columns for _col in _index_cols):
-                                logger.warning(
-                                    "skipping legacy index %s during pass_mode "
-                                    "review_jobs rebuild: references column(s) "
-                                    "not in the rebuilt table",
-                                    _index_name,
-                                )
-                                continue
-                            indexes.append(_index_sql)
+                        # #1567: capture legacy index SQL and replay it
+                        # defensively — an index on a column dropped by
+                        # the rebuild (including partial-index WHERE
+                        # columns and expressions that index_info cannot
+                        # enumerate) raised OperationalError and wedged
+                        # init forever. index_info is not used as a
+                        # prefilter so expression indexes on rebuilt
+                        # columns are still restored.
+                        indexes = [
+                            _index_row[0]
+                            for _index_row in conn.execute(
+                                "SELECT sql FROM sqlite_master "
+                                "WHERE type = 'index' AND tbl_name = 'review_jobs' "
+                                "AND sql IS NOT NULL"
+                            )
+                        ]
                         columns = [
                             row[1]
                             for row in conn.execute("PRAGMA table_info(review_jobs)")
@@ -1612,7 +1602,14 @@ class DeliveryStore:
                             # on migrated DBs that fresh DBs lack.
                             if "uq_review_jobs_unique" in index_sql:
                                 continue
-                            conn.execute(index_sql)
+                            try:
+                                conn.execute(index_sql)
+                            except sqlite3.OperationalError as exc:
+                                logger.warning(
+                                    "skipping legacy review_jobs index during "
+                                    "pass_mode rebuild: %s",
+                                    exc,
+                                )
                     elif not needs_converge:
                         # #969: on the converge path the duplicate was
                         # just dropped and the table constraint already
@@ -1810,7 +1807,14 @@ class DeliveryStore:
                     for index_sql in indexes:
                         if "uq_review_results_marker" in index_sql:
                             continue
-                        conn.execute(index_sql)
+                        try:
+                            conn.execute(index_sql)
+                        except sqlite3.OperationalError as exc:
+                            logger.warning(
+                                "skipping legacy review_results index during "
+                                "rebuild: %s",
+                                exc,
+                            )
                 sa_row = conn.execute(
                     "SELECT sql FROM sqlite_master "
                     "WHERE type = 'table' AND name = 'spend_attempts'"
@@ -1869,7 +1873,14 @@ class DeliveryStore:
                         "ALTER TABLE spend_attempts_new RENAME TO spend_attempts"
                     )
                     for index_sql in indexes:
-                        conn.execute(index_sql)
+                        try:
+                            conn.execute(index_sql)
+                        except sqlite3.OperationalError as exc:
+                            logger.warning(
+                                "skipping legacy spend_attempts index during "
+                                "rebuild: %s",
+                                exc,
+                            )
                 fk_after = {
                     tuple(row) for row in conn.execute("PRAGMA foreign_key_check")
                 }

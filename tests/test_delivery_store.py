@@ -2862,6 +2862,13 @@ def test_pass_mode_rebuild_skips_index_on_dropped_extra_column_1567(tmp_path):
     conn = sqlite3.connect(path)
     conn.execute("ALTER TABLE review_jobs ADD COLUMN legacy_note TEXT")
     conn.execute("CREATE INDEX idx_legacy_note ON review_jobs(legacy_note)")
+    # #1567 review: partial-index WHERE columns and expressions are not
+    # visible to PRAGMA index_info — the replay itself must be defensive.
+    conn.execute(
+        "CREATE INDEX idx_partial_legacy ON review_jobs(state) "
+        "WHERE legacy_note IS NOT NULL"
+    )
+    conn.execute("CREATE INDEX idx_expr_repo ON review_jobs(lower(repo))")
     conn.commit()
     conn.close()
 
@@ -2880,6 +2887,8 @@ def test_pass_mode_rebuild_skips_index_on_dropped_extra_column_1567(tmp_path):
     conn.close()
     assert "legacy_note" not in columns
     assert "idx_legacy_note" not in indexes
+    assert "idx_partial_legacy" not in indexes
+    assert "idx_expr_repo" in indexes
     # Reopening is a no-op.
     DeliveryStore(path)
 

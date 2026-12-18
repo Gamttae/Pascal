@@ -1240,7 +1240,7 @@ def test_rules_payload_reports_truncation_like_contracts():
     # #2294/#2318: the invariant is on the NESTED serialized payload, so
     # keys, quotes, separators, escaping and the depth-1 indentation
     # count too — the old field-byte sum is no longer the contract.
-    nested = json.dumps({"review_rules": total}, ensure_ascii=True, indent=2)
+    nested = json.dumps({"review_rules": total}, ensure_ascii=False, indent=2)
     assert _utf8_len(nested) <= MAX_RULES_TOTAL_CHARS
     assert total
     assert [e.get("truncated") for e in total][-1] is True, "the tail entry must be cut"
@@ -1261,7 +1261,7 @@ def test_rules_payload_total_budget_bounds_the_serialized_payload_2294():
     assert payload
     # #2318: the assertion is on the NESTED value the prompt actually
     # ships, one indent level deeper than a standalone list.
-    nested = json.dumps({"review_rules": payload}, ensure_ascii=True, indent=2)
+    nested = json.dumps({"review_rules": payload}, ensure_ascii=False, indent=2)
     assert _utf8_len(nested) <= MAX_RULES_TOTAL_CHARS
     # A single small rule is untouched (no truncation flag).
     assert _rules_payload([{"source": "a.md", "text": "short"}]) == [
@@ -1700,6 +1700,50 @@ def test_utf8_budgets_tolerate_lone_surrogates_2093():
     assert patch.startswith("+")
     assert "\ud800" not in patch
     assert len(patch.encode("utf-8", "surrogatepass")) <= p.MAX_LINE_CHARS
+
+
+def test_prompt_user_payload_utf8_budget_not_ascii_escaped_2283():
+    """Regression #2283: the prompt payload was serialized with
+    ensure_ascii=True while every byte budget measured raw UTF-8, so CJK
+    rules shipped escaped ASCII (`中` -> 6 bytes) roughly double the
+    documented cap. The serializer must ship raw UTF-8 like the budgets
+    measure."""
+    import json
+
+    from engine.prompt import (
+        MAX_RULES_TOTAL_CHARS,
+        _utf8_len,
+        build_messages_v16,
+    )
+
+    rules = [{"source": f"r{i}.md", "text": "中" * 3000} for i in range(4)]
+    messages = build_messages_v16(
+        "t", "b", [{"filename": "a.py", "patch": "+x\n"}], rules=rules
+    )
+    user = messages[1]["content"]
+    assert "\\u4e2d" not in user
+    assert "中" in user
+    assert _utf8_len(user) <= MAX_RULES_TOTAL_CHARS + 2000
+    payload = json.loads(user.split("\n", 1)[1])
+    nested = json.dumps(
+        {"review_rules": payload["review_rules"]}, ensure_ascii=False, indent=2
+    )
+    assert _utf8_len(nested) <= MAX_RULES_TOTAL_CHARS
+
+
+def test_prompt_user_payload_replaces_lone_surrogates_2283():
+    """A lone surrogate cannot be UTF-8 encoded after ensure_ascii=False;
+    the prompt boundary replaces it with U+FFFD rather than raising on
+    the way to the provider."""
+    from engine.prompt import build_messages_v16
+
+    messages = build_messages_v16(
+        "t", "b", [{"filename": "a.py", "patch": "+x = '\ud800'\n"}]
+    )
+    user = messages[1]["content"]
+    assert "\ud800" not in user
+    assert "\ufffd" in user
+    user.encode("utf-8")
 
 
 def test_cap_line_chars_has_no_dead_source_parameter():

@@ -8,7 +8,7 @@ import threading
 import time
 from email.message import Message
 from typing import cast
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -1584,6 +1584,59 @@ def _repo_rules_worker(store, github, monkeypatch, captured):
         budget_usd="0.01",
         max_completion_tokens=100,
     )
+
+
+def test_transient_error_is_retried_after_a_minute_not_a_full_lease(
+    tmp_path, monkeypatch
+):
+    """Regression #1219: a transient failure returns retry_later but
+    used to leave the full 30-minute lease held, delaying the retry
+    (and any review) far beyond the backoff."""
+
+    class FlakyOnce(RepoRulesGitHub):
+        calls = 0
+
+        def list_pull_files(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise URLError("connection reset by peer")
+            return super().list_pull_files(*args, **kwargs)
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    captured = {}
+    worker = _repo_rules_worker(
+        store, FlakyOnce(files={}, listing=[]), monkeypatch, captured
+    )
+    start = time.time()
+
+    first = worker.run_once(worker_id="test", now=start)
+    assert first is not None and first["status"] == "retry_later"
+    assert worker.run_once(worker_id="test", now=start + 30) is None
+    second = worker.run_once(worker_id="test", now=start + 61)
+
+    assert second is not None and second["status"] == "dry_run"
+
+
+def test_retry_backoff_clamps_a_stale_now_to_the_wall_clock(tmp_path):
+    """Regression #1219 review: a `now` behind the wall clock must not set
+    lease_until in the past and skip the backoff into a tight loop."""
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+    claim = store.claim_next(worker_id="test", lease_seconds=1800)
+
+    worker._shorten_lease(claim, now=time.time() - 3600)
+
+    assert store.claim_next(worker_id="next", now=time.time() + 30) is None
+    assert store.claim_next(worker_id="next", now=time.time() + 61) is not None
 
 
 def test_worker_applies_repo_config_and_rules_from_base_sha(tmp_path, monkeypatch):

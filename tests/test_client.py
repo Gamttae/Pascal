@@ -1062,8 +1062,9 @@ def test_chat_reconciles_open_batches(tmp_path, monkeypatch):
 def test_legacy_chat_refuses_length_truncated_and_never_caches_it(
     tmp_path, monkeypatch
 ):
-    """Regression #995: legacy chat() must refuse finish_reason=length
-    and never cache/return the partial."""
+    """Regression #995/#1542: legacy chat() must refuse finish_reason=length,
+    never cache/return the partial, and not bill the same deterministic
+    truncation MAX_ATTEMPTS times on one route."""
     monkeypatch.chdir(tmp_path)
     fake_openai = types.ModuleType("openai")
     calls = {"n": 0}
@@ -1094,9 +1095,53 @@ def test_legacy_chat_refuses_length_truncated_and_never_caches_it(
     msgs = [{"role": "user", "content": "hi"}]
     with pytest.raises(Exception, match="truncated"):
         client_mod.chat(msgs, _settings(), "v1")
-    assert calls["n"] == 2  # retried, then refused
+    assert calls["n"] == 1  # #1542: deterministic truncation not retried
     key = cache.cache_key("m", "v1", None, msgs)
     assert cache.read(key) is None  # truncated text never cached
+
+
+def test_legacy_truncation_falls_through_each_route_once_1542(monkeypatch):
+    """Regression #1542: a truncated completion must not burn
+    MAX_ATTEMPTS per route; each route in the chain is sent once."""
+    fake_openai = types.ModuleType("openai")
+    calls = {"n": 0}
+
+    class _Completions:
+        def create(self, **kw):
+            calls["n"] += 1
+            return types.SimpleNamespace(
+                choices=[
+                    types.SimpleNamespace(
+                        finish_reason="length",
+                        message=types.SimpleNamespace(content='{"cut'),
+                    )
+                ]
+            )
+
+    class _FakeClient:
+        def __init__(self, **kw):
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+        def close(self):
+            pass
+
+    fake_openai.OpenAI = _FakeClient
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    monkeypatch.setattr(client_mod.time, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(client_mod, "MAX_ATTEMPTS", 3)
+    routes = (
+        Route(
+            provider="t", base_url="https://a.invalid/v1", api_key="k", models=("m",)
+        ),
+        Route(
+            provider="t", base_url="https://b.invalid/v1", api_key="k", models=("m",)
+        ),
+    )
+    with pytest.raises(Exception, match="truncated"):
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], _settings(routes=routes), "v1"
+        )
+    assert calls["n"] == 2  # one send per route, no per-route retry storm
 
 
 def test_spend_details_refuses_record_served_by_another_provider():

@@ -50,7 +50,7 @@ from engine.config import Settings
 from engine.git_path import unquote_git_path
 from engine.prompt import PROMPT_VERSION
 from engine.reviewer import review_pr
-from engine.schema import SEVERITIES, Comment
+from engine.schema import SEVERITIES, Comment, is_finite_number
 
 # Same order simple_review.py serializes Comment fields, minus reasoning
 # noise for the compact agent-loop output.
@@ -476,15 +476,10 @@ def apply_suggestions(
                 and "\r" not in c.suggestion
                 and isinstance(c.line, int)
                 and not isinstance(c.line, bool)
-                # #2269: the two remaining boundary fields — the set
-                # membership hashes `path` (a list/dict raises raw
-                # TypeError) and the sort key negates `confidence` (a
-                # str/None raises, a NaN silently mis-orders), so both
-                # are shape-guarded here where #2051 started.
+                # #2269/#2315: `is_finite_number` also guards against huge
+                # ints (`10**400`) that raise OverflowError in math.isfinite.
                 and isinstance(c.path, str)
-                and isinstance(c.confidence, (int, float))
-                and not isinstance(c.confidence, bool)
-                and math.isfinite(c.confidence)
+                and is_finite_number(c.confidence)
                 and c.path in allowed_paths
             )
         ),

@@ -731,17 +731,29 @@ def _context_allocation_with_texts(files: list[dict], total_chars: int):
     return line_caps, caps, texts
 
 
+_RULES_PAYLOAD_KEY = "review_rules"
+
+
+def _rules_nested_len(payload: list) -> int:
+    """Bytes of the `review_rules` value inside the actual prompt payload."""
+    return _utf8_len(
+        json.dumps({_RULES_PAYLOAD_KEY: payload}, ensure_ascii=True, indent=2)
+    )
+
+
 def _json_entry_bytes(entry: dict) -> int:
-    """UTF-8 bytes `entry` occupies as one element of the indent=2 list.
+    """UTF-8 bytes `entry` adds as the FIRST element of the nested
+    `review_rules` value.
 
     The prompt serializer is `json.dumps(payload, ensure_ascii=True,
-    indent=2)`. Rendering the entry inside a one-element list measures
-    its real in-list bytes — keys, quotes, escaping and the nested
-    indentation the list dump adds (a standalone entry dump is 2 spaces
-    shallower on every line, which under-counted #2294 by 20+ bytes per
-    entry). The list framing "[" + newline ... newline + "]" is 4 bytes.
+    indent=2)` with the rules one level down, so every line of the
+    entry costs two extra bytes at that depth (#2318 — the standalone
+    depth-0 measure #2294 used undercounted by 2 per line, shipping
+    ~1.5k bytes over the cap). Measuring inside the nested value is
+    exact, keys/quotes/escaping included; a later element costs 2 more
+    for its `"," + newline` separator, which the caller reserves.
     """
-    return _utf8_len(json.dumps([entry], ensure_ascii=True, indent=2)) - 4
+    return _rules_nested_len([entry]) - _rules_nested_len([])
 
 
 def _rules_payload(rules: list | None) -> list[dict]:
@@ -773,12 +785,13 @@ def _rules_payload(rules: list | None) -> list[dict]:
     # non-iterable must degrade to [] like absent input, never raise.
     if not isinstance(rules, (list, tuple)):
         return []
-    payload = []
-    # #2294: running total of the SERIALIZED payload in bytes. An
-    # indent=2 list is "[" + newline + elements joined by ",\n" +
-    # newline + "]": 2 bytes of closing framing at the low end, and each
-    # appended element pays `_json_entry_bytes` + its 2-byte separator.
-    total = 2
+    # The serialized budget (#2294) is measured where the rules actually
+    # ship: the nested `review_rules` value of the indent=2 prompt
+    # payload, one level deeper than a standalone list (#2318). Start
+    # from that value's empty framing and add each element's nested
+    # bytes plus the `"," + newline` separator a later element adds.
+    payload: list[dict] = []
+    total = _rules_nested_len(payload)
     for rule in rules:
         if total >= MAX_RULES_TOTAL_CHARS:
             break
@@ -833,6 +846,11 @@ def _rules_payload(rules: list | None) -> list[dict]:
         # 24k field-only budget).
         # "[\n" + "\n]" framing, plus each element's ",\n" separator.
         room = MAX_RULES_TOTAL_CHARS - total - 2
+        if payload:
+            # A later element carries its "," + newline separator, so the
+            # fit reserves it — the fitted cost and the final cost are
+            # then the same measure.
+            room -= 2
         if room <= 0:
             break
         entry["text"] = ""

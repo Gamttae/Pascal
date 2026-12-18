@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import threading
 import time
+from contextlib import closing
 from email.message import Message
 from typing import cast
 from urllib.error import HTTPError, URLError
@@ -2318,6 +2319,8 @@ def test_worker_blocks_deterministic_budget_refusals_before_send(
         ("unknown pass mode", True),
         ("unknown pass mode: 'bogus'", True),
         ("GitHub rejected review POST (HTTP 422)", True),
+        ("diff exceeds supported size bound: PR exceeds the 3000-file bound", True),
+        ("review history exceeds supported size bound: too many reviews", True),
         # Transport/config blocks: the head is handed on.
         ("attempt timed out", False),
         ("route refused every send before it was dispatched", False),
@@ -7475,6 +7478,237 @@ def test_reconcile_examined_cap_bounds_heads_per_pass(tmp_path):
     assert worker._last_reconcile_at is not None
 
 
+def test_worker_blocks_deterministically_on_pagination_bound_in_list_files(
+    tmp_path, monkeypatch
+):
+    """Regression #1803: a pagination-bound overflow from
+    list_pull_files is permanent for the head — block on the first
+    attempt naming the cause instead of burning every attempt as a
+    transient retry_later."""
+    from delivery.platform import PageBoundExceeded
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+
+    class BoundGitHub(FakeGitHub):
+        def list_pull_files(self, repo, number, installation_id, skip_globs=()):
+            raise PageBoundExceeded(
+                "pull request exceeds the supported 3000-file page bound"
+            )
+
+    github = BoundGitHub()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "blocked", result
+    assert "3000-file page bound" in result.get("reason", ""), result
+    assert job.job_id
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "blocked"
+    assert "3000-file page bound" in stored["reason"]
+    assert store.claim_next(worker_id="next") is None
+
+
+def test_pagination_bound_list_files_conflict_uses_retry_path(tmp_path, monkeypatch):
+    """#1803 review: a SpendSettlementConflict saving the blocked result
+    from the list_pull_files bound handler must not finish the job blocked
+    without a persisted reason — propagate to the retry path instead."""
+    from delivery.platform import PageBoundExceeded
+    from delivery.store import SpendSettlementConflict
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+
+    class BoundGitHub(FakeGitHub):
+        def list_pull_files(self, repo, number, installation_id, skip_globs=()):
+            raise PageBoundExceeded(
+                "pull request exceeds the supported 3000-file page bound"
+            )
+
+    def conflicting_save(*args, **kwargs):
+        raise SpendSettlementConflict("review result is immutable")
+
+    monkeypatch.setattr(store, "save_review_result", conflicting_save)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, BoundGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "bound_conflict", result
+    assert "3000-file page bound" in result.get("reason", ""), result
+    assert "review result is immutable" in result.get("reason", ""), result
+    with closing(store._connect()) as conn:
+        state = conn.execute(
+            "SELECT state FROM review_jobs WHERE job_id = ?", (result["job_id"],)
+        ).fetchone()[0]
+    assert state == "failed"
+    assert store.claim_next(worker_id="next") is None
+
+
+def test_worker_blocks_deterministically_on_pagination_bound_in_list_reviews(
+    tmp_path, monkeypatch
+):
+    """Regression #1803: a review-list bound overflow during the post
+    preflight is permanent — block deterministically with the reason
+    persisted, never retry_later forever."""
+    from delivery.platform import PageBoundExceeded
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = FakeGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    now = time.time()
+    first = worker.run_once(worker_id="first", now=now)
+    assert first is not None and first["status"] == "post_uncertain", first
+    assert store.get_review_result(job.job_id)["state"] == "posting"
+
+    def bounded_reviews(repo, number, installation_id):
+        raise PageBoundExceeded(
+            "pull request exceeds the supported 3000-review page bound"
+        )
+
+    github.list_reviews = bounded_reviews
+    second = worker.run_once(worker_id="second", now=now + 11)
+    assert second is not None and second["status"] == "blocked", second
+    assert "3000-review page bound" in second.get("reason", "")
+    assert store.get_review_result(job.job_id)["state"] == "blocked"
+    assert store.claim_next(worker_id="next", now=now + 12) is None
+
+
+def test_pagination_bound_block_conflict_uses_retry_path(tmp_path, monkeypatch):
+    """#1803 review: a SpendSettlementConflict from block_review_result in
+    the list_reviews bound handler must not claim a deterministic block
+    while the store says otherwise — propagate to the existing retry
+    path and leave the stored state unchanged."""
+    from delivery.platform import PageBoundExceeded
+    from delivery.store import SpendSettlementConflict
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = FakeGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    now = time.time()
+    first = worker.run_once(worker_id="first", now=now)
+    assert first is not None and first["status"] == "post_uncertain", first
+    assert store.get_review_result(job.job_id)["state"] == "posting"
+
+    def bounded_reviews(repo, number, installation_id):
+        raise PageBoundExceeded(
+            "pull request exceeds the supported 3000-review page bound"
+        )
+
+    def conflicting_block(*args, **kwargs):
+        raise SpendSettlementConflict("review result cannot be blocked")
+
+    github.list_reviews = bounded_reviews
+    monkeypatch.setattr(store, "block_review_result", conflicting_block)
+    second = worker.run_once(worker_id="second", now=now + 11)
+    assert second is not None and second["status"] == "bound_conflict", second
+    assert "3000-review page bound" in second.get("reason", ""), second
+    assert "review result cannot be blocked" in second.get("reason", ""), second
+    assert store.get_review_result(job.job_id)["state"] == "posting"
+    with closing(store._connect()) as conn:
+        state = conn.execute(
+            "SELECT state FROM review_jobs WHERE job_id = ?", (job.job_id,)
+        ).fetchone()[0]
+    assert state == "failed"
+    assert store.claim_next(worker_id="next", now=now + 12) is None
+
+
+def test_pagination_bound_missing_result_row_is_terminal(tmp_path, monkeypatch):
+    """#1803 review: block_review_result raises KeyError when no result row
+    exists; the list_reviews bound handler must catch it too instead of
+    escaping to retry_later."""
+    from delivery.platform import PageBoundExceeded
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    github = FakeGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    now = time.time()
+    first = worker.run_once(worker_id="first", now=now)
+    assert first is not None and first["status"] == "post_uncertain", first
+
+    def bounded_reviews(repo, number, installation_id):
+        raise PageBoundExceeded("pull request exceeds the supported page bound")
+
+    def missing_block(*args, **kwargs):
+        raise KeyError("review result does not exist")
+
+    github.list_reviews = bounded_reviews
+    monkeypatch.setattr(store, "block_review_result", missing_block)
+    second = worker.run_once(worker_id="second", now=now + 11)
+    assert second is not None and second["status"] == "bound_conflict", second
+    assert "page bound" in second.get("reason", ""), second
+    assert store.claim_next(worker_id="next", now=now + 12) is None
+
+
+def test_pagination_bound_reason_is_capped_at_store_limit(tmp_path, monkeypatch):
+    """#1803 review: a long adapter message must not push the persisted
+    reason past the store's 2000-char limit (which raises ValueError and
+    falls back to retry_later instead of blocking)."""
+    from delivery.platform import PageBoundExceeded
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+
+    class BoundGitHub(FakeGitHub):
+        def list_pull_files(self, repo, number, installation_id, skip_globs=()):
+            raise PageBoundExceeded("x" * 5000)
+
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, BoundGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "blocked", result
+    assert len(result.get("reason", "")) <= 2000
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "blocked"
+    assert len(stored["reason"]) <= 2000
+
+
 def test_reconcile_survives_corrupt_mixed_installation_ids(
     tmp_path, monkeypatch, caplog
 ):
@@ -7749,3 +7983,42 @@ def test_reconcile_survives_has_other_prompt_version_jobs_failure(
     finally:
         conn.close()
     assert rows == [(100,)]
+
+
+def test_pagination_bound_list_files_blocks_existing_result_row(tmp_path, monkeypatch):
+    """#1803 review: on reclaim with an existing stored result, the
+    list_pull_files bound handler blocks that row via the idempotent
+    block path instead of always conflicting into bound_conflict."""
+    from delivery.platform import PageBoundExceeded
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    marker = f"<!-- pascal:{job.job_id} -->"
+
+    class BoundGitHub(FakeGitHub):
+        def list_pull_files(self, repo, number, installation_id, skip_globs=()):
+            # Simulate a concurrent writer storing a result row while
+            # this attempt is in flight: the bound handler must block
+            # the existing row rather than conflicting into bound_conflict.
+            store.save_review_result(
+                job.job_id, marker, {"comments": [], "outcome": "ready"}, state="ready"
+            )
+            raise PageBoundExceeded(
+                "pull request exceeds the supported 3000-file page bound"
+            )
+
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, BoundGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "blocked", result
+    assert "3000-file page bound" in result.get("reason", ""), result
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "blocked"
+    assert "3000-file page bound" in stored["reason"]
+    assert store.claim_next(worker_id="next") is None

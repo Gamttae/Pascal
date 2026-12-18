@@ -3470,6 +3470,7 @@ class DeliveryStore:
         result: dict,
         *,
         state: str = "ready",
+        reason: str | None = None,
     ) -> bool:
         """Persist an immutable review result before dry-run or any GitHub POST."""
         if not isinstance(marker, str) or not marker or len(marker) > 256:
@@ -3480,6 +3481,10 @@ class DeliveryStore:
             # #853: isinstance first — `x not in {...}` hashes x, so an
             # unhashable state raised raw TypeError, not ValueError.
             raise ValueError("initial result state must be ready, dry_run, or blocked")
+        if reason is not None and (
+            not isinstance(reason, str) or not reason.strip() or len(reason) > 2000
+        ):
+            raise ValueError("blocking reason must be a non-empty string")
         if not isinstance(job_id, str):
             raise KeyError("unknown review job")
         result_json = _dumps_json(result)
@@ -3495,19 +3500,20 @@ class DeliveryStore:
             ):
                 raise KeyError("unknown review job")
             prior = conn.execute(
-                "SELECT marker, result_json, state FROM review_results WHERE job_id = ?",
+                "SELECT marker, result_json, state, reason FROM review_results "
+                "WHERE job_id = ?",
                 (job_id,),
             ).fetchone()
             if prior:
-                if prior == (marker, result_json, state):
+                if prior == (marker, result_json, state, reason):
                     conn.commit()
                     return False
                 raise SpendSettlementConflict("review result is immutable")
             conn.execute(
                 "INSERT INTO review_results "
-                "(job_id, marker, result_json, state, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (job_id, marker, result_json, state, now, now),
+                "(job_id, marker, result_json, state, reason, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (job_id, marker, result_json, state, reason, now, now),
             )
             conn.commit()
             return True
@@ -3716,7 +3722,12 @@ class DeliveryStore:
             conn.close()
 
     def block_review_result(self, job_id: str, marker: str, reason: str) -> bool:
-        """Permanently prevent a second POST after an unresolved outcome."""
+        """Permanently prevent a second POST after an unresolved outcome.
+
+        ``reason`` must be byte-stable across attempts: a reclaim repeating
+        the block is idempotent only when it passes the exact same string;
+        any difference is a conflict (see #1803 review).
+        """
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
             raise ValueError("blocking reason is required")
         if not isinstance(job_id, str):
@@ -3732,9 +3743,17 @@ class DeliveryStore:
                 raise KeyError("review result does not exist")
             if row[0] != marker:
                 raise SpendSettlementConflict("review marker does not match")
-            if row[1] == "blocked" and row[2] == reason:
-                conn.commit()
-                return False
+            if row[1] == "blocked":
+                # Idempotent only for the same reason: a lease-lost worker
+                # may re-run the same block on reclaim. A different reason
+                # is a real conflict — the caller must not silently keep
+                # the stale cause (#1803 review).
+                if row[2] == reason:
+                    conn.commit()
+                    return False
+                raise SpendSettlementConflict(
+                    "review result is already blocked with a different reason"
+                )
             if row[1] not in {"ready", "posting"}:
                 raise SpendSettlementConflict("review result cannot be blocked")
             conn.execute(

@@ -2280,6 +2280,25 @@ def test_ambiguous_post_can_be_blocked_without_becoming_retryable(tmp_path):
     )
 
 
+def test_block_review_result_on_already_blocked_row_is_idempotent(tmp_path):
+    """#1803 review: a reclaim after lease loss may repeat the SAME block;
+    it stays blocked and returns False. A DIFFERENT reason is a conflict
+    the caller can detect instead of silently keeping the stale cause."""
+    from delivery.store import SpendSettlementConflict
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.save_review_result(
+        job.job_id, "marker-1", {"comments": []}, state="blocked", reason="first"
+    )
+    assert store.block_review_result(job.job_id, "marker-1", "first") is False
+    with pytest.raises(SpendSettlementConflict):
+        store.block_review_result(job.job_id, "marker-1", "different reason")
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "blocked"
+    assert stored["reason"] == "first"
+
+
 def test_worker_heartbeat_fresh_and_stale(tmp_path):
     """Regression #568: a dead worker must be detectable — the store
     carries the worker's last-seen timestamp, and liveness flips from
@@ -5814,3 +5833,31 @@ def test_claim_next_survives_corrupt_repo_column(tmp_path):
     assert claim is not None
     assert isinstance(claim.repo, str) and "\ufffd" in claim.repo
     assert isinstance(claim.job_id, str)
+
+
+def test_save_review_result_idempotency_includes_reason(tmp_path):
+    """#1803 review: repeating the SAME blocked save (same reason) stays
+    idempotent; a differing or missing reason is a conflict."""
+    from delivery.store import SpendSettlementConflict
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    result = {"comments": []}
+    assert (
+        store.save_review_result(
+            job.job_id, "marker-1", result, state="blocked", reason="bound"
+        )
+        is True
+    )
+    assert (
+        store.save_review_result(
+            job.job_id, "marker-1", result, state="blocked", reason="bound"
+        )
+        is False
+    )
+    with pytest.raises(SpendSettlementConflict):
+        store.save_review_result(
+            job.job_id, "marker-1", result, state="blocked", reason="other"
+        )
+    with pytest.raises(SpendSettlementConflict):
+        store.save_review_result(job.job_id, "marker-1", result, state="blocked")

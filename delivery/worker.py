@@ -47,7 +47,7 @@ from engine.budget import (
 )
 from .github import GitHubApp
 from .gitlab import GitLabClient
-from .platform import DeliveryClient
+from .platform import DeliveryClient, PageBoundExceeded
 from .webhook import allowed_installations
 from engine.providers import OverBudgetError, UnpriceableRoute
 from .review_payload import build_inline_comments
@@ -249,8 +249,17 @@ _NOT_HANDED_ON_REASONS = frozenset(
         "spend breach",
         "unpriceable route",
         "spend attempt unsettled",
+        # #1803: pagination-bound overflows are permanent per head —
+        # a fresh review would hit the same bound.
+        "diff exceeds supported size bound",
+        "review history exceeds supported size bound",
     }
 )
+# Worker-level terminal result for the permanent pagination-bound
+# store-conflict path (#1803). The job row is finished `failed`; this
+# distinct status (not `blocked`, so the #2101 hand-on never picks it
+# up) lets _post_result_status post exactly one bound reason.
+_BOUND_CONFLICT_STATUS = "bound_conflict"
 
 
 _MAX_POLL_SECONDS = 3600.0
@@ -2284,6 +2293,10 @@ class DeliveryWorker:
             reason = result.get("reason")
             detail = f": {reason}" if isinstance(reason, str) and reason else ""
             self._post_review_status(claim, "failure", f"Pascal review blocked{detail}")
+        elif status == _BOUND_CONFLICT_STATUS:
+            reason = result.get("reason")
+            detail = f": {reason}" if isinstance(reason, str) and reason else ""
+            self._post_review_status(claim, "failure", f"Pascal review blocked{detail}")
         elif status == "skipped":
             self._post_review_status(
                 claim, "success", "Pascal review skipped by repo config"
@@ -2503,12 +2516,79 @@ class DeliveryWorker:
             claim, pull, repo_config
         )
         self._poll_reaction_feedback(claim)
-        files = self.github.list_pull_files(
-            claim.repo,
-            claim.number,
-            claim.installation_id,
-            skip_globs=repo_config.skip_paths,
-        )
+        try:
+            files = self.github.list_pull_files(
+                claim.repo,
+                claim.number,
+                claim.installation_id,
+                skip_globs=repo_config.skip_paths,
+            )
+        except PageBoundExceeded as exc:
+            # #1803: a pagination-bound overflow is permanent for this
+            # head — the same read can never shrink below the bound.
+            # Block on the first attempt naming the cause instead of
+            # burning every attempt as a transient retry_later.
+            reason = f"diff exceeds supported size bound: {exc}"[:2000]
+            marker = f"<!-- pascal:{claim.job_id} -->"
+            try:
+                try:
+                    self.store.save_review_result(
+                        claim.job_id,
+                        marker,
+                        {
+                            "repo": claim.repo,
+                            "number": claim.number,
+                            "head_sha": claim.head_sha,
+                            "prompt_version": claim.prompt_version,
+                            "summary": "",
+                            "comments": [],
+                            "rejected_comments": [],
+                            "outcome": "blocked",
+                        },
+                        state="blocked",
+                        reason=reason,
+                    )
+                except (SpendSettlementConflict, KeyError) as save_conflict:
+                    # A reclaim after lease loss (or a concurrent writer)
+                    # may already have stored a result row (ready/posting/
+                    # blocked): block that row through the idempotent path
+                    # instead of treating the conflict as terminal
+                    # (#1803 review). Doing the save first avoids a
+                    # check-then-act race between the two calls.
+                    try:
+                        self.store.block_review_result(claim.job_id, marker, reason)
+                    except KeyError:
+                        # No row exists for this job (e.g. the marker
+                        # belongs to another job, or a KeyError from the
+                        # save itself): the original failure is the real
+                        # cause and the outer handler must finish the job
+                        # terminally, not escape as a transient retry
+                        # (#1803 review).
+                        raise save_conflict
+            except (SpendSettlementConflict, KeyError) as conflict:
+                # #1803 review: a conflict means the stored result cannot
+                # truthfully be marked blocked. The condition is permanent
+                # (the page bound never shrinks), so falling through to
+                # the generic retry path would burn every attempt and
+                # dead-letter with no cause. Finish the job failed with
+                # the conflict + bound in the reason; the stored result
+                # stays untouched so the store and job never disagree.
+                logger.warning(
+                    "pagination-bound block conflict for %s: %s",
+                    claim.job_id,
+                    conflict,
+                )
+                failure = f"{reason} (block conflict: {conflict})"
+                if not self._finish(claim, now=now, state="failed"):
+                    return {"job_id": claim.job_id, "status": "lease_lost"}
+                return {
+                    "job_id": claim.job_id,
+                    "status": _BOUND_CONFLICT_STATUS,
+                    "reason": failure,
+                }
+            if not self._finish(claim, now=now, state="blocked"):
+                return {"job_id": claim.job_id, "status": "lease_lost"}
+            return {"job_id": claim.job_id, "status": "blocked", "reason": reason}
         if not isinstance(files, list):
             raise ValueError("invalid pull request file response")
         if repo_config.skip_paths:
@@ -3272,6 +3352,35 @@ class DeliveryWorker:
             remote_reviews = self.github.list_reviews(
                 claim.repo, claim.number, claim.installation_id
             )
+        except PageBoundExceeded as exc:
+            # #1803: a review-list bound overflow is permanent for this
+            # PR — block deterministically instead of retrying forever.
+            reason = f"review history exceeds supported size bound: {exc}"[:2000]
+            try:
+                self.store.block_review_result(claim.job_id, marker, reason)
+            except (SpendSettlementConflict, KeyError) as conflict:
+                # #1803 review: a marker/state/reason conflict means the
+                # stored result cannot truthfully be marked blocked. The
+                # review-list bound is permanent for this PR, so do not
+                # fall through to retry_later (burning every attempt);
+                # finish the job failed naming the bound and conflict
+                # while leaving the stored result untouched.
+                logger.warning(
+                    "pagination-bound block conflict for %s: %s",
+                    claim.job_id,
+                    conflict,
+                )
+                failure = f"{reason} (block conflict: {conflict})"
+                if not self._finish(claim, now=now, state="failed"):
+                    return {"job_id": claim.job_id, "status": "lease_lost"}
+                return {
+                    "job_id": claim.job_id,
+                    "status": _BOUND_CONFLICT_STATUS,
+                    "reason": failure,
+                }
+            if not self._finish(claim, now=now, state="blocked"):
+                return {"job_id": claim.job_id, "status": "lease_lost"}
+            return {"job_id": claim.job_id, "status": "blocked", "reason": reason}
         except Exception as exc:  # noqa: BLE001 — a read-only fetch can retry safely
             logger.warning("review post preflight deferred (%s)", type(exc).__name__)
             return {"job_id": claim.job_id, "status": "retry_later"}

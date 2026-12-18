@@ -6143,3 +6143,24 @@ def test_save_review_result_idempotency_includes_reason(tmp_path):
         )
     with pytest.raises(SpendSettlementConflict):
         store.save_review_result(job.job_id, "marker-1", result, state="blocked")
+
+
+def test_save_posted_review_result_rejects_int64_overflow(tmp_path):
+    """Regression #2325: review_id > INT64_MAX must raise ValueError at the
+    boundary instead of SQLite OverflowError during INSERT."""
+    from delivery.store import _SQLITE_INT64_MAX
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    for bad_id in (_SQLITE_INT64_MAX + 1, 10**40):
+        with pytest.raises(ValueError, match="review_id must be a positive integer"):
+            store.save_posted_review_result(
+                job.job_id, "marker-overflow", {"x": 1}, bad_id
+            )
+
+    assert (
+        store.save_posted_review_result(
+            job.job_id, "marker-ok", {"x": 1}, _SQLITE_INT64_MAX
+        )
+        is True
+    )

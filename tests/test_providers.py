@@ -2121,6 +2121,20 @@ def test_check_rate_refuses_non_finite_rate_and_cap():
         providers.check_rate(3e-6, cap)
 
 
+def test_check_rate_huge_int_rate_and_cap_1574():
+    """Regression #1574: huge ints overflow math.isfinite and leaked raw
+    OverflowError instead of the #861 refusal. Both sides refuse with
+    OverBudgetError, consistent with the float inf/NaN policy (a huge
+    int cap is effectively +inf and must not silently disable the gate)."""
+    huge = 10**400
+    with pytest.raises(providers.OverBudgetError):
+        providers.check_rate(huge, 1.0)
+    with pytest.raises(providers.OverBudgetError):
+        providers.check_rate(huge, huge)
+    with pytest.raises(providers.OverBudgetError):
+        providers.check_rate(1.0, huge)
+
+
 def test_canonical_model_slug_returns_stripped_slug(monkeypatch):
     """Regression #863: canonical_model_slug returned a
     whitespace-padded canonical slug verbatim, so a clean

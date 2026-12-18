@@ -709,11 +709,23 @@ def check_rate(rate: float | None, max_rate: float | None) -> None:
     """
     if rate is None or max_rate is None:
         return
-    if not math.isfinite(rate):
+    try:
+        rate_finite = math.isfinite(rate)
+    except OverflowError:
+        # #1574: a huge int overflows float(); it exceeds any finite cap.
+        rate_finite = False
+    if not rate_finite:
         raise OverBudgetError(
             f"cheapest blended rate {rate!r} is not finite — refusing"
         )
-    if not math.isfinite(max_rate):
+    try:
+        cap_finite = math.isfinite(max_rate)
+    except OverflowError:
+        # #1574 review: a huge int cap is effectively +inf, matching a
+        # non-finite float cap — both refuse (#861 fail-closed policy),
+        # so a misconfigured cap can never silently disable the gate.
+        cap_finite = False
+    if not cap_finite:
         raise OverBudgetError(
             f"MAX_BLENDED_RATE cap {max_rate!r} is not finite — refusing"
         )

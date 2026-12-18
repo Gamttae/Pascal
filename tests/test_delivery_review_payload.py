@@ -190,9 +190,7 @@ def test_to_comment_long_suggestion_posts_through_build_inline_comments():
     files = [{"filename": "a.py", "patch": "@@ -1,2 +1,3 @@\n ctx\n+new\n"}]
     valid, rejected = build_inline_comments([c], files)
     assert rejected == []
-    assert valid[0]["body"].endswith(
-        "\n\n```suggestion\n" + long_suggestion + "\n```"
-    )
+    assert valid[0]["body"].endswith("\n\n```suggestion\n" + long_suggestion + "\n```")
 
 
 def test_build_inline_comments_strips_bracket_from_category():

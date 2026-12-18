@@ -452,9 +452,7 @@ def test_shutdown_drains_inflight_handler_bounded(monkeypatch):
             finally:
                 finished.set()
 
-    server = server_module._DeliveryHTTPServer(
-        ("127.0.0.1", 0), SlowHandler
-    )
+    server = server_module._DeliveryHTTPServer(("127.0.0.1", 0), SlowHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -1443,12 +1441,18 @@ def test_server_sanitizes_control_chars_in_logged_requestline(tmp_path, caplog):
         host, port = server.server_address[:2]
         with caplog.at_level(logging.INFO, logger="delivery.server"):
             with socket.create_connection((host, port), timeout=5) as sock:
-                sock.sendall(b"GET /\x1b[31mRED\x1b[0m HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                sock.sendall(
+                    b"GET /\x1b[31mRED\x1b[0m HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                )
                 sock.recv(4096)
             with socket.create_connection((host, port), timeout=5) as sock:
-                sock.sendall(b"BAD\x00METHOD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                sock.sendall(
+                    b"BAD\x00METHOD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                )
                 sock.recv(4096)
-        messages = [rec.getMessage() for rec in caplog.records if rec.name == "delivery.server"]
+        messages = [
+            rec.getMessage() for rec in caplog.records if rec.name == "delivery.server"
+        ]
         assert any("RED" in m for m in messages)
         assert any("BAD" in m for m in messages)
         for m in messages:

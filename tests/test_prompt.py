@@ -350,9 +350,11 @@ def test_rules_payload_object_shape_runs_same_validation_as_dict():
         "paths": "x" * 200_000,
         "severity": ["major"],
     }
-    assert _rules_payload([FakeRule(hostile)]) == _rules_payload([hostile]) == [
-        {"source": "r.md", "text": "hi"}
-    ]
+    assert (
+        _rules_payload([FakeRule(hostile)])
+        == _rules_payload([hostile])
+        == [{"source": "r.md", "text": "hi"}]
+    )
     # #2107: paths are charged to the 24k total budget, so use a path
     # set that fits after capping (each glob capped to 500 chars).
     capped = {
@@ -697,9 +699,7 @@ def test_context_allocation_over_budget_water_fill_and_remainder_fallback():
     from engine.prompt import _context_allocation_with_texts
 
     counts = [1034, 1209, 696, 1143, 922, 1331]
-    files = [
-        {"path": f"f{i}.py", "context": "c" * n} for i, n in enumerate(counts)
-    ]
+    files = [{"path": f"f{i}.py", "context": "c" * n} for i, n in enumerate(counts)]
     line_caps, caps, _texts = _context_allocation_with_texts(files, 6000)
     assert line_caps == [1] * len(counts)
     # Pre-fallback caps are [1021, 1110, 696, 1077, 922, 1172] with 2
@@ -872,9 +872,7 @@ def test_checklist_and_expert_builders_carry_update_diff():
     assert _payload(checklist_msgs[1]["content"])["update_diff"] == [
         {"path": "src/a.py", "patch": "@@ -1 +1 @@\n-x\n+y"}
     ]
-    expert_msgs = build_messages_expert(
-        "t", "b", files, "security", update_diff=update
-    )
+    expert_msgs = build_messages_expert("t", "b", files, "security", update_diff=update)
     assert _payload(expert_msgs[1]["content"])["update_diff"] == [
         {"path": "src/a.py", "patch": "@@ -1 +1 @@\n-x\n+y"}
     ]
@@ -1182,9 +1180,9 @@ def test_rules_payload_rejects_non_string_fields():
     assert _rules_payload([{"source": "r.md", "text": "ok", "severity": 5}]) == [
         {"source": "r.md", "text": "ok"}
     ]
-    assert _rules_payload(
-        [{"source": "r.md", "text": "ok", "severity": 10**5000}]
-    ) == [{"source": "r.md", "text": "ok"}]
+    assert _rules_payload([{"source": "r.md", "text": "ok", "severity": 10**5000}]) == [
+        {"source": "r.md", "text": "ok"}
+    ]
 
 
 def test_rules_payload_caps_text_per_entry_and_total():
@@ -1225,15 +1223,15 @@ def test_rules_payload_reports_truncation_like_contracts():
     assert _rules_payload([{"source": "a.md", "text": "short"}]) == [
         {"source": "a.md", "text": "short"}
     ]
-    assert _rules_payload(
-        [{"source": "a.md", "text": "short", "truncated": True}]
-    ) == [{"source": "a.md", "text": "short", "truncated": True}]
+    assert _rules_payload([{"source": "a.md", "text": "short", "truncated": True}]) == [
+        {"source": "a.md", "text": "short", "truncated": True}
+    ]
     assert _rules_payload(
         [{"source": "a.md", "text": "short", "truncated": "yes"}]
     ) == [{"source": "a.md", "text": "short"}]
-    assert _rules_payload(
-        [Rule(source="a.md", text="short", truncated=True)]
-    ) == [{"source": "a.md", "text": "short", "truncated": True}]
+    assert _rules_payload([Rule(source="a.md", text="short", truncated=True)]) == [
+        {"source": "a.md", "text": "short", "truncated": True}
+    ]
 
     per_entry = MAX_RULE_TEXT_CHARS - 1000
     many = [{"source": f"r{i}.md", "text": "y" * per_entry} for i in range(4)]
@@ -1242,9 +1240,8 @@ def test_rules_payload_reports_truncation_like_contracts():
     charged = sum(len(e["text"]) + len(e["source"]) for e in total)
     assert charged == MAX_RULES_TOTAL_CHARS
     assert [e.get("truncated") for e in total] == [None, None, None, True]
-    assert (
-        len(total[-1]["text"])
-        == MAX_RULES_TOTAL_CHARS - 3 * per_entry - 4 * len("r0.md")
+    assert len(total[-1]["text"]) == MAX_RULES_TOTAL_CHARS - 3 * per_entry - 4 * len(
+        "r0.md"
     )
 
 
@@ -1356,8 +1353,6 @@ def test_build_messages_equivalence_and_shared_assembly():
         assert json.loads(msgs[1]["content"].split("\n", 1)[1]) == payload
 
 
-
-
 def test_payload_caps_huge_single_line_patch_chars():
     """Regression #151: line caps don't bound characters — a 200k-char
     single-line patch (minified/generated) must be character-capped
@@ -1376,8 +1371,13 @@ def test_payload_caps_huge_single_line_context_chars():
     context is character-capped the same way patches are."""
     from engine.prompt import MAX_CONTEXT_CHARS, build_payload_files
 
-    files = [{"path": "big.js", "patch": "@@ -1 +1 @@\n+x",
-              "context": "y = " + "z" * 200_000}]
+    files = [
+        {
+            "path": "big.js",
+            "patch": "@@ -1 +1 @@\n+x",
+            "context": "y = " + "z" * 200_000,
+        }
+    ]
     out = build_payload_files(files)
     ctx = out[0].get("source_context", "")
     assert len(ctx) <= MAX_CONTEXT_CHARS
@@ -1390,8 +1390,7 @@ def test_payload_total_patch_chars_bounded_across_files():
     from engine.prompt import MAX_TOTAL_PATCH_CHARS, build_payload_files
 
     files = [
-        {"path": f"f{i}.js", "patch": ("+" + "x" * 5000 + "\n") * 30}
-        for i in range(6)
+        {"path": f"f{i}.js", "patch": ("+" + "x" * 5000 + "\n") * 30} for i in range(6)
     ]
     out = build_payload_files(files)
     total = sum(len(e["patch"]) for e in out)
@@ -1446,6 +1445,7 @@ def test_char_caps_floor_keeps_tiny_file_visible_under_pressure():
     assert caps[0] >= MIN_FILE_CHARS
     assert sum(caps) <= 150_000
 
+
 def test_total_source_context_chars_are_bounded_1755():
     """Pascal on #1755: MAX_CONTEXT_CHARS was per-file only, so N
     files each shipped 60k context chars (20 files = 1.2M). The total
@@ -1495,9 +1495,10 @@ def test_contracts_payload_restores_truncated_flag_151():
         [{"source": "c.py", "text": "short", "truncated": True}]
     )
     assert payload2 and payload2[0].get("truncated") is True
-    assert _contracts_payload([{"source": "c.py", "text": "short"}])[0].get(
-        "truncated"
-    ) is None
+    assert (
+        _contracts_payload([{"source": "c.py", "text": "short"}])[0].get("truncated")
+        is None
+    )
 
 
 def test_cap_patch_chars_tiny_cap_no_blank_line_151():
@@ -1509,7 +1510,6 @@ def test_cap_patch_chars_tiny_cap_no_blank_line_151():
     assert not out.startswith("\n")
     assert out.count("\n") == 0
     assert len(out) <= 10
-
 
 
 def test_cap_line_chars_never_exceeds_max_1826():
@@ -1553,18 +1553,13 @@ def test_prompt_char_budgets_are_utf8_bytes_not_codepoints_1827():
 
     # Per-file patch cap in bytes (many CJK lines, under the line cap).
     line = "+" + "漢" * 500  # 1501 bytes, under MAX_LINE_CHARS
-    out = p.build_payload_files(
-        [{"path": "cjk.js", "patch": "\n".join([line] * 200)}]
-    )
+    out = p.build_payload_files([{"path": "cjk.js", "patch": "\n".join([line] * 200)}])
     patch = out[0]["patch"]
     assert u8(patch) <= p.MAX_PATCH_CHARS
     assert patch.encode("utf-8").decode("utf-8") == patch
 
     # Total patch budget across files in bytes.
-    files = [
-        {"path": f"f{i}.js", "patch": "\n".join([line] * 100)}
-        for i in range(6)
-    ]
+    files = [{"path": f"f{i}.js", "patch": "\n".join([line] * 100)} for i in range(6)]
     out = p.build_payload_files(files)
     total = sum(u8(e["patch"]) for e in out)
     assert total <= p.MAX_TOTAL_PATCH_CHARS
@@ -1597,8 +1592,7 @@ def test_prompt_char_budgets_are_utf8_bytes_not_codepoints_1827():
     contexts = [e.get("source_context", "") for e in out]
     assert sum(u8(c) for c in contexts) <= p.MAX_TOTAL_CONTEXT_CHARS
     assert all(
-        u8(c) <= p.MAX_CONTEXT_CHARS
-        and c.encode("utf-8").decode("utf-8") == c
+        u8(c) <= p.MAX_CONTEXT_CHARS and c.encode("utf-8").decode("utf-8") == c
         for c in contexts
     )
 
@@ -1625,9 +1619,7 @@ def test_utf8_budgets_tolerate_lone_surrogates_2093():
 
     # Over-cap surrogate content exercises _utf8_prefix's truncation
     # path: it must drop the broken sequence, never raise.
-    out = p.build_payload_files(
-        [{"filename": "b.py", "patch": "+" + "\ud800" * 5000}]
-    )
+    out = p.build_payload_files([{"filename": "b.py", "patch": "+" + "\ud800" * 5000}])
     patch = out[0]["patch"]
     assert patch.startswith("+")
     assert "\ud800" not in patch
@@ -1656,6 +1648,7 @@ def test_builders_tolerate_files_none():
         empty_msgs = builder("t", "b", [])
         assert none_msgs == empty_msgs
 
+
 def test_allocation_helpers_preserve_shares_on_large_input():
     """Regression #2115: hoisting per-file sum(caps)/sum(counts) out of
     the comprehensions must preserve the exact allocations (shares,
@@ -1666,9 +1659,7 @@ def test_allocation_helpers_preserve_shares_on_large_input():
     files = [{"path": f"f{i}.py", "patch": "x" * n} for i, n in enumerate(counts)]
     assert _char_caps(files, 1000) == [179, 182, 131, 166, 181, 161]
 
-    ctx_files = [
-        {"path": f"f{i}.py", "context": "c" * n} for i, n in enumerate(counts)
-    ]
+    ctx_files = [{"path": f"f{i}.py", "context": "c" * n} for i, n in enumerate(counts)]
     _, caps, _ = _context_allocation_with_texts(ctx_files, 1000)
     assert caps == [179, 182, 131, 166, 181, 161]
 
@@ -1692,7 +1683,13 @@ def test_build_payload_files_preserves_non_lf_line_separators_in_source_context(
     are preserved verbatim instead of rewriting lines and shifting line numbers."""
     ctx = "def f():\n    a = 1\x0cb = 2\n    c = 3\u2028d = 4\n    return a + c\n"
     payload = build_payload_files(
-        [{"path": "a.py", "patch": "@@ -1,4 +1,4 @@\n+    return a + c", "context": ctx}]
+        [
+            {
+                "path": "a.py",
+                "patch": "@@ -1,4 +1,4 @@\n+    return a + c",
+                "context": ctx,
+            }
+        ]
     )
     assert len(payload) == 1
     assert payload[0]["source_context"] == ctx

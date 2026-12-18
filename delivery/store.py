@@ -552,8 +552,7 @@ def _rescue_indexed_columns(conn: sqlite3.Connection) -> None:
             )
         else:
             conn.execute(
-                "UPDATE webhook_deliveries SET received_at = ? "
-                "WHERE received_at = 0",
+                "UPDATE webhook_deliveries SET received_at = ? WHERE received_at = 0",
                 (time.time(),),
             )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(spend_attempts)")}
@@ -842,6 +841,7 @@ def _is_in_memory_sqlite_path(path: str) -> bool:
     memory — ``file::memory:``, percent-encoded ``file:%3Amemory:``, or
     a ``file:`` URI whose effective query ``mode`` is ``memory``.
     """
+
     # SQLite parses URI components as C strings, so a percent-decoded
     # NUL truncates them (#2041): mirror that before matching spellings
     # such as mode=memory%00 or file:%3Amemory%3a%00zz.
@@ -1026,8 +1026,7 @@ class DeliveryStore:
                     if not _idx[2]:
                         continue
                     _cols = [
-                        r[2]
-                        for r in conn.execute(f"PRAGMA index_info({_idx[1]!r})")
+                        r[2] for r in conn.execute(f"PRAGMA index_info({_idx[1]!r})")
                     ]
                     if _cols == ["repo", "number", "comment_id", "sentiment"]:
                         feedback_key_unique = True
@@ -1359,8 +1358,7 @@ class DeliveryStore:
                                 bad_number_rows, start=1
                             ):
                                 conn.execute(
-                                    "UPDATE review_jobs SET number = ? "
-                                    "WHERE rowid = ?",
+                                    "UPDATE review_jobs SET number = ? WHERE rowid = ?",
                                     (number_base + offset, rowid),
                                 )
                         if repair_predicates:
@@ -1380,9 +1378,7 @@ class DeliveryStore:
                                     "with stale constraint values during "
                                     "rebuild: %s",
                                     len(repaired_jobs),
-                                    ", ".join(
-                                        str(job) for job in repaired_jobs[:20]
-                                    ),
+                                    ", ".join(str(job) for job in repaired_jobs[:20]),
                                 )
                         # A leftover review_jobs_new means an interrupted
                         # legacy rebuild (pre-3.12 implicit DDL commit)
@@ -1510,9 +1506,7 @@ class DeliveryStore:
         # partial index (whose predicate it does not model); the
         # per-head dedup guarantee moves to idx_review_jobs_head.
         with closing(self._connect()) as conn:
-            columns = [
-                row[1] for row in conn.execute("PRAGMA table_info(review_jobs)")
-            ]
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(review_jobs)")]
             has_partial = any(
                 row[1] == "idx_review_jobs_head"
                 for row in conn.execute("PRAGMA index_list(review_jobs)")
@@ -1537,8 +1531,7 @@ class DeliveryStore:
                             "ALTER TABLE review_jobs ADD COLUMN received_at REAL"
                         )
                     columns = [
-                        row[1]
-                        for row in conn.execute("PRAGMA table_info(review_jobs)")
+                        row[1] for row in conn.execute("PRAGMA table_info(review_jobs)")
                     ]
                     column_list = ", ".join(columns)
                     # Legacy rows written before the state CHECK was
@@ -1580,9 +1573,7 @@ class DeliveryStore:
                         f"SELECT {select_list} FROM review_jobs"
                     )
                     conn.execute("DROP TABLE review_jobs")
-                    conn.execute(
-                        "ALTER TABLE review_jobs_spawn RENAME TO review_jobs"
-                    )
+                    conn.execute("ALTER TABLE review_jobs_spawn RENAME TO review_jobs")
                     for sql in index_sql:
                         conn.execute(sql)
                     conn.execute(
@@ -1637,9 +1628,7 @@ class DeliveryStore:
                     ):
                         _cols = [
                             r[2]
-                            for r in conn.execute(
-                                f"PRAGMA index_info({_row[0]!r})"
-                            )
+                            for r in conn.execute(f"PRAGMA index_info({_row[0]!r})")
                         ]
                         if any(c not in new_columns for c in _cols):
                             continue
@@ -1698,9 +1687,7 @@ class DeliveryStore:
                     ):
                         _cols = [
                             r[2]
-                            for r in conn.execute(
-                                f"PRAGMA index_info({_row[0]!r})"
-                            )
+                            for r in conn.execute(f"PRAGMA index_info({_row[0]!r})")
                         ]
                         if any(c not in new_columns for c in _cols):
                             continue
@@ -1932,8 +1919,7 @@ class DeliveryStore:
                         or (
                             prior_state == "blocked"
                             and conn.execute(
-                                "SELECT 1 FROM review_results "
-                                "WHERE job_id = ?",
+                                "SELECT 1 FROM review_results WHERE job_id = ?",
                                 (prior[1],),
                             ).fetchone()
                             is None
@@ -2071,9 +2057,7 @@ class DeliveryStore:
                                     delivery_id.startswith("reconcile:")
                                     or same_head_delivery
                                 )
-                                and _aged_transient_block(
-                                    conn, job_id, now, row[3]
-                                )
+                                and _aged_transient_block(conn, job_id, now, row[3])
                             )
                         )
                     )
@@ -2209,8 +2193,7 @@ class DeliveryStore:
                 # created; re-point the delivery row so the new job
                 # stays linked and future replays track it.
                 conn.execute(
-                    "UPDATE webhook_deliveries SET job_id = ? "
-                    "WHERE delivery_id = ?",
+                    "UPDATE webhook_deliveries SET job_id = ? WHERE delivery_id = ?",
                     (job_id, delivery_id),
                 )
             conn.commit()
@@ -2368,8 +2351,7 @@ class DeliveryStore:
         return {
             "released_attempts": released,
             "blocked_no_result": any(
-                state == "blocked" and results == 0
-                for _job_id, state, results in jobs
+                state == "blocked" and results == 0 for _job_id, state, results in jobs
             ),
         }
 
@@ -2467,7 +2449,8 @@ class DeliveryStore:
                         "ORDER BY created_at, job_id LIMIT 1",
                         (
                             current,
-                            current if takeover_not_before is None
+                            current
+                            if takeover_not_before is None
                             else takeover_not_before,
                             # The head's own takeover rows never wait
                             # for their ramp.
@@ -2488,9 +2471,7 @@ class DeliveryStore:
                         "SELECT state FROM review_results WHERE job_id = ?",
                         (row[0],),
                     ).fetchone()
-                    result_state = (
-                        _coerce_text(result_row[0]) if result_row else None
-                    )
+                    result_state = _coerce_text(result_row[0]) if result_row else None
                     if result_state in ("posted", "dry_run"):
                         job_state = "complete"
                     elif result_state in ("posting", "ready"):
@@ -2887,8 +2868,7 @@ class DeliveryStore:
                     raise SpendSettlementConflict("review spend cap is immutable")
                 if prior_cap is None:
                     conn.execute(
-                        "INSERT INTO review_spend_caps (job_id, cap_id) "
-                        "VALUES (?, ?)",
+                        "INSERT INTO review_spend_caps (job_id, cap_id) VALUES (?, ?)",
                         (job_id, spend_cap_id),
                     )
             conn.commit()

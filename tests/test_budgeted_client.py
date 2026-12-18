@@ -4243,7 +4243,6 @@ def test_budgeted_fallback_does_not_poison_ordinary_cache(tmp_path, monkeypatch)
     assert cache_mod.read(key_a) is None  # pre-fix: "B-content" (poisoned)
 
 
-
 def _budgeted_unpriceable_fixture(tmp_path, monkeypatch, routes):
     """Shared budget + settings + stubs for _call_route fallback tests."""
     monkeypatch.chdir(tmp_path)
@@ -4332,9 +4331,7 @@ def test_budgeted_call_route_skips_unpriceable_route_and_tries_next(
     assert store.spend_state(job.job_id)["reserved_usd"] == "0"
 
 
-def test_budgeted_call_route_unpriceable_last_route_propagates(
-    tmp_path, monkeypatch
-):
+def test_budgeted_call_route_unpriceable_last_route_propagates(tmp_path, monkeypatch):
     """Regression #1980: a single unpriceable route has no next route to
     fall through to, so UnpriceableRoute propagates without any send."""
     route = Route(
@@ -4346,9 +4343,7 @@ def test_budgeted_call_route_unpriceable_last_route_propagates(
     store, job, budget, settings, calls = _budgeted_unpriceable_fixture(
         tmp_path, monkeypatch, (route,)
     )
-    monkeypatch.setattr(
-        client_mod.providers, "select_target", lambda *a, **kw: None
-    )
+    monkeypatch.setattr(client_mod.providers, "select_target", lambda *a, **kw: None)
 
     with pytest.raises(UnpriceableRoute, match="no eligible priced provider"):
         client_mod._call_route(
@@ -4633,11 +4628,11 @@ def test_from_env_direct_openai_hatch_prices_and_settles(tmp_path, monkeypatch):
     assert attempt["state"] == "settled"
     assert attempt["details"]["attestation_valid"] is True
     assert (
-        attempt["details"]["price_policy_id"]
-        == "openai:gpt-6-luna:standard-2026-10-19"
+        attempt["details"]["price_policy_id"] == "openai:gpt-6-luna:standard-2026-10-19"
     )
     assert store.spend_state(job.job_id)["reserved_usd"] == "0"
     assert Decimal(store.spend_state(job.job_id)["charged_usd"]) == Decimal("0.000035")
+
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404])
 def test_budgeted_deterministic_not_sent_status_falls_through_without_retry(

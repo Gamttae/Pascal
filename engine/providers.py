@@ -240,11 +240,7 @@ def canonical_model_slug(base_url: str, model: str, api_key: str) -> str | None:
     while True:
         cached = _bounded_cache_get(_canonical_slug_cache, key)
         if cached is not None:
-            ttl = (
-                _NEGATIVE_SLUG_TTL_S
-                if cached[1] is None
-                else CATALOG_TTL_S
-            )
+            ttl = _NEGATIVE_SLUG_TTL_S if cached[1] is None else CATALOG_TTL_S
             if time.monotonic() - cached[0] < ttl:
                 return cached[1]
         my_flight = threading.Event()
@@ -255,11 +251,7 @@ def canonical_model_slug(base_url: str, model: str, api_key: str) -> str | None:
                 # honored, or this caller becomes a duplicate leader.
                 current = _canonical_slug_cache.get(key)
                 if current is not None:
-                    ttl = (
-                        _NEGATIVE_SLUG_TTL_S
-                        if current[1] is None
-                        else CATALOG_TTL_S
-                    )
+                    ttl = _NEGATIVE_SLUG_TTL_S if current[1] is None else CATALOG_TTL_S
                     if time.monotonic() - current[0] < ttl:
                         return current[1]
                 flight = _SLUG_FLIGHTS.setdefault(key, my_flight)
@@ -276,9 +268,13 @@ def canonical_model_slug(base_url: str, model: str, api_key: str) -> str | None:
                     },
                 )
                 with open_no_redirect(request, timeout=_FETCH_TIMEOUT_S) as response:
-                    payload = json.loads(read_bounded(response, timeout_s=_FETCH_TIMEOUT_S))
+                    payload = json.loads(
+                        read_bounded(response, timeout_s=_FETCH_TIMEOUT_S)
+                    )
                 data = payload.get("data") if isinstance(payload, dict) else None
-                canonical = data.get("canonical_slug") if isinstance(data, dict) else None
+                canonical = (
+                    data.get("canonical_slug") if isinstance(data, dict) else None
+                )
                 if isinstance(canonical, str) and canonical.strip():
                     # Strip so a padded slug still matches clean
                     # generation-record model names (#863).

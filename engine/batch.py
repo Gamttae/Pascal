@@ -353,9 +353,7 @@ def _extract(body, batch_id: str, custom_id: str) -> str:
                 f"batch {batch_label} returned no text content for {custom_label}"
             )
         return content
-    raise BatchError(
-        f"completed batch {batch_label} has no result for {custom_label}"
-    )
+    raise BatchError(f"completed batch {batch_label} has no result for {custom_label}")
 
 
 def call(

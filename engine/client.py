@@ -113,6 +113,7 @@ def _route_attempts(route: Route, settings: Settings) -> int:
         return settings.local_retry_attempts
     return MAX_ATTEMPTS
 
+
 # Gateway statuses that prove a request was refused before dispatch
 # (nothing billed): release the reservation and fall through (#653).
 # 402 is deliberately absent — a durable refusal that retains.

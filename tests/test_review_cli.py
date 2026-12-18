@@ -573,21 +573,42 @@ def test_apply_suggestions_skips_non_str_suggestion_and_bool_line(tmp_path):
         root = _P(td)
         (root / "a.py").write_text("x = 1\ny = 2\n")
         bad_suggestion = Comment(
-            path="a.py", line=1, severity="major", category="correctness",
-            title="t", body="b", confidence=0.9, suggestion=123,
+            path="a.py",
+            line=1,
+            severity="major",
+            category="correctness",
+            title="t",
+            body="b",
+            confidence=0.9,
+            suggestion=123,
         )
         bad_line = Comment(
-            path="a.py", line=True, severity="major", category="correctness",
-            title="t", body="b", confidence=0.9, suggestion="z = 3",
+            path="a.py",
+            line=True,
+            severity="major",
+            category="correctness",
+            title="t",
+            body="b",
+            confidence=0.9,
+            suggestion="z = 3",
         )
-        assert cli.apply_suggestions(
-            [bad_suggestion, bad_line], root, allowed_paths={"a.py"}
-        ) == []
+        assert (
+            cli.apply_suggestions(
+                [bad_suggestion, bad_line], root, allowed_paths={"a.py"}
+            )
+            == []
+        )
         assert (root / "a.py").read_text() == "x = 1\ny = 2\n"
         # Control: a valid suggestion still applies.
         good = Comment(
-            path="a.py", line=2, severity="major", category="correctness",
-            title="t", body="b", confidence=0.9, suggestion="y = 9",
+            path="a.py",
+            line=2,
+            severity="major",
+            category="correctness",
+            title="t",
+            body="b",
+            confidence=0.9,
+            suggestion="y = 9",
         )
         applied = cli.apply_suggestions([good], root, allowed_paths={"a.py"})
         assert [(a["path"], a["line"]) for a in applied] == [("a.py", 2)]
@@ -1478,7 +1499,9 @@ def test_main_fix_skips_suggestion_for_line_changed_during_review(
     assert "applied 0 suggestion(s)" in capsys.readouterr().err
 
 
-def test_apply_suggestions_revalidates_symlink_swap_before_replace(tmp_path, monkeypatch):
+def test_apply_suggestions_revalidates_symlink_swap_before_replace(
+    tmp_path, monkeypatch
+):
     """Regression #1619: the lexical symlink walk is check-time only.
     If a directory component is swapped for a symlink to an outside dir
     after the read (e.g. during the temp write), the pre-replace

@@ -509,8 +509,10 @@ class GitLabClient:
                 old_p = change.get("old_path")
                 new_p = change.get("new_path")
                 if (
-                    isinstance(old_p, str) and old_p
-                    and isinstance(new_p, str) and new_p
+                    isinstance(old_p, str)
+                    and old_p
+                    and isinstance(new_p, str)
+                    and new_p
                     and old_p != new_p
                 ):
                     old_paths[new_p] = old_p

@@ -105,9 +105,7 @@ class _DeliveryHTTPServer(ThreadingHTTPServer):
         attempted: set[threading.Thread] = set()
         while True:
             with self._handler_threads_lock:
-                threads = [
-                    t for t in self._handler_threads if t not in attempted
-                ]
+                threads = [t for t in self._handler_threads if t not in attempted]
             if not threads:
                 return
             for thread in threads:
@@ -270,10 +268,7 @@ def _set_env_model(env_path: str | Path, model: str) -> None:
             # a line here because the file was split on "\n" only above.
             existing = stripped[len("REVIEW_MODEL=") :]
             if any(
-                ch.isspace()
-                or ord(ch) < 0x20
-                or ord(ch) == 0x7F
-                or ch in "\"'"
+                ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F or ch in "\"'"
                 for ch in existing
             ):
                 raise ValueError(
@@ -599,7 +594,9 @@ def _sanitize_log_text(value: object) -> str:
     cannot inject ANSI escapes, NULs, or forged log lines."""
     s = value if isinstance(value, str) else str(value)
     return "".join(
-        "?" if (ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F else ch
+        "?"
+        if (ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F
+        else ch
         for ch in s
     )
 

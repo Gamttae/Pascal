@@ -726,9 +726,7 @@ def test_gitlab_webhook_token_auth_and_enqueue(tmp_path):
         {"draft": False, "work_in_progress": "true"},
     ],
 )
-def test_gitlab_webhook_ignores_truthy_non_boolean_draft(
-    tmp_path, draft_signal
-):
+def test_gitlab_webhook_ignores_truthy_non_boolean_draft(tmp_path, draft_signal):
     """Regression #1630: truthy non-boolean draft signals (stringly-typed
     'true', 1 on either key) must ignore the MR instead of queuing a
     billed review; only literal True was ignored before."""
@@ -1417,19 +1415,36 @@ def test_create_review_uses_real_old_path_for_renamed_file():
         return {"id": 5}
 
     mr = MR
-    client = _client([
-        ("merge_requests/7/discussions", discussion),
-        ("merge_requests/7/notes", note),
-        ("merge_requests/7/changes", {
-            "changes": [
-                {"old_path": "old.py", "new_path": "new.py", "diff": "@@ -1 +1 @@\n-a\n+b"},
-                {"old_path": "same.py", "new_path": "same.py", "diff": "@@ -1 +1 @@\n-a\n+b"},
-            ],
-        }),
-        ("merge_requests/7", mr),
-    ])
+    client = _client(
+        [
+            ("merge_requests/7/discussions", discussion),
+            ("merge_requests/7/notes", note),
+            (
+                "merge_requests/7/changes",
+                {
+                    "changes": [
+                        {
+                            "old_path": "old.py",
+                            "new_path": "new.py",
+                            "diff": "@@ -1 +1 @@\n-a\n+b",
+                        },
+                        {
+                            "old_path": "same.py",
+                            "new_path": "same.py",
+                            "diff": "@@ -1 +1 @@\n-a\n+b",
+                        },
+                    ],
+                },
+            ),
+            ("merge_requests/7", mr),
+        ]
+    )
     client.create_review(
-        "g/p", 7, 1, commit_id="a" * 40, body="summary",
+        "g/p",
+        7,
+        1,
+        commit_id="a" * 40,
+        body="summary",
         comments=[
             {"path": "new.py", "line": 1, "body": "renamed", "side": "RIGHT"},
             {"path": "same.py", "line": 1, "body": "unchanged", "side": "RIGHT"},
@@ -1459,14 +1474,20 @@ def test_create_review_changes_lookup_failure_falls_back_to_same_path():
     def note(request):
         return {"id": 5}
 
-    client = _client([
-        ("merge_requests/7/discussions", discussion),
-        ("merge_requests/7/notes", note),
-        ("merge_requests/7/changes", RuntimeError("500 changes lookup failed")),
-        ("merge_requests/7", MR),
-    ])
+    client = _client(
+        [
+            ("merge_requests/7/discussions", discussion),
+            ("merge_requests/7/notes", note),
+            ("merge_requests/7/changes", RuntimeError("500 changes lookup failed")),
+            ("merge_requests/7", MR),
+        ]
+    )
     client.create_review(
-        "g/p", 7, 1, commit_id="a" * 40, body="summary",
+        "g/p",
+        7,
+        1,
+        commit_id="a" * 40,
+        body="summary",
         comments=[{"path": "same.py", "line": 1, "body": "finding", "side": "RIGHT"}],
     )
     assert seen[0]["position"]["old_path"] == "same.py"

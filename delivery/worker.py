@@ -592,9 +592,7 @@ def compose_explain_reply(finding: dict, index: int, total: int) -> str:
     # and location).
     first_line = body.split("\n", 1)[0].removesuffix("\r")
     if _TITLE_LINE_RE.match(first_line):
-        body = (
-            body.split("\n", 1)[1].lstrip("\r\n") if "\n" in body else ""
-        )
+        body = body.split("\n", 1)[1].lstrip("\r\n") if "\n" in body else ""
 
     # #1700: a stored finding can carry a huge-int line (legacy/imported
     # result_json row) whose str() raises ValueError past the int digit
@@ -1100,9 +1098,9 @@ class DeliveryWorker:
         # other repos would never be scanned.
         carried_slot = carried[: _RECONCILE_MAX_REPOS - 1]
         carried_set = set(carried_slot)
-        ordered_new = [
-            pair for pair in ordered if pair not in carried_set
-        ][: _RECONCILE_MAX_REPOS - len(carried_slot)]
+        ordered_new = [pair for pair in ordered if pair not in carried_set][
+            : _RECONCILE_MAX_REPOS - len(carried_slot)
+        ]
         window = carried_slot + ordered_new
         if rotated:
             # #2114: advance the cursor only over the ordered entries
@@ -1248,9 +1246,7 @@ class DeliveryWorker:
         if enqueued:
             logger.info("reconciliation enqueued %s missed review(s)", enqueued)
 
-    def _record_reconcile_pair_failure(
-        self, pair: tuple[str, int], now: float
-    ) -> None:
+    def _record_reconcile_pair_failure(self, pair: tuple[str, int], now: float) -> None:
         """Exponentially back off a failing (repo, installation_id) pair (#1791)."""
         count = self._reconcile_pair_failures.get(pair, 0) + 1
         self._reconcile_pair_failures[pair] = count
@@ -1265,9 +1261,7 @@ class DeliveryWorker:
         """Retry-after mark for a failed pass: bounded delay, not a hot loop."""
         return now - (_RECONCILE_INTERVAL_S - _RECONCILE_FAILURE_RETRY_S)
 
-    def _reconcile_candidate(
-        self, repo: str, pull
-    ) -> tuple[int, str, str] | None:
+    def _reconcile_candidate(self, repo: str, pull) -> tuple[int, str, str] | None:
         """Validate one listed open head and derive its reconcile delivery id.
 
         The platform record is re-validated with the same shape guards

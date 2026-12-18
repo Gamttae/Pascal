@@ -440,9 +440,7 @@ def parse_review_v15(text: str, pr: dict) -> tuple[str, list[dict], dict]:
 # Python's float() also accepts PEP 515 underscores ("1_0"), a leading
 # "+", trailing-dot/missing-integer forms ("1.", ".0"), and non-ASCII
 # digits, so those spellings must be refused before calling it.
-_STRICT_FLOAT_RE = re.compile(
-    r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", re.ASCII
-)
+_STRICT_FLOAT_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", re.ASCII)
 
 
 def _strict_integral_float(stripped: str) -> int | None:

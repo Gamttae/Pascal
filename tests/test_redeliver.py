@@ -91,6 +91,7 @@ def test_main_rejects_args_before_live_redelivery_1554(monkeypatch):
     """Regression #1554: --help/typo'd flags must not run live POSTs.
     Unknown args exit 2 via argparse before GitHubApp construction."""
     import pytest
+
     monkeypatch.setenv("GITHUB_APP_ID", "1")
     monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY_PATH", "/nonexistent.pem")
     with pytest.raises(SystemExit) as exc:

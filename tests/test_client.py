@@ -935,9 +935,7 @@ def test_batch_winner_over_cap_never_submits(tmp_path, monkeypatch):
         )
 
 
-def test_slugless_batch_target_without_pin_slug_submits_unpinned(
-    tmp_path, monkeypatch
-):
+def test_slugless_batch_target_without_pin_slug_submits_unpinned(tmp_path, monkeypatch):
     """Regression #1981: _call_route no longer re-resolves a provider pin
     for a slug-less batch target when pin_slug is None — that branch was
     unreachable from chat(), whose _pin_slug resolution is the real
@@ -1261,9 +1259,7 @@ def test_inline_spend_details_tolerates_non_list_served_models():
     assert cost == Decimal("0.0003")
 
 
-def test_local_route_retries_with_configured_exponential_backoff(
-    tmp_path, monkeypatch
-):
+def test_local_route_retries_with_configured_exponential_backoff(tmp_path, monkeypatch):
     """The local route retries up to its configured attempt count with
     exponential backoff (5 attempts by default)."""
     monkeypatch.chdir(tmp_path)

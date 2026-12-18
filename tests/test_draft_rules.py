@@ -248,10 +248,19 @@ def test_draft_rules_cli_out_dir_file_is_clean_error(tmp_path, capsys):
     db_path = _seed(tmp_path)
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("x")
-    assert draft_rules.main([
-        "--db", str(db_path), "--repo", "owner/repo",
-        "--out-dir", str(blocker),
-    ]) == 1
+    assert (
+        draft_rules.main(
+            [
+                "--db",
+                str(db_path),
+                "--repo",
+                "owner/repo",
+                "--out-dir",
+                str(blocker),
+            ]
+        )
+        == 1
+    )
     err = capsys.readouterr().err
     assert "Error creating output directory" in err
     assert "Traceback" not in err

@@ -507,6 +507,7 @@ class GitHubApp:
         GitLab's; raw GitHub PR records already carry the protocol
         shape ({number, state, draft, head {sha}}) the sweep validates.
         """
+
         def fetch(page: int) -> list[dict]:
             query = urlencode({"state": "open", "per_page": 100, "page": page})
             # Query in the same literal as the path: a bare .../pulls

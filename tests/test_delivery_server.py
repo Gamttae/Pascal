@@ -44,6 +44,7 @@ def _serve(store, secret, **kwargs):
 
 def _dashboard_settings():
     from engine.config import Route, Settings
+    from engine.prompt import PROMPT_VERSION
 
     route = Route(
         provider="openrouter",
@@ -58,6 +59,7 @@ def _dashboard_settings():
         min_confidence=0.7,
         allow_nits=False,
         routes=(route,),
+        prompt_version=PROMPT_VERSION,
     )
 
 
@@ -134,7 +136,9 @@ def test_dashboard_status_and_history_require_secret_and_serialize(tmp_path):
         status = json.loads(body)
         assert status["jobs"] == {"queued": 1}
         assert status["routes"][0]["models"] == ["model-a", "model-b"]
-        assert status["prompt_version"] == "v6"
+        from engine.prompt import PROMPT_VERSION
+
+        assert status["prompt_version"] == PROMPT_VERSION
 
         response, body = _get(server, "/api/history", SECRET)
         assert response.status == 200
@@ -1386,6 +1390,34 @@ def test_main_loads_dotenv_before_resolving_log_file(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         server_module.main()
     assert seen["log_to"] == tmp_path / "envdb" / "logs" / "server.log"
+
+
+def test_main_dashboard_settings_default_to_prompt_version(tmp_path, monkeypatch):
+    """Regression #2328: server runtime settings must default the
+    prompt version to the code's PROMPT_VERSION, not Settings' legacy v6."""
+    import pytest
+
+    import delivery.server as server_module
+    from engine.prompt import PROMPT_VERSION
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret-for-main")
+    monkeypatch.setenv("REVIEW_DELIVERY_DB", str(tmp_path / "delivery.sqlite3"))
+    monkeypatch.setenv("REVIEW_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("REVIEW_API_KEY", "dummy-key")
+    monkeypatch.delenv("REVIEW_PROMPT_VERSION", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(server_module, "load_dotenv", lambda: None)
+    seen = {}
+
+    def capture(**kwargs):
+        seen["settings"] = kwargs["settings"]
+        raise OSError(98, "Address already in use")
+
+    monkeypatch.setattr(server_module, "create_server", capture)
+    with pytest.raises(SystemExit):
+        server_module.main()
+    assert seen["settings"] is not None
+    assert seen["settings"].prompt_version == PROMPT_VERSION
 
 
 def test_main_rejects_args_before_starting_server_1857(monkeypatch, capsys):

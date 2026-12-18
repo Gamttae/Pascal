@@ -590,8 +590,8 @@ def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
     never originates here.
     """
     url = f"{base_url.rstrip('/')}/models/{model}/endpoints"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
     try:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
         with open_no_redirect(req, timeout=_FETCH_TIMEOUT_S) as resp:
             data = json.loads(read_bounded(resp, timeout_s=_FETCH_TIMEOUT_S))
         endpoints = data.get("data", {}).get("endpoints", [])

@@ -2310,3 +2310,18 @@ def test_catalog_cache_key_includes_api_key(monkeypatch):
     # A repeat call for the good key is served warm, not refetched.
     assert providers._fetch_endpoints_cached(base, "model-x", "good-key") == good
     assert calls == [("model-x", "bad-key"), ("model-x", "good-key")]
+
+
+# ── fetch_endpoints never-raises contract (#1573) ─────────────────────
+
+
+@pytest.mark.parametrize("base_url", ["https://[::1", "https://[::1/"])
+def test_fetch_endpoints_malformed_ipv6_base_url_degrades_to_empty(base_url, caplog):
+    """A base URL that fails Request construction degrades to [] with a warning.
+
+    #1573: the URL and Request were built outside the try, so a malformed
+    IPv6 base URL raised ValueError and broke the never-raises contract.
+    """
+    with caplog.at_level("WARNING"):
+        assert providers.fetch_endpoints(base_url, "m/x", "k") == []
+    assert "provider catalog fetch failed" in caplog.text

@@ -1617,3 +1617,22 @@ def test_run_check_command_small_both_streams_preserved():
     assert returncode == 0
     assert "OUTSMALL" in output
     assert "ERRSMALL" in output
+
+
+def test_apply_suggestions_skips_huge_int_confidence(tmp_path):
+    """Regression #2315: huge-int confidence (e.g. 10**400) must be skipped
+    rather than crashing apply_suggestions with OverflowError."""
+    (tmp_path / "a.py").write_text("x = 1\ny = 2\n")
+    huge = Comment(
+        path="a.py",
+        line=2,
+        severity="major",
+        category="correctness",
+        title="t",
+        body="b",
+        confidence=10**400,
+        suggestion="y = 9",
+    )
+    applied = cli.apply_suggestions([huge], tmp_path, allowed_paths={"a.py"})
+    assert applied == []
+    assert (tmp_path / "a.py").read_text() == "x = 1\ny = 2\n"

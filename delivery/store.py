@@ -4474,6 +4474,13 @@ class DeliveryStore:
                     timestamp = _json_number(created_at)
                     if timestamp is None:
                         continue
+                    # #2356: a corrupt TEXT number row (SQLite CHECK
+                    # 'abc' > 0 is true) must not enter `newest` — the
+                    # sort's tie-breaker compares numbers and raised a
+                    # raw TypeError against the int keys.
+                    number = _json_number(number)
+                    if not isinstance(number, int) or number <= 0:
+                        continue
                     # Finish the full timestamp cohort before picking ties.
                     if cutoff is not None and timestamp < cutoff:
                         window_complete = True
@@ -4494,6 +4501,10 @@ class DeliveryStore:
                 "WHERE j.repo = ? AND r.state = 'posted' "
                 "AND typeof(r.created_at) IN ('integer', 'real') "
                 "AND r.created_at > -9e999 AND r.created_at < 9e999 "
+                # #2356: corrupt TEXT numbers are excluded IN the query,
+                # so the LIMIT counts valid rows only (filtering after
+                # the LIMIT silently shrank the result set).
+                "AND typeof(j.number) = 'integer' AND j.number > 0 "
                 "GROUP BY j.number ORDER BY MAX(r.created_at) DESC, j.number LIMIT ?",
                 (repo, limit),
             ).fetchall()

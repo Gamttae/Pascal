@@ -895,7 +895,13 @@ def create_server(
                     or headers.get("X-Gitlab-Event-UUID")
                     or "unknown"
                 )
-                logger.exception("webhook %s handler raised", delivery)
+                # #2252: the delivery id is an UNVERIFIED request header
+                # at this point — sanitize it like every other logged
+                # HTTP input so ANSI/NUL/C1 bytes cannot reach the log.
+                logger.exception(
+                    "webhook %s handler raised",
+                    _sanitize_log_text(delivery),
+                )
                 status, value = 500, {"status": "handler_error"}
             self._send(status, value)
 

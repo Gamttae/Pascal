@@ -359,6 +359,22 @@ def test_parse_linked_issue_numbers_require_same_length_maximal_span_2292():
     assert parse_linked_issue_numbers("Closes #1 `Closes #99` Closes #2") == [1, 2]
 
 
+def test_parse_linked_issue_numbers_inline_span_honours_backslash_escapes_2323():
+    """Regression #2323: backslash-escaped backticks are literal prose
+    outside a code span, not delimiters, and an escaped backtick inside
+    a span does not close it early. Escapes are counted by parity: a
+    doubled backslash leaves the span real."""
+    from engine.linked_issues import parse_linked_issue_numbers
+
+    assert parse_linked_issue_numbers("\\`Closes #42\\`\n\nFixes #43") == [42, 43]
+    assert parse_linked_issue_numbers("\\`Closes #42`\n\nFixes #43") == [42, 43]
+    assert parse_linked_issue_numbers("\\`Closes #42 and Fixes #43\\`") == [42, 43]
+    assert parse_linked_issue_numbers("`code \\` Closes #42` Fixes #43") == [43]
+    # Control: the doubled backslash is a literal backslash, so the
+    # span is real and #42 inside it stays code.
+    assert parse_linked_issue_numbers("\\\\`Closes #42` Fixes #43") == [43]
+
+
 def test_parse_linked_issue_numbers_tilde_fence_needs_at_least_opener_run_2290():
     """Regression #2290: a closing fence is at least as long as its
     opener for tildes too (CommonMark §4.5), so a 4-tilde line inside a

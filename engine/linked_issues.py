@@ -87,12 +87,65 @@ _INDENTED_BLOCK_RE = re.compile(
 # CommonMark §6.1: a backtick string is a maximal run, so the opener
 # must not be part of a longer run and the closer must be exactly the
 # opener's length — `Closes #99` followed by `` (a longer run) is
-# literal prose, not a span (#2292).
+# literal prose, not a span (#2292). Backslash escapes are honoured
+# (#2323): a run preceded by an odd number of backslashes is literal
+# prose (not an opener/closer), so escaped backticks neither hide real
+# references nor terminate a genuine span early.
 # No blank line inside a span: a stray backtick in one paragraph
 # must not swallow a real reference in the next paragraph.
-_INLINE_SPAN_RE = re.compile(
-    r"(?<!`)(`+)(?!`)(?:(?!\r?\n[ \t]*\r?\n).)*?(?<!`)\1(?!`)", re.DOTALL
-)
+_BLANK_LINE_RE = re.compile(r"\r?\n[ \t]*\r?\n")
+
+
+def _blank_inline_spans(text: str) -> str:
+    """Replace inline code spans with a single space (escape-aware)."""
+    length = len(text)
+    runs: list[tuple[int, int, bool]] = []
+    i = 0
+    while i < length:
+        if text[i] != "`":
+            i += 1
+            continue
+        j = i
+        while j < length and text[j] == "`":
+            j += 1
+        backslashes = 0
+        k = i - 1
+        while k >= 0 and text[k] == "\\":
+            backslashes += 1
+            k -= 1
+        runs.append((i, j - i, backslashes % 2 == 0))
+        i = j
+    if not runs:
+        return text
+    by_length: dict[int, list[int]] = {}
+    for index, (_, run_length, eligible) in enumerate(runs):
+        if eligible:
+            by_length.setdefault(run_length, []).append(index)
+    pieces: list[str] = []
+    previous = 0
+    index = 0
+    while index < len(runs):
+        start, run_length, eligible = runs[index]
+        if eligible:
+            candidates = by_length[run_length]
+            position = bisect_right(candidates, index)
+            if position < len(candidates):
+                closer_index = candidates[position]
+                closer_start, closer_length, _ = runs[closer_index]
+                if (
+                    _BLANK_LINE_RE.search(text, start + run_length, closer_start)
+                    is None
+                ):
+                    pieces.append(text[previous:start])
+                    pieces.append(" ")
+                    previous = closer_start + closer_length
+                    index = closer_index + 1
+                    continue
+        index += 1
+    pieces.append(text[previous:])
+    return "".join(pieces)
+
+
 _FENCE_RUN_RE = re.compile(r"`{3,}|~{3,}")
 
 
@@ -327,7 +380,7 @@ def _strip_code_constructs(text: str) -> str:
         # spans and leak their contents). Non-opener runs are left as
         # literal prose (see helper).
         text = _blank_unterminated_fences(text)
-        text = _INLINE_SPAN_RE.sub(" ", text)
+        text = _blank_inline_spans(text)
     except Exception:  # noqa: BLE001 — best-effort sanitize, scan raw on failure
         return text
     return text

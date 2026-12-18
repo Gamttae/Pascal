@@ -190,7 +190,10 @@ def _owner_identity(base_url: str, provider_only) -> str:
     silently adopted by a caller pinned to a different provider — the
     adoption would submit/poll under the wrong bill. Empty pin is a
     distinct identity from a pinned claim."""
-    pin = ",".join(provider_only or [])
+    items = provider_only or ()
+    if any(not isinstance(p, str) for p in items):
+        raise TypeError("provider_only elements must be strings")
+    pin = ",".join(items)
     return f"{base_url}|{pin}"
 
 
@@ -385,6 +388,10 @@ def call(
         raise TypeError(
             "provider_only must be a sequence of provider slugs, not a string"
         )
+    if provider_only is not None:
+        provider_only = list(provider_only)
+        if any(not isinstance(p, str) for p in provider_only):
+            raise TypeError("provider_only elements must be strings")
     owner = _owner_identity(base_url, provider_only)
     cached = cache.read(custom_id)
     if cached is not None:

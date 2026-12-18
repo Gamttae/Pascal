@@ -15,6 +15,7 @@ only, per the issue's scope.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -23,11 +24,15 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from concurrent.futures import as_completed
 
+from .prompt import _utf8_len, _utf8_prefix
+
 logger = logging.getLogger(__name__)
 
 MAX_LINKED_ISSUES = 5
 MAX_ISSUE_BODY_CHARS = 4000
 MAX_LINKED_TOTAL_CHARS = 8000
+# Byte cap for the free-form API `state` field (#2094 review).
+_MAX_STATE_BYTES = 64
 # Overall deadline for the linked-issue fetch burst (#584): the client
 # timeout applies per call, so without a bound a hung endpoint cost up
 # to MAX_LINKED_ISSUES sequential timeouts on the review's critical
@@ -337,6 +342,24 @@ def _strip_code_constructs(text: str) -> str:
     return text
 
 
+def _fit_json_field(entry: dict, field: str, text: str, budget: int) -> int:
+    """Set entry[field] to the longest UTF-8 byte-prefix of text whose
+    serialized entry stays within budget; return the serialized byte
+    length (#2094).  Monotonic in the byte cap, so binary search instead
+    of a shrink loop that can stall or overshoot on multi-byte text.
+    """
+    lo, hi = 0, _utf8_len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        entry[field] = _utf8_prefix(text, mid)
+        if _utf8_len(json.dumps(entry, ensure_ascii=False)) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    entry[field] = _utf8_prefix(text, lo)
+    return _utf8_len(json.dumps(entry, ensure_ascii=False))
+
+
 def parse_linked_issue_numbers(text: str) -> list[int]:
     """Issue numbers referenced by Closes/Fixes/Refs-style keywords.
 
@@ -388,8 +411,9 @@ def fetch_linked_issues(
 
     Per-issue failures (404, forbidden, client without get_issue,
     malformed payload, number mismatch) skip that issue only; the
-    remaining context is still returned. Total body text across all
-    issues never exceeds ``total_chars``.
+    remaining context is still returned. Total serialized payload bytes
+    across all issues (titles, bodies, state, and JSON overhead) never
+    exceed ``total_chars``.
     """
     # A bytes/bytearray container iterates as ints (49, 50, ...), so
     # every byte value would become a "requested" issue number and
@@ -466,11 +490,23 @@ def fetch_linked_issues(
             continue
         title = issue.get("title") if isinstance(issue.get("title"), str) else ""
         body = issue.get("body") if isinstance(issue.get("body"), str) else ""
-        body = body[: min(per_issue_chars, budget)]
-        budget -= len(body)
-        entry = {"number": number, "title": title, "body": body}
         state = issue.get("state")
+        # Charge the title and JSON overhead against the total budget
+        # too (#2094 review): an uncapped title could otherwise ship
+        # arbitrary bytes beside the budgeted body.
+        entry: dict = {"number": number, "title": "", "body": ""}
         if isinstance(state, str) and state:
-            entry["state"] = state
+            # Cap the free-form API `state` too (#2094 review): every
+            # field is bounded so the serialized payload cannot exceed
+            # the budget through an oversized state string. GitHub
+            # states are short enums, so a small fixed byte cap is safe.
+            entry["state"] = _utf8_prefix(state, min(_MAX_STATE_BYTES, budget))
+        # Not even an empty-title/body entry fits in what remains.
+        if _utf8_len(json.dumps(entry, ensure_ascii=False)) > budget:
+            break
+        shell = _fit_json_field(entry, "title", title, budget)
+        body = _utf8_prefix(body, min(per_issue_chars, max(budget - shell, 0)))
+        size = _fit_json_field(entry, "body", body, budget)
+        budget -= size
         fetched.append(entry)
     return fetched

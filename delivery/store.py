@@ -3644,7 +3644,7 @@ class DeliveryStore:
         if (
             isinstance(review_id, bool)
             or not isinstance(review_id, int)
-            or review_id <= 0
+            or not 0 < review_id <= _SQLITE_INT64_MAX
         ):
             raise ValueError("review_id must be a positive integer")
         if not isinstance(marker, str) or not marker or len(marker) > 256:

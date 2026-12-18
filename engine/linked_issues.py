@@ -87,9 +87,6 @@ _INLINE_SPAN_RE = re.compile(
     r"(?<!`)(`+)(?!`)(?:(?!\r?\n[ \t]*\r?\n).)*?(?<!`)\1(?!`)", re.DOTALL
 )
 _FENCE_RUN_RE = re.compile(r"`{3,}|~{3,}")
-_BLANK_LINE_RE = re.compile(r"\r?\n[ \t]*\r?\n")
-
-_FENCE_CHARS = "`~ \t"
 
 
 def _line_starts(text: str) -> list[int]:
@@ -320,8 +317,8 @@ def _strip_code_constructs(text: str) -> str:
         text = _INDENTED_BLOCK_RE.sub(" ", text)
         # Unterminated fences run to end-of-text: blank them before the
         # inline pass (which would mangle stray ``` into single-backtick
-        # spans and leak their contents). Non-opener runs only blank
-        # their own paragraph (see helper).
+        # spans and leak their contents). Non-opener runs are left as
+        # literal prose (see helper).
         text = _blank_unterminated_fences(text)
         text = _INLINE_SPAN_RE.sub(" ", text)
     except Exception:  # noqa: BLE001 — best-effort sanitize, scan raw on failure

@@ -547,7 +547,9 @@ def log_file(role: str) -> Path:
     gitignored. Both processes log here because a review that blocks in
     the worker is only explicable next to the delivery the server took.
     """
-    db = Path(os.environ.get("REVIEW_DELIVERY_DB", "data/delivery.sqlite3")).expanduser()
+    db = Path(
+        os.environ.get("REVIEW_DELIVERY_DB", "data/delivery.sqlite3")
+    ).expanduser()
     return db.parent / "logs" / f"{role}.log"
 
 
@@ -792,7 +794,9 @@ class Settings:
                         f"be normalized to text"
                     ) from None
                 # If spellings collide, retain the stricter threshold.
-                normalized_thresholds[key] = max(normalized_thresholds.get(key, 0), thresh)
+                normalized_thresholds[key] = max(
+                    normalized_thresholds.get(key, 0), thresh
+                )
             object.__setattr__(self, "category_thresholds", normalized_thresholds)
         if self.max_comments is not None and (
             isinstance(self.max_comments, bool)

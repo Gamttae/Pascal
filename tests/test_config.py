@@ -1275,7 +1275,9 @@ def test_explicit_hatch_normalizes_equivalent_openai_urls(
     )
     assert providers.is_direct_openai_base_url(spelling) is True
     # A lookalike host with the same path is NOT the direct endpoint.
-    assert providers.is_direct_openai_base_url("https://api.openai.com.evil/v1") is False
+    assert (
+        providers.is_direct_openai_base_url("https://api.openai.com.evil/v1") is False
+    )
     assert providers.normalize_base_url("https://API.OPENAI.COM:443/v1/") == (
         "https://api.openai.com/v1"
     )
@@ -1774,6 +1776,7 @@ def test_bounded_repr_shared_helper_contract():
     assert bounded_repr(10**5000, fallback="<unrepresentable value>") == (
         "<unrepresentable value>"
     )
+
     class _DeepRepr:
         def __repr__(self):
             raise RecursionError("maximum recursion depth exceeded")

@@ -848,9 +848,7 @@ def test_pre_review_lgtm_marker_ambiguous_falls_through_to_review(
     assert model_calls == [1]
 
 
-def test_pre_review_lgtm_marker_conflict_leaves_no_stale_result(
-    tmp_path, monkeypatch
-):
+def test_pre_review_lgtm_marker_conflict_leaves_no_stale_result(tmp_path, monkeypatch):
     """#1794 review: when another job already owns the LGTM marker, the
     pre-check must not leave a stray 'ready' result row behind; the save +
     mark_posted step is atomic and the normal path owns the dedupe."""
@@ -937,9 +935,7 @@ def test_pre_review_lgtm_stale_head_blocks_with_blocked_result_row(
     assert store.get_review_result(job.job_id)["state"] == "blocked"
 
 
-def test_pre_review_lgtm_scan_runs_for_plain_webhook_delivery(
-    tmp_path, monkeypatch
-):
+def test_pre_review_lgtm_scan_runs_for_plain_webhook_delivery(tmp_path, monkeypatch):
     """#1794 review: a plain webhook delivery for a head GitHub already
     carries an LGTM marker for (the ledger-reset repro) must still be
     deduped pre-review, not gated out by delivery provenance."""
@@ -1681,8 +1677,7 @@ def test_worker_logs_withheld_diff_block_reason(tmp_path, monkeypatch, caplog):
         result = worker.run_once(worker_id="test", now=time.time())
     assert result is not None and result["status"] == "blocked"
     assert any(
-        "package-lock.json" in rec.getMessage()
-        and "blocked" in rec.getMessage()
+        "package-lock.json" in rec.getMessage() and "blocked" in rec.getMessage()
         for rec in caplog.records
     ), [rec.getMessage() for rec in caplog.records]
 
@@ -1816,7 +1811,6 @@ def test_worker_skips_review_when_every_path_is_skipped(tmp_path, monkeypatch):
     assert result is not None and result["status"] == "skipped"
 
 
-
 def _stall_review(seconds=600.0):
     """A review that never returns inside the test's leash."""
 
@@ -1853,9 +1847,7 @@ def _states(store):
         ).fetchall()
 
 
-def test_attempt_hold_blocks_the_incarnation_and_offers_the_head(
-    tmp_path, monkeypatch
-):
+def test_attempt_hold_blocks_the_incarnation_and_offers_the_head(tmp_path, monkeypatch):
     """#2098/#2101: a send that never returns must not pin the PR.
 
     At the hold the incarnation is blocked (its status goes terminal),
@@ -1920,8 +1912,7 @@ def test_attempt_hold_blocks_the_incarnation_and_offers_the_head(
             "SELECT state FROM review_jobs WHERE job_id = ?", (job.job_id,)
         ).fetchone()[0]
         takeover = conn.execute(
-            "SELECT head_sha, state, received_at FROM review_jobs "
-            "WHERE job_id != ?",
+            "SELECT head_sha, state, received_at FROM review_jobs WHERE job_id != ?",
             (job.job_id,),
         ).fetchall()
         attempt = conn.execute(
@@ -1967,8 +1958,7 @@ def test_dead_lettered_head_is_offered_after_the_ramp(tmp_path):
     assert result is not None
     with sqlite3.connect(store.path) as conn:
         takeover = conn.execute(
-            "SELECT job_id, state, attempt_count FROM review_jobs "
-            "WHERE job_id != ?",
+            "SELECT job_id, state, attempt_count FROM review_jobs WHERE job_id != ?",
             (job.job_id,),
         ).fetchall()
     # (The harness's dummy GitHub is not a real PR, so the takeover's
@@ -2080,8 +2070,7 @@ def test_dead_letter_reaps_a_provably_nothing_reservation(tmp_path):
     assert store.dead_letter_settlement(dead, reap=True) == 1
     with sqlite3.connect(store.path) as conn:
         assert conn.execute(
-            "SELECT state, actual_usd FROM spend_attempts "
-            "WHERE attempt_id = 'poison'"
+            "SELECT state, actual_usd FROM spend_attempts WHERE attempt_id = 'poison'"
         ).fetchone() == ("settled", "0")
     # Nothing is left reserved, so the head is claimable again at once.
     assert store.claim_next(worker_id="t", now=_time.time() + 60) is None
@@ -2326,9 +2315,7 @@ def test_worker_never_hands_on_a_spend_breach(tmp_path, monkeypatch):
     assert store.claim_next(worker_id="next") is None
 
 
-def test_worker_hands_a_provably_not_sent_block_on_to_a_takeover(
-    tmp_path, monkeypatch
-):
+def test_worker_hands_a_provably_not_sent_block_on_to_a_takeover(tmp_path, monkeypatch):
     """#2101: a head whose only attempts were refused before dispatch
     (a 429 chain) is blocked and would never hear from GitHub again, so
     it is offered again as a takeover — and claimed at once, because
@@ -2389,8 +2376,7 @@ def test_worker_hands_a_provably_not_sent_block_on_to_a_takeover(
     # ... and once that interval is over the takeover is what runs.
     with sqlite3.connect(store.path) as conn:
         conn.execute(
-            "UPDATE review_jobs SET received_at = received_at - 1800 "
-            "WHERE job_id = ?",
+            "UPDATE review_jobs SET received_at = received_at - 1800 WHERE job_id = ?",
             (takeover[0][0],),
         )
         conn.commit()
@@ -2445,15 +2431,18 @@ def test_worker_posts_failure_status_for_dead_lettered_poison_job(
         "failure",
         "Pascal review failed: attempts exhausted",
     ) in github.statuses
-    assert github.statuses.count(
-        (
-            "owner/repo",
-            "a" * 40,
-            3,
-            "failure",
-            "Pascal review failed: attempts exhausted",
+    assert (
+        github.statuses.count(
+            (
+                "owner/repo",
+                "a" * 40,
+                3,
+                "failure",
+                "Pascal review failed: attempts exhausted",
+            )
         )
-    ) == 1
+        == 1
+    )
     # The head itself is offered again as a takeover (ramp 0 here).
     with sqlite3.connect(store.path) as conn:
         takeover = conn.execute(
@@ -2473,9 +2462,18 @@ def test_worker_posts_failure_status_for_dead_lettered_poison_job(
     # The dead-letter status is posted once and never re-posted: a later
     # scan finds the takeover's lease live and the dead letter gone.
     assert worker.run_once(worker_id="test", now=1200.0) is None
-    assert github.statuses.count(
-        ("owner/repo", "a" * 40, 3, "failure", "Pascal review failed: attempts exhausted")
-    ) == 1
+    assert (
+        github.statuses.count(
+            (
+                "owner/repo",
+                "a" * 40,
+                3,
+                "failure",
+                "Pascal review failed: attempts exhausted",
+            )
+        )
+        == 1
+    )
     # The takeover is a new incarnation that made its own attempt: the
     # PR is not abandoned after its poison one.
     with sqlite3.connect(store.path) as conn:
@@ -4459,9 +4457,7 @@ def test_main_valid_config_runs_once_and_returns_zero(monkeypatch, tmp_path):
     assert seen == {"once": False, "poll_seconds": 5.0, "budget": "1.00"}
 
 
-def test_main_bad_app_id_exits_cleanly_without_creating_ledger(
-    monkeypatch, tmp_path
-):
+def test_main_bad_app_id_exits_cleanly_without_creating_ledger(monkeypatch, tmp_path):
     """Regression #1623: a non-decimal GITHUB_APP_ID must abort with the
     entrypoint's clean SystemExit (not a raw ValueError traceback from
     GitHubApp) and before the ledger DB is created/migrated."""
@@ -4993,9 +4989,7 @@ def test_review_body_sanitizes_update_files_names():
     assert "<!-- pascal:" not in body
     assert "- `ok.py`" in body
     lines = body.splitlines()
-    assert not any(
-        line.startswith(("## Intent", "## Forged")) for line in lines
-    )
+    assert not any(line.startswith(("## Intent", "## Forged")) for line in lines)
     assert sum(1 for line in lines if line.startswith("## ")) == 1
     assert "- `evil.py'" in body
     assert "## Intent" in body  # collapsed inline, never a heading
@@ -6244,26 +6238,35 @@ def test_review_command_resurrects_blocked_no_result_head(tmp_path):
 
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     first = store.enqueue_review(
-        delivery_id="d1", payload_sha256="0" * 64, repo="owner/repo",
-        number=17, head_sha="a" * 40, installation_id=3,
+        delivery_id="d1",
+        payload_sha256="0" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
         prompt_version=PROMPT_VERSION,
     )
     conn = sqlite3.connect(store.path)
     conn.execute(
-        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 "
-        "WHERE job_id = ?",
+        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 WHERE job_id = ?",
         (first.job_id,),
     )
     conn.commit()
     conn.close()
     assert store.claim_next(worker_id="probe") is None
     store.record_command(
-        repo="owner/repo", number=17, installation_id=3,
-        command="review", actor="alice",
+        repo="owner/repo",
+        number=17,
+        installation_id=3,
+        command="review",
+        actor="alice",
     )
     worker = DeliveryWorker(
-        store, cast(GitHubApp, FakeGitHub()), _settings(),
-        budget_usd="0.01", max_completion_tokens=100,
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
     )
     worker._drain_commands(limit=5)
     assert store.pending_commands() == []
@@ -6520,7 +6523,9 @@ def test_reconcile_skips_head_reviewed_under_older_prompt_version(tmp_path):
     assert claim is not None and claim.job_id == old.job_id
     # #2106: "already reviewed" means a POSTED result, not merely a job row.
     store.save_review_result(
-        old.job_id, "marker-old-version", {"summary": "ok", "findings": []},
+        old.job_id,
+        "marker-old-version",
+        {"summary": "ok", "findings": []},
         state="ready",
     )
     store.mark_review_posted(old.job_id, "marker-old-version", 42)
@@ -6613,9 +6618,7 @@ def test_reconcile_skips_old_prompt_version_head_only_when_result_posted(tmp_pat
     )
     store.mark_review_posted(old.job_id, "marker-old", 42)
     store.finish(old.job_id, claim.lease_token, state="complete", now=2000.0)
-    assert store.has_other_prompt_version_jobs(
-        "owner/repo", 3, sha, PROMPT_VERSION
-    )
+    assert store.has_other_prompt_version_jobs("owner/repo", 3, sha, PROMPT_VERSION)
     github = ReconcilingGitHub([_open_pull(3, sha)])
     worker = DeliveryWorker(
         store,
@@ -7003,10 +7006,12 @@ def test_reconcile_skips_delisted_installation(tmp_path, monkeypatch):
         prompt_version=PROMPT_VERSION,
     )
     monkeypatch.setenv("PASCAL_ALLOWED_INSTALLATIONS", "3")
-    github = _ListFakeGitHub({
-        "owner/allowed": [_open_pull(99, "c" * 40)],
-        "owner/delisted": [_open_pull(100, "d" * 40)],
-    })
+    github = _ListFakeGitHub(
+        {
+            "owner/allowed": [_open_pull(99, "c" * 40)],
+            "owner/delisted": [_open_pull(100, "d" * 40)],
+        }
+    )
     worker = DeliveryWorker(
         store,
         cast(GitHubApp, github),
@@ -7057,6 +7062,7 @@ def test_worker_has_no_duplicated_usable_file_path_1809():
     """Regression #1809: worker must not keep a local _usable_file_path
     copy of engine.gate.file_path_key; _add_repo_context uses the import."""
     import delivery.worker as w
+
     assert not hasattr(w.DeliveryWorker, "_usable_file_path")
     assert w.file_path_key({"filename": "a.py"}) == "a.py"
     assert w.file_path_key({"filename": 3, "path": "b.py"}) == "b.py"
@@ -7118,9 +7124,7 @@ def test_resolve_gitlab_api_url_blank_falls_back_to_default(monkeypatch, blank):
         monkeypatch.delenv("GITLAB_API_URL", raising=False)
     else:
         monkeypatch.setenv("GITLAB_API_URL", blank)
-    assert worker_module._resolve_gitlab_api_url() == (
-        "https://gitlab.com/api/v4"
-    )
+    assert worker_module._resolve_gitlab_api_url() == ("https://gitlab.com/api/v4")
 
 
 @pytest.mark.parametrize(
@@ -7139,8 +7143,7 @@ def test_resolve_gitlab_api_url_returns_valid_value_unchanged(monkeypatch):
     """#1595 review: a valid non-blank value is returned as-is."""
     monkeypatch.setenv("GITLAB_API_URL", "https://gitlab.example.com/api/v4")
     assert (
-        worker_module._resolve_gitlab_api_url()
-        == "https://gitlab.example.com/api/v4"
+        worker_module._resolve_gitlab_api_url() == "https://gitlab.example.com/api/v4"
     )
 
 
@@ -7184,9 +7187,10 @@ def test_changed_symbols_splits_patch_on_lf_only():
     from delivery.worker import _changed_symbols
 
     assert _changed_symbols([{"patch": "+def\u2028foo():\n"}]) == ["foo"]
-    assert _changed_symbols(
-        [{"patch": "+def foo():\r\n+class Bar:\r\n"}]
-    ) == ["foo", "Bar"]
+    assert _changed_symbols([{"patch": "+def foo():\r\n+class Bar:\r\n"}]) == [
+        "foo",
+        "Bar",
+    ]
 
 
 def test_changed_symbols_skips_overlong_identifiers():
@@ -7259,6 +7263,7 @@ def test_reconcile_resurrection_consumes_per_pass_enqueue_budget(tmp_path, caplo
         for rec in caplog.records
     )
 
+
 def test_reconcile_already_delivered_heads_skip_write_transactions(
     tmp_path, monkeypatch
 ):
@@ -7319,7 +7324,9 @@ def test_reconcile_noop_precheck_keeps_resurrection_and_conflicts(tmp_path):
         prompt_version=PROMPT_VERSION,
     )
     conn = sqlite3.connect(store.path)
-    conn.execute("UPDATE review_jobs SET state = 'failed' WHERE job_id = ?", (failed.job_id,))
+    conn.execute(
+        "UPDATE review_jobs SET state = 'failed' WHERE job_id = ?", (failed.job_id,)
+    )
     conn.commit()
     conn.close()
 
@@ -7336,7 +7343,9 @@ def test_reconcile_noop_precheck_keeps_resurrection_and_conflicts(tmp_path):
     )
     claim = store.claim_next(worker_id="seed", lease_seconds=3600, now=1000.0)
     assert claim is not None and claim.job_id == done.job_id
-    store.save_review_result(done.job_id, "m", {"summary": "ok", "findings": []}, state="ready")
+    store.save_review_result(
+        done.job_id, "m", {"summary": "ok", "findings": []}, state="ready"
+    )
     store.mark_review_posted(done.job_id, "m", 1)
     store.finish(done.job_id, claim.lease_token, state="complete", now=2000.0)
 
@@ -7358,7 +7367,9 @@ def test_reconcile_noop_precheck_keeps_resurrection_and_conflicts(tmp_path):
     # state == "failed"), so its replay is a no-op and must be in the
     # set. Only failed-without-result stays out (resurrects).
     conn = sqlite3.connect(store.path)
-    conn.execute("UPDATE review_jobs SET state = 'failed' WHERE job_id = ?", (done.job_id,))
+    conn.execute(
+        "UPDATE review_jobs SET state = 'failed' WHERE job_id = ?", (done.job_id,)
+    )
     conn.commit()
     conn.close()
     failed_with_result = store.reconcile_noop_delivery_ids(
@@ -7376,10 +7387,12 @@ def test_reconcile_examined_cap_bounds_heads_per_pass(tmp_path):
     store.known_repos = lambda: [("owner/a", 3), ("owner/b", 3)]
     cap = worker_module._RECONCILE_MAX_EXAMINED
     pulls = [_open_pull(i, f"{i:040x}") for i in range(1, cap + 51)]
-    github = _ListFakeGitHub({
-        "owner/a": pulls,
-        "owner/b": [_open_pull(999, "f" * 40)],
-    })
+    github = _ListFakeGitHub(
+        {
+            "owner/a": pulls,
+            "owner/b": [_open_pull(999, "f" * 40)],
+        }
+    )
     worker = DeliveryWorker(
         store,
         cast(GitHubApp, github),
@@ -7402,7 +7415,9 @@ def test_reconcile_examined_cap_bounds_heads_per_pass(tmp_path):
     assert worker._last_reconcile_at is not None
 
 
-def test_reconcile_survives_corrupt_mixed_installation_ids(tmp_path, monkeypatch, caplog):
+def test_reconcile_survives_corrupt_mixed_installation_ids(
+    tmp_path, monkeypatch, caplog
+):
     """Regression #2112: sorting the skipped de-listed installation ids
     with one corrupt TEXT installation_id beside a valid integer one
     raised TypeError out of _maybe_reconcile and killed the worker
@@ -7423,8 +7438,7 @@ def test_reconcile_survives_corrupt_mixed_installation_ids(tmp_path, monkeypatch
     conn = sqlite3.connect(store.path)
     try:
         conn.execute(
-            "UPDATE review_jobs SET installation_id = 'abc' "
-            "WHERE repo = 'owner/repo'"
+            "UPDATE review_jobs SET installation_id = 'abc' WHERE repo = 'owner/repo'"
         )
         conn.commit()
     finally:
@@ -7442,7 +7456,9 @@ def test_reconcile_survives_corrupt_mixed_installation_ids(tmp_path, monkeypatch
     t0 = time.time()
     with caplog.at_level(logging.WARNING, logger="delivery.worker"):
         worker._maybe_reconcile(t0)  # must not raise TypeError
-    assert any("abc" in rec.getMessage() and "9" in rec.getMessage() for rec in caplog.records)
+    assert any(
+        "abc" in rec.getMessage() and "9" in rec.getMessage() for rec in caplog.records
+    )
     assert worker._last_reconcile_at == t0
 
 
@@ -7469,9 +7485,7 @@ def test_second_takeover_of_a_head_is_not_deduped(tmp_path):
         spawn=True,
     )
     with sqlite3.connect(store.path) as conn:
-        conn.execute(
-            "UPDATE review_jobs SET state = 'failed', attempt_count = 5"
-        )
+        conn.execute("UPDATE review_jobs SET state = 'failed', attempt_count = 5")
         conn.commit()
     github = StatusGitHub()
     worker = DeliveryWorker(
@@ -7584,9 +7598,7 @@ def test_reconcile_cursor_always_advances_for_any_carried_layout(tmp_path):
             budget_usd="0.01",
             max_completion_tokens=100,
         )
-        worker._reconcile_pair_next_try = {
-            (failing, known[failing_index][1]): 0.0
-        }
+        worker._reconcile_pair_next_try = {(failing, known[failing_index][1]): 0.0}
         start = worker._reconcile_cursor
         worker._maybe_reconcile(time.time() + failing_index * 301.0)
         # The cursor moved and the tail repos stay reachable.
@@ -7650,9 +7662,7 @@ def test_reconcile_survives_has_other_prompt_version_jobs_failure(
     that head and keep processing the rest."""
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)
-    github = ReconcilingGitHub(
-        [_open_pull(99, "c" * 40), _open_pull(100, "d" * 40)]
-    )
+    github = ReconcilingGitHub([_open_pull(99, "c" * 40), _open_pull(100, "d" * 40)])
 
     def flaky_check(repo, number, head_sha, prompt_version):
         if number == 99:
@@ -7674,8 +7684,7 @@ def test_reconcile_survives_has_other_prompt_version_jobs_failure(
     conn = sqlite3.connect(store.path)
     try:
         rows = conn.execute(
-            "SELECT number FROM review_jobs WHERE number IN (99, 100) "
-            "ORDER BY number"
+            "SELECT number FROM review_jobs WHERE number IN (99, 100) ORDER BY number"
         ).fetchall()
     finally:
         conn.close()

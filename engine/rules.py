@@ -673,9 +673,7 @@ def fetch_repo_rules(
         nonlocal budget
         if budget <= 0 or not text:
             return
-        rule = parse_rule_file(
-            source, text[:budget], truncated=len(text) > budget
-        )
+        rule = parse_rule_file(source, text[:budget], truncated=len(text) > budget)
         if not rule.text:
             return
         budget -= len(rule.text)

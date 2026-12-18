@@ -1849,14 +1849,12 @@ def test_list_endpoints_accept_exactly_at_page_bound(method, record):
     list_open_pull_requests probe: only an EMPTY probe page succeeds at
     exactly 3000; a partial probe page (3001-3099) or a full one (3100)
     raises instead of overshooting the bound."""
+
     def run(total):
         def fake_api_json(_http_method, path, _installation_id):
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             start = (page - 1) * 100
-            return [
-                record(i)
-                for i in range(start + 1, min(start + 100, total) + 1)
-            ]
+            return [record(i) for i in range(start + 1, min(start + 100, total) + 1)]
 
         app = object.__new__(GitHubApp)
         app._api_json = fake_api_json

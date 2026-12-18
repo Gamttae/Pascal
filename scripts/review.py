@@ -181,8 +181,8 @@ def parse_unified_diff(diff: str) -> list[dict]:
                     if rest.startswith("a/"):
                         pos = rest.find(" b/")
                         while pos != -1:
-                            if rest[2:pos] and rest[2:pos] == rest[pos + 3:]:
-                                fallback = rest[pos + 3:].strip('"')
+                            if rest[2:pos] and rest[2:pos] == rest[pos + 3 :]:
+                                fallback = rest[pos + 3 :].strip('"')
                                 break
                             pos = rest.find(" b/", pos + 1)
             current = {"filename": fallback, "patch": ""}

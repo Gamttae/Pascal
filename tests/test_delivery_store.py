@@ -725,8 +725,7 @@ def test_blocked_no_result_job_resurrects_only_on_explicit_retry(tmp_path):
     first = _enqueue(store)
     conn = sqlite3.connect(store.path)
     conn.execute(
-        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 "
-        "WHERE job_id = ?",
+        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 WHERE job_id = ?",
         (first.job_id,),
     )
     conn.commit()
@@ -735,9 +734,14 @@ def test_blocked_no_result_job_resurrects_only_on_explicit_retry(tmp_path):
     assert plain.job_id == first.job_id
     assert store.claim_next(worker_id="w") is None
     explicit = store.enqueue_review(
-        delivery_id="command:c1", payload_sha256="c" * 64,
-        repo="owner/repo", number=17, head_sha="a" * 40,
-        installation_id=3, prompt_version="v5", explicit_retry=True,
+        delivery_id="command:c1",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
     )
     assert explicit.job_id == first.job_id and explicit.created is False
     claim = store.claim_next(worker_id="w")
@@ -754,9 +758,7 @@ def test_request_fingerprint_shape_is_validated(tmp_path):
     store.set_review_budget(job.job_id, "0.50")
     for bad in ("junk", "Z" * 64, "A" * 64, "a" * 63, "a" * 65, 123):
         with pytest.raises(ValueError, match="SHA-256"):
-            store.reserve_attempt(
-                job.job_id, "bad-fp", "0.10", request_fingerprint=bad
-            )
+            store.reserve_attempt(job.job_id, "bad-fp", "0.10", request_fingerprint=bad)
     assert store.spend_attempts(job.job_id) == []
     for bad in ("short", "Z" * 64, 123):
         with pytest.raises(ValueError, match="SHA-256"):
@@ -1166,13 +1168,11 @@ def test_reconcile_replay_ignores_breached_blocked_job(tmp_path):
     )
     conn = sqlite3.connect(store.path)
     conn.execute(
-        "UPDATE spend_attempts SET state = 'breach', created_at = ? "
-        "WHERE job_id = ?",
+        "UPDATE spend_attempts SET state = 'breach', created_at = ? WHERE job_id = ?",
         (time.time() - 7200, first.job_id),
     )
     conn.execute(
-        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 "
-        "WHERE job_id = ?",
+        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 WHERE job_id = ?",
         (first.job_id,),
     )
     conn.commit()
@@ -1290,9 +1290,7 @@ def test_resurrection_supersedes_settled_invalid_attempt(tmp_path):
     assert invalid_attempt["details"]["resurrection_superseded"] is True
     assert invalid_attempt["details"]["superseded_request_fingerprint"] == invalid_fp
     assert "request_fingerprint" not in invalid_attempt["details"]
-    budget = ReviewBudget(
-        ledger=store, job_id=first.job_id, max_completion_tokens=100
-    )
+    budget = ReviewBudget(ledger=store, job_id=first.job_id, max_completion_tokens=100)
     assert budget.cached_response() == "older valid answer"
     # The fresh incarnation may re-send the superseded request.
     assert store.reserve_attempt(
@@ -1349,9 +1347,7 @@ def test_failed_resurrection_supersedes_settled_invalid_attempt(tmp_path):
     assert attempt["details"]["resurrection_superseded"] is True
     assert attempt["details"]["superseded_request_fingerprint"] == invalid_fp
     assert "request_fingerprint" not in attempt["details"]
-    budget = ReviewBudget(
-        ledger=store, job_id=first.job_id, max_completion_tokens=100
-    )
+    budget = ReviewBudget(ledger=store, job_id=first.job_id, max_completion_tokens=100)
     assert budget.cached_response() is None
 
 
@@ -1366,16 +1362,20 @@ def test_blocked_job_with_result_never_resurrects(tmp_path):
     )
     conn = sqlite3.connect(store.path)
     conn.execute(
-        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 "
-        "WHERE job_id = ?",
+        "UPDATE review_jobs SET state = 'blocked', attempt_count = 5 WHERE job_id = ?",
         (first.job_id,),
     )
     conn.commit()
     conn.close()
     store.enqueue_review(
-        delivery_id="command:c1", payload_sha256="c" * 64,
-        repo="owner/repo", number=17, head_sha="a" * 40,
-        installation_id=3, prompt_version="v5", explicit_retry=True,
+        delivery_id="command:c1",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
     )
     assert store.claim_next(worker_id="w") is None
 
@@ -1384,9 +1384,14 @@ def test_enqueue_rejects_non_bool_explicit_retry(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     with pytest.raises(ValueError):
         store.enqueue_review(
-            delivery_id="d1", payload_sha256="a" * 64, repo="owner/repo",
-            number=17, head_sha="a" * 40, installation_id=3,
-            prompt_version="v5", explicit_retry=1,
+            delivery_id="d1",
+            payload_sha256="a" * 64,
+            repo="owner/repo",
+            number=17,
+            head_sha="a" * 40,
+            installation_id=3,
+            prompt_version="v5",
+            explicit_retry=1,
         )
 
 
@@ -2619,7 +2624,18 @@ def test_legacy_review_jobs_rebuild_logs_number_only_repair(tmp_path, caplog):
         tmp_path / "jobs4.sqlite3",
         [
             ("valid-job", "owner/repo", 1, "a" * 40, 3, "v5", "queued", 1.0, 2.0, 0),
-            ("zero-number-job", "owner/repo", 0, "b" * 40, 3, "v5", "queued", 1.0, 2.0, 0),
+            (
+                "zero-number-job",
+                "owner/repo",
+                0,
+                "b" * 40,
+                3,
+                "v5",
+                "queued",
+                1.0,
+                2.0,
+                0,
+            ),
         ],
     )
     with caplog.at_level(logging.WARNING, logger="delivery.store"):
@@ -4015,8 +4031,7 @@ def test_recent_posted_numbers_skips_corrupt_created_at(tmp_path):
     )
     with sqlite3.connect(path) as conn:
         conn.execute(
-            "UPDATE review_results SET created_at = 'not-a-number' "
-            "WHERE job_id = '0'"
+            "UPDATE review_results SET created_at = 'not-a-number' WHERE job_id = '0'"
         )
         conn.commit()
     assert store.recent_posted_numbers("owner/repo", limit=1) == [3]
@@ -4102,7 +4117,9 @@ def test_zero_spend_cap_and_review_budget_are_refused(tmp_path):
 
 
 @pytest.mark.parametrize("corrupt_created_at", ["garbage", b"blob-bytes"])
-def test_resurrection_settles_orphan_with_corrupt_created_at(tmp_path, corrupt_created_at):
+def test_resurrection_settles_orphan_with_corrupt_created_at(
+    tmp_path, corrupt_created_at
+):
     """#1871: a non-numeric spend_attempts.created_at cannot prove a
     reservation fresh, so resurrection settles it at the bound
     (fail-closed) instead of raising TypeError out of enqueue_review
@@ -4388,7 +4405,9 @@ def test_legacy_duplicate_review_markers_converge_on_init(tmp_path):
     DeliveryStore(path)
 
 
-def test_legacy_duplicate_marker_prefers_already_posted_row_over_newer_in_flight(tmp_path):
+def test_legacy_duplicate_marker_prefers_already_posted_row_over_newer_in_flight(
+    tmp_path,
+):
     """Regression #1977 review: keep-newest alone could keep a newer
     ready/posting duplicate while an older duplicate was already posted,
     re-markering the posted row and letting the kept in-flight row post
@@ -4540,9 +4559,7 @@ def test_schema_indexes_rescue_legacy_tables_missing_indexed_column(
 
     conn = sqlite3.connect(path)
     try:
-        columns = {
-            row[1] for row in conn.execute(f"PRAGMA table_info({table})")
-        }
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         assert missing_column in columns
         indexes = {
             row[0]
@@ -4593,9 +4610,7 @@ def test_legacy_spend_attempts_without_state_backfills_settled_rows(tmp_path):
     conn.close()
 
     store = DeliveryStore(path)
-    states = {
-        a["attempt_id"]: a["state"] for a in store.spend_attempts(job.job_id)
-    }
+    states = {a["attempt_id"]: a["state"] for a in store.spend_attempts(job.job_id)}
     assert states == {
         "att-settled": "settled",
         "att-breach": "breach",
@@ -4617,9 +4632,7 @@ def test_legacy_webhook_delivery_received_at_backfilled_from_job(tmp_path):
     path = tmp_path / "delivery.sqlite3"
     store = DeliveryStore(path)
     job = _enqueue(store)
-    old_job = _enqueue(
-        store, delivery_id="d-old", digest="b" * 64, head_sha="b" * 40
-    )
+    old_job = _enqueue(store, delivery_id="d-old", digest="b" * 64, head_sha="b" * 40)
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA foreign_keys=OFF")
     conn.executescript(
@@ -4667,8 +4680,7 @@ def test_legacy_webhook_delivery_received_at_backfilled_from_job(tmp_path):
     conn = sqlite3.connect(path)
     try:
         remaining = [
-            row[0]
-            for row in conn.execute("SELECT delivery_id FROM webhook_deliveries")
+            row[0] for row in conn.execute("SELECT delivery_id FROM webhook_deliveries")
         ]
     finally:
         conn.close()
@@ -4737,8 +4749,7 @@ def test_already_rescued_legacy_rows_are_repaired_on_reopen(tmp_path):
         assert (
             dict(
                 conn.execute(
-                    "SELECT attempt_id, state FROM spend_attempts "
-                    "WHERE job_id = ?",
+                    "SELECT attempt_id, state FROM spend_attempts WHERE job_id = ?",
                     (job.job_id,),
                 ).fetchall()
             )
@@ -5008,7 +5019,12 @@ def test_nonunique_pascal_commands_source_index_is_recreated_unique(tmp_path):
         unique = False
         for idx in conn.execute("PRAGMA index_list(pascal_commands)"):
             if idx[1] == "idx_pascal_commands_source" and idx[2]:
-                cols = [r[2] for r in conn.execute("PRAGMA index_info(idx_pascal_commands_source)")]
+                cols = [
+                    r[2]
+                    for r in conn.execute(
+                        "PRAGMA index_info(idx_pascal_commands_source)"
+                    )
+                ]
                 unique = cols == ["repo", "source_kind", "source_comment_id"]
         assert unique
     finally:
@@ -5153,9 +5169,7 @@ def test_legacy_worker_heartbeats_missing_last_seen_converges(tmp_path):
     must add the column (existing rows read as ancient, not alive)."""
     path = tmp_path / "legacy.sqlite3"
     with sqlite3.connect(path) as conn:
-        conn.execute(
-            "CREATE TABLE worker_heartbeats (worker_id TEXT PRIMARY KEY)"
-        )
+        conn.execute("CREATE TABLE worker_heartbeats (worker_id TEXT PRIMARY KEY)")
         conn.execute("INSERT INTO worker_heartbeats (worker_id) VALUES ('old-worker')")
         conn.commit()
 
@@ -5167,7 +5181,9 @@ def test_legacy_worker_heartbeats_missing_last_seen_converges(tmp_path):
     assert store.worker_liveness(now=1000.0)["worker_alive"] is True
 
 
-@pytest.mark.parametrize("column", ["job_id", "repo", "head_sha", "prompt_version", "pass_mode"])
+@pytest.mark.parametrize(
+    "column", ["job_id", "repo", "head_sha", "prompt_version", "pass_mode"]
+)
 def test_recent_jobs_coerces_blob_text_columns(tmp_path, column):
     """Regression #1643: BLOB values in text columns reached json.dumps
     and dropped /api/history; recent_jobs must decode them losslessly
@@ -5189,7 +5205,9 @@ def test_recent_jobs_coerces_blob_text_columns(tmp_path, column):
     json.dumps(rows, allow_nan=False)
 
 
-@pytest.mark.parametrize("column", ["job_id", "repo", "head_sha", "prompt_version", "pass_mode"])
+@pytest.mark.parametrize(
+    "column", ["job_id", "repo", "head_sha", "prompt_version", "pass_mode"]
+)
 def test_recent_jobs_coerces_invalid_utf8_text_columns(tmp_path, column):
     """Regression #1643: invalid-UTF-8 TEXT raised OperationalError at
     fetchall and dropped the connection; recent_jobs must decode-replace."""
@@ -5198,8 +5216,7 @@ def test_recent_jobs_coerces_invalid_utf8_text_columns(tmp_path, column):
     job = _enqueue(store)
     with sqlite3.connect(path) as conn:
         conn.execute(
-            f"UPDATE review_jobs SET {column} = CAST(x'fffe' AS TEXT) "
-            "WHERE job_id = ?",
+            f"UPDATE review_jobs SET {column} = CAST(x'fffe' AS TEXT) WHERE job_id = ?",
             (job.job_id,),
         )
         conn.commit()
@@ -5295,9 +5312,7 @@ def test_known_repos_aggregation_uses_covering_indexes(tmp_path):
     try:
         plan = "\n".join(
             r[-1]
-            for r in conn.execute(
-                f"EXPLAIN QUERY PLAN {_store_module.KNOWN_REPOS_SQL}"
-            )
+            for r in conn.execute(f"EXPLAIN QUERY PLAN {_store_module.KNOWN_REPOS_SQL}")
         )
     finally:
         conn.close()
@@ -5333,9 +5348,7 @@ def test_known_repos_dedupes_across_tables_and_orders_by_newest_activity(tmp_pat
             number=number,
             installation_id=installation_id,
         )
-    store.record_command(
-        repo="cmd/repo", number=1, installation_id=3, command="review"
-    )
+    store.record_command(repo="cmd/repo", number=1, installation_id=3, command="review")
     store.record_command(
         repo="both/repo", number=1, installation_id=4, command="explain"
     )
@@ -5363,6 +5376,7 @@ def test_known_repos_dedupes_across_tables_and_orders_by_newest_activity(tmp_pat
         ("cmd/repo", 3),
         ("old/repo", 1),
     ]
+
 
 def test_spawn_queues_a_fresh_job_without_touching_the_blocked_row(tmp_path):
     """#2101: a spawn is a new incarnation even when the same head is
@@ -5464,7 +5478,11 @@ def test_reconcile_replay_with_pruned_job_row_does_not_crash(tmp_path):
     retention must fall through as a duplicate instead of raising
     TypeError on the aged-transient gate's updated_at lookup."""
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
-    first = _enqueue(store, delivery_id="reconcile:owner/repo#17:" + "a" * 40 + ":v5", digest="d" * 64)
+    first = _enqueue(
+        store,
+        delivery_id="reconcile:owner/repo#17:" + "a" * 40 + ":v5",
+        digest="d" * 64,
+    )
     # Prune the job row only; leave the webhook_deliveries row behind.
     conn = sqlite3.connect(store.path)
     conn.execute("PRAGMA foreign_keys=OFF")

@@ -556,9 +556,7 @@ def _cap_patch_chars(patch: str, char_cap: int) -> str:
     if _utf8_len(result) + 1 + marker_bytes > char_cap:
         # Marker larger than the estimate (digit-count edge): trim
         # the last kept line's tail so the marker still fits.
-        result = _utf8_prefix(
-            result, max(char_cap - 1 - marker_bytes, 0)
-        ).rstrip("\n")
+        result = _utf8_prefix(result, max(char_cap - 1 - marker_bytes, 0)).rstrip("\n")
     return result + "\n" + marker
 
 
@@ -595,8 +593,11 @@ def _char_caps(files: list[dict], total_chars: int) -> list[int]:
             break
         progressed = False
         for i in over:
-            add = min(freed * counts[i] // over_total, counts[i] - caps[i],
-                      MAX_PATCH_CHARS - caps[i])
+            add = min(
+                freed * counts[i] // over_total,
+                counts[i] - caps[i],
+                MAX_PATCH_CHARS - caps[i],
+            )
             if add > 0:
                 caps[i] += add
                 used += add
@@ -653,8 +654,11 @@ def _context_allocation_with_texts(files: list[dict], total_chars: int):
             break
         progressed = False
         for i in over:
-            add = min(freed * counts[i] // over_total, counts[i] - caps[i],
-                      MAX_CONTEXT_CHARS - caps[i])
+            add = min(
+                freed * counts[i] // over_total,
+                counts[i] - caps[i],
+                MAX_CONTEXT_CHARS - caps[i],
+            )
             if add > 0:
                 caps[i] += add
                 used += add
@@ -1404,13 +1408,9 @@ def build_payload_files(files: list[dict]) -> list[dict]:
     # caps over the line-capped text. Each deterministic shaping step
     # (line cap, line truncation, _compute_caps) is computed once and
     # reused for both sizing and emission (#1955).
-    line_capped = [
-        {**f, "patch": _cap_line_chars(f["patch"])} for f in with_patch
-    ]
+    line_capped = [{**f, "patch": _cap_line_chars(f["patch"])} for f in with_patch]
     line_caps = _compute_caps(line_capped)
-    truncated = [
-        _truncate(f["patch"], cap) for f, cap in zip(line_capped, line_caps)
-    ]
+    truncated = [_truncate(f["patch"], cap) for f, cap in zip(line_capped, line_caps)]
     payload_files = []
     char_caps = _char_caps(
         [{"patch": patch} for patch in truncated],

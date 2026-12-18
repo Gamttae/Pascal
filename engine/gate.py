@@ -188,10 +188,7 @@ def filter_added_line_comments(
                     stripped = path.strip()
                     if stripped:
                         pure_stripped = PurePosixPath(stripped)
-                        if (
-                            pure_stripped.is_absolute()
-                            or ".." in pure_stripped.parts
-                        ):
+                        if pure_stripped.is_absolute() or ".." in pure_stripped.parts:
                             reason = "invalid_path"
                         elif stripped in added_by_path:
                             resolved = stripped

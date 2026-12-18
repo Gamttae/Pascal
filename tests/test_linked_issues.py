@@ -326,10 +326,9 @@ def test_parse_linked_issue_numbers_ignores_code_spans_fences_and_indented_block
     assert parse_linked_issue_numbers("~~~\nCloses #1\n~~~`\nCloses #2\n") == []
     # A same-char longer run still closes, and genuine closers after a
     # mixed-char line are still recognised once the block really ends.
-    assert (
-        parse_linked_issue_numbers("```\nCloses #1\n```~\nCloses #2\n```\nCloses #3")
-        == [3]
-    )
+    assert parse_linked_issue_numbers(
+        "```\nCloses #1\n```~\nCloses #2\n```\nCloses #3"
+    ) == [3]
 
 
 def test_parse_linked_issue_numbers_linear_on_pathological_fence_runs():

@@ -479,9 +479,7 @@ def test_checklist_and_experts_receive_update_diff_in_prompt(monkeypatch):
 
     monkeypatch.setattr(reviewer, "chat", fake_chat)
     pr = _expert_pr()
-    pr["update_diff"] = [
-        {"filename": "a.py", "patch": "@@ -9 +10 @@\n+only-in-update"}
-    ]
+    pr["update_diff"] = [{"filename": "a.py", "patch": "@@ -9 +10 @@\n+only-in-update"}]
     reviewer.review_pr(pr, _settings(pass_mode="checklist"))
     assert seen[0] and seen[0][0]["patch"] == "@@ -9 +10 @@\n+only-in-update"
     seen.clear()
@@ -588,11 +586,25 @@ def test_review_pr_v15_threads_summary_and_findings(monkeypatch):
 
 def test_to_comment_keeps_suggestion_and_drops_injection():
     c = reviewer.to_comment(
-        {"path": "a.py", "line": 10, "confidence": 0.9, "title": "t", "body": "b", "suggestion": "return None"}
+        {
+            "path": "a.py",
+            "line": 10,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+            "suggestion": "return None",
+        }
     )
     assert c is not None and c.suggestion == "return None"
     fenced = reviewer.to_comment(
-        {"path": "a.py", "line": 10, "confidence": 0.9, "title": "t", "body": "b", "suggestion": "```\nrm -rf /"}
+        {
+            "path": "a.py",
+            "line": 10,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+            "suggestion": "```\nrm -rf /",
+        }
     )
     assert fenced is not None and fenced.suggestion == ""
     # Regression #1633: the v15/v16 builders ask for a bare replacement
@@ -600,7 +612,14 @@ def test_to_comment_keeps_suggestion_and_drops_injection():
     # for a long line must not be silently dropped at the trust boundary.
     long_suggestion = "long = '" + "y" * 600 + "'"
     long = reviewer.to_comment(
-        {"path": "a.py", "line": 10, "confidence": 0.9, "title": "t", "body": "b", "suggestion": long_suggestion}
+        {
+            "path": "a.py",
+            "line": 10,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+            "suggestion": long_suggestion,
+        }
     )
     assert long is not None and long.suggestion == long_suggestion
 
@@ -959,7 +978,9 @@ def test_verify_strict_float_index_spellings_are_malformed(monkeypatch, caplog):
         assert "malformed" in caplog.text, bad
 
 
-@pytest.mark.parametrize("line", ["1_0", "+2", "1_0.0", "+2.0", "1.", ".0", "-1.", "-.0"])
+@pytest.mark.parametrize(
+    "line", ["1_0", "+2", "1_0.0", "+2.0", "1.", ".0", "-1.", "-.0"]
+)
 def test_to_comment_strict_float_line_spellings_rejected(line):
     """Regression #2137: the shared _integral_string_index helper must
     refuse underscore/signed spellings too (they are not JSON numbers)."""
@@ -1609,7 +1630,14 @@ def test_to_comment_suggestion_keeps_leading_indentation():
     assert c.suggestion == "    return x"
     # Control: ordinary single-line suggestion unchanged.
     c2 = reviewer.to_comment(
-        {"path": "a.py", "line": 10, "confidence": 0.9, "title": "t", "body": "b", "suggestion": "return x"}
+        {
+            "path": "a.py",
+            "line": 10,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+            "suggestion": "return x",
+        }
     )
     assert c2.suggestion == "return x"
 
@@ -2014,25 +2042,48 @@ def test_to_comment_finding_field_aliases_filename_and_file_path():
     must not be dropped to a false-clean; a non-string path must not shadow
     a valid filename."""
     c = reviewer.to_comment(
-        {"filename": "src/a.py", "line": 2, "severity": "major",
-         "confidence": 0.9, "title": "t", "body": "b"}
+        {
+            "filename": "src/a.py",
+            "line": 2,
+            "severity": "major",
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+        }
     )
     assert c is not None and c.path == "src/a.py" and c.line == 2
     c2 = reviewer.to_comment(
-        {"file_path": "src/b.py", "line": 3, "confidence": 0.9,
-         "title": "t", "body": "b"}
+        {
+            "file_path": "src/b.py",
+            "line": 3,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+        }
     )
     assert c2 is not None and c2.path == "src/b.py"
     # Non-string path must not shadow a valid filename.
     c3 = reviewer.to_comment(
-        {"path": 123, "filename": "src/c.py", "line": 4, "confidence": 0.9,
-         "title": "t", "body": "b"}
+        {
+            "path": 123,
+            "filename": "src/c.py",
+            "line": 4,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+        }
     )
     assert c3 is not None and c3.path == "src/c.py"
     # Whitespace-only path falls through to a valid filename.
     c4 = reviewer.to_comment(
-        {"path": "   ", "filename": "src/d.py", "line": 4, "confidence": 0.9,
-         "title": "t", "body": "b"}
+        {
+            "path": "   ",
+            "filename": "src/d.py",
+            "line": 4,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+        }
     )
     assert c4 is not None and c4.path == "src/d.py"
 
@@ -2041,13 +2092,24 @@ def test_to_comment_finding_field_alias_line_number():
     """#1607: line_number is used only when `line` is absent; a present
     `line` wins (including 0)."""
     c = reviewer.to_comment(
-        {"path": "src/a.py", "line_number": 7, "confidence": 0.9,
-         "title": "t", "body": "b"}
+        {
+            "path": "src/a.py",
+            "line_number": 7,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+        }
     )
     assert c is not None and c.line == 7
     c2 = reviewer.to_comment(
-        {"path": "src/a.py", "line": 0, "line_number": 7, "confidence": 0.9,
-         "title": "t", "body": "b"}
+        {
+            "path": "src/a.py",
+            "line": 0,
+            "line_number": 7,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+        }
     )
     assert c2 is not None and c2.line == 0
 

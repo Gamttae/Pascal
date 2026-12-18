@@ -599,7 +599,8 @@ def test_entrypoint_midrun_child_sigterm_is_failure_not_graceful(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("role", "var"), [("delivery.server", "SERVER_PID"), ("delivery.worker", "WORKER_PID")]
+    ("role", "var"),
+    [("delivery.server", "SERVER_PID"), ("delivery.worker", "WORKER_PID")],
 )
 def test_entrypoint_sigterm_between_spawn_and_pid_capture_reaps_child(
     tmp_path, role, var
@@ -616,9 +617,7 @@ def test_entrypoint_sigterm_between_spawn_and_pid_capture_reaps_child(
     fifo = tmp_path / "spawn-window.fifo"
     os.mkfifo(fifo)
     spawn_line = f'"$PYTHON" -m {role} &'
-    pattern = re.compile(
-        rf"({re.escape(spawn_line)})\n( *){var}=\$!"
-    )
+    pattern = re.compile(rf"({re.escape(spawn_line)})\n( *){var}=\$!")
     assert pattern.search(src), f"spawn/capture pair for {var} not found"
     fifo_read = f"read _spawn_window < {shlex.quote(str(fifo))} || true"
     patched_src = pattern.sub(
@@ -638,9 +637,7 @@ def test_entrypoint_sigterm_between_spawn_and_pid_capture_reaps_child(
     fake_curl.chmod(0o755)
     fake_python = bindir / "python"
     fake_python.write_text(
-        "#!/bin/sh\n"
-        f'echo "$2 $$" >> {pidfile}\n'
-        "while :; do sleep 0.1; done\n"
+        f'#!/bin/sh\necho "$2 $$" >> {pidfile}\nwhile :; do sleep 0.1; done\n'
     )
     fake_python.chmod(0o755)
     env = dict(os.environ)

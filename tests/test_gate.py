@@ -744,7 +744,9 @@ def test_filter_expert_agreement_drops_malformed_comments_at_one_expert():
     )
 
 
-@pytest.mark.parametrize("bad", [{"confidence": "x"}, {"line": None}, {"title": 123}, {"category": []}])
+@pytest.mark.parametrize(
+    "bad", [{"confidence": "x"}, {"line": None}, {"title": 123}, {"category": []}]
+)
 def test_sort_key_never_raises_on_a_malformed_field(bad):
     key = _comment(**bad).sort_key()
     assert len(key) == 4
@@ -776,6 +778,7 @@ def test_reviewer_dedupe_drops_a_malformed_comment_before_comparing():
     huge = Comment("db.py", 12, "major", "security", "x", "b", 10**400)
     assert _dedupe_comments([bad, good, huge]) == [good]
 
+
 def test_dedupe_collapses_titles_differing_only_in_internal_whitespace():
     """Regression #2111: gate title identity must collapse internal
     whitespace like worker._normalized_title and store.finding_clusters,
@@ -783,12 +786,22 @@ def test_dedupe_collapses_titles_differing_only_in_internal_whitespace():
     from engine.schema import Comment
 
     a = Comment(
-        path="src/a.py", line=10, severity="minor", category="correctness",
-        title="Missing null check", body="x", confidence=0.8,
+        path="src/a.py",
+        line=10,
+        severity="minor",
+        category="correctness",
+        title="Missing null check",
+        body="x",
+        confidence=0.8,
     )
     b = Comment(
-        path="src/a.py", line=40, severity="minor", category="correctness",
-        title="Missing  null\tcheck\n", body="y", confidence=0.8,
+        path="src/a.py",
+        line=40,
+        severity="minor",
+        category="correctness",
+        title="Missing  null\tcheck\n",
+        body="y",
+        confidence=0.8,
     )
     out = apply_gate([a, b], 0.7, False)
     assert len(out) == 1
@@ -801,12 +814,24 @@ def test_expert_agreement_matches_titles_differing_in_internal_whitespace():
     from engine.gate import filter_expert_agreement
 
     a = Comment(
-        path="src/a.py", line=10, severity="major", category="correctness",
-        title="Missing null check", body="x", confidence=0.8, expert_origin="e1",
+        path="src/a.py",
+        line=10,
+        severity="major",
+        category="correctness",
+        title="Missing null check",
+        body="x",
+        confidence=0.8,
+        expert_origin="e1",
     )
     b = Comment(
-        path="src/a.py", line=50, severity="major", category="correctness",
-        title="Missing  null\ncheck", body="y", confidence=0.8, expert_origin="e2",
+        path="src/a.py",
+        line=50,
+        severity="major",
+        category="correctness",
+        title="Missing  null\ncheck",
+        body="y",
+        confidence=0.8,
+        expert_origin="e2",
     )
     out = filter_expert_agreement([a, b], min_experts=2)
     assert len(out) == 1

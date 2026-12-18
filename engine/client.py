@@ -100,6 +100,16 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 6
 
 
+class _TruncatedCompletion(RuntimeError):
+    """Deterministic finish_reason=length refusal (#995, #1542).
+
+    A truncated completion cannot become unterminated by resending the
+    same deterministic request, so the legacy retry loop must re-raise
+    it immediately and let chat() fall through to the next route once
+    instead of billing MAX_ATTEMPTS generations per route.
+    """
+
+
 def _route_attempts(route: Route, settings: Settings) -> int:
     """Attempt budget for one route: configurable for the local router.
 
@@ -469,11 +479,14 @@ def _call_route(
                 # returned or cached for 30 days like a clean review.
                 finish = getattr(resp.choices[0], "finish_reason", None)
                 if finish == "length":
-                    raise RuntimeError(
+                    raise _TruncatedCompletion(
                         "completion truncated (finish_reason=length); "
                         "refusing partial legacy response"
                     )
                 return content
+            except _TruncatedCompletion:
+                # #1542: deterministic refusal — never retried on this route.
+                raise
             except Exception as e:  # noqa: BLE001 — transient provider errors, retried
                 last_err = e
                 if attempt == attempts - 1:

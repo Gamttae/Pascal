@@ -88,9 +88,10 @@ _INDENTED_BLOCK_RE = re.compile(
 # must not be part of a longer run and the closer must be exactly the
 # opener's length — `Closes #99` followed by `` (a longer run) is
 # literal prose, not a span (#2292). Backslash escapes are honoured
-# (#2323): a run preceded by an odd number of backslashes is literal
-# prose (not an opener/closer), so escaped backticks neither hide real
-# references nor terminate a genuine span early.
+# for openers (#2323): a run preceded by an odd number of backslashes
+# is literal prose and cannot open a span. Inside an open span escapes
+# do not apply (CommonMark §2.4/§6.1), so the next matching run closes
+# it regardless of any preceding backslash.
 # No blank line inside a span: a stray backtick in one paragraph
 # must not swallow a real reference in the next paragraph.
 _BLANK_LINE_RE = re.compile(r"\r?\n[ \t]*\r?\n")
@@ -117,10 +118,14 @@ def _blank_inline_spans(text: str) -> str:
         i = j
     if not runs:
         return text
+    # Parity applies only to an OPENER: CommonMark backslash escapes do
+    # not work inside a code span, so once open, the next maximal run of
+    # the matching length closes it regardless of any preceding backslash
+    # (#2323 review). Every run is therefore a potential closer, while
+    # only an even-backslash run can open.
     by_length: dict[int, list[int]] = {}
-    for index, (_, run_length, eligible) in enumerate(runs):
-        if eligible:
-            by_length.setdefault(run_length, []).append(index)
+    for index, (_, run_length, _) in enumerate(runs):
+        by_length.setdefault(run_length, []).append(index)
     pieces: list[str] = []
     previous = 0
     index = 0

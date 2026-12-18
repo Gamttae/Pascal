@@ -361,15 +361,16 @@ def test_parse_linked_issue_numbers_require_same_length_maximal_span_2292():
 
 def test_parse_linked_issue_numbers_inline_span_honours_backslash_escapes_2323():
     """Regression #2323: backslash-escaped backticks are literal prose
-    outside a code span, not delimiters, and an escaped backtick inside
-    a span does not close it early. Escapes are counted by parity: a
-    doubled backslash leaves the span real."""
+    outside a code span, not openers. Escapes are counted by parity: a
+    doubled backslash leaves the span real. Inside a code span escapes
+    do not apply (CommonMark §2.4/§6.1), so its next matching run closes
+    it and the text after that backtick is prose again."""
     from engine.linked_issues import parse_linked_issue_numbers
 
     assert parse_linked_issue_numbers("\\`Closes #42\\`\n\nFixes #43") == [42, 43]
     assert parse_linked_issue_numbers("\\`Closes #42`\n\nFixes #43") == [42, 43]
     assert parse_linked_issue_numbers("\\`Closes #42 and Fixes #43\\`") == [42, 43]
-    assert parse_linked_issue_numbers("`code \\` Closes #42` Fixes #43") == [43]
+    assert parse_linked_issue_numbers("`code \\` Closes #42` Fixes #43") == [42, 43]
     # Control: the doubled backslash is a literal backslash, so the
     # span is real and #42 inside it stays code.
     assert parse_linked_issue_numbers("\\\\`Closes #42` Fixes #43") == [43]

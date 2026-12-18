@@ -1169,3 +1169,18 @@ def test_main_rejects_args_before_reconciling_1857(monkeypatch, capsys):
             batch.main(argv)
         assert exc.value.code == code, argv
     assert "usage" in capsys.readouterr().out.lower()
+
+
+@pytest.mark.parametrize("bad_pin", [[None], [1], [True], [{"p": 1}], ("ok", 2)])
+def test_call_rejects_non_str_provider_only_elements(tmp_path, monkeypatch, bad_pin):
+    """Regression #2331: non-str elements in provider_only must fail with a
+    named TypeError at the boundary instead of crashing inside str.join."""
+    monkeypatch.chdir(tmp_path)
+
+    def no_transport(*args, **kwargs):
+        pytest.fail("invalid provider_only must not reach the transport")
+
+    monkeypatch.setattr(batch.providers, "open_no_redirect", no_transport)
+    with pytest.raises(TypeError, match="provider_only elements must be strings"):
+        batch.call(OR, "test-key", "m/x", KEY, BODY, provider_only=bad_pin)
+    assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()

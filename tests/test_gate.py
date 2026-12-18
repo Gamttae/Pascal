@@ -835,3 +835,15 @@ def test_expert_agreement_matches_titles_differing_in_internal_whitespace():
     )
     out = filter_expert_agreement([a, b], min_experts=2)
     assert len(out) == 1
+
+
+def test_path_skipped_rejects_bare_string_globs():
+    """Regression #2334: a bare str/bytes globs must not iterate per character."""
+    from engine.gate import path_skipped
+
+    for bad in ("*.txt", "", b"*.py", bytearray(b"*.py")):
+        with pytest.raises(TypeError):
+            path_skipped({"filename": "readme.md"}, bad)
+
+    assert path_skipped({"filename": "readme.md"}, ("*.txt",)) is False
+    assert path_skipped({"filename": "a.py"}, ("*.py",)) is True

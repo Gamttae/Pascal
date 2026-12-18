@@ -57,6 +57,8 @@ def path_skipped(file, globs) -> bool:
     guard (#968/#1331): a file the repo excluded is never reviewed, so a
     diff GitHub/GitLab withheld for it must not fail the whole fetch.
     """
+    if isinstance(globs, (str, bytes, bytearray)):
+        raise TypeError("globs must be a sequence of glob strings, not a string")
     if not globs or not isinstance(file, dict):
         return False
     path = file_path_key(file)

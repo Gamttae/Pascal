@@ -6263,6 +6263,52 @@ def test_worker_resume_blocks_non_object_stored_result(tmp_path, payload):
     assert again is None or again["status"] == "blocked"
 
 
+@pytest.mark.parametrize(
+    "field, bad_value",
+    [
+        ("comments", {"path": "f.py", "line": 1, "body": "b"}),
+        ("comments", "nope"),
+        ("comments", ["not-a-dict"]),
+        ("comments", None),
+        ("rejected_comments", {"title": "x"}),
+        ("rejected_comments", "nope"),
+    ],
+)
+def test_worker_resume_blocks_malformed_comments_shape_1566(tmp_path, field, bad_value):
+    """Regression #1566: a corrupt stored comments/rejected_comments shape
+    reached create_review verbatim after begin_review_post claimed it.
+    It must terminal-block as a corrupt result instead."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _seed_ready_result(store, comments=[], rejected=[])
+    conn = store._connect()
+    try:
+        row = conn.execute(
+            "SELECT result_json FROM review_results WHERE job_id = ?", (job.job_id,)
+        ).fetchone()
+        stored = json.loads(row[0])
+        stored[field] = bad_value
+        conn.execute(
+            "UPDATE review_results SET result_json = ? WHERE job_id = ?",
+            (json.dumps(stored), job.job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    github = ConversationalGitHub()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "blocked"
+    assert result["reason"] == "corrupt stored review result"
+    assert github.create_count == 0
+
+
 def test_repo_context_unusable_rows_do_not_starve_valid_files(tmp_path, monkeypatch):
     """Regression #1078: the 20-file cap slice ran BEFORE the filename
     filter, so 20 filename-less rows with large patches consumed every

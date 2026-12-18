@@ -3417,6 +3417,27 @@ class DeliveryWorker:
                 "status": "blocked",
                 "reason": "corrupt stored review result",
             }
+        for field in ("comments", "rejected_comments"):
+            if field in result:
+                value = result[field]
+                if not isinstance(value, list) or any(
+                    not isinstance(item, dict) for item in value
+                ):
+                    # #1566: a corrupt stored comments list reached the
+                    # POST verbatim after begin_review_post claimed it.
+                    # Terminal-block like the non-dict guard above.
+                    self.store.block_review_result(
+                        claim.job_id,
+                        prior["marker"],
+                        f"stored review result {field} malformed",
+                    )
+                    if not self._finish(claim, now=now, state="blocked"):
+                        return {"job_id": claim.job_id, "status": "lease_lost"}
+                    return {
+                        "job_id": claim.job_id,
+                        "status": "blocked",
+                        "reason": "corrupt stored review result",
+                    }
         if not result.get("comments") and result.get("rejected_comments"):
             # Mirror the live path (#66): findings existed but were all
             # gated/rejected — post nothing, and never APPROVE a PR the

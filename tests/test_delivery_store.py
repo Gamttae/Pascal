@@ -3,6 +3,7 @@ from decimal import Decimal
 import json
 import sqlite3
 import sys
+import time
 
 import pytest
 
@@ -1016,6 +1017,224 @@ def test_reconcile_replay_resurrects_aged_unsettled_blocked_job(tmp_path):
     claim = store.claim_next(worker_id="w")
     assert claim is not None and claim.job_id == first.job_id
     assert claim.attempt == 1
+
+
+def test_reconcile_replay_follows_explicit_spawn_to_current_blocked_row(tmp_path):
+    """#2194 follow-up: an explicit re-review retires a posted completion
+    and spawns a fresh incarnation, but the deterministic reconcile
+    delivery row still points at the retired completion. When that new
+    incarnation later blocks in the aged unsettled shape, the sweep's
+    replay must evaluate the CURRENT row and resurrect it instead of
+    deduping onto the old posted row forever."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    initial = _reconcile_enqueue(store)
+    assert initial.job_id == first.job_id and initial.created is False
+    _complete_posted(store, first, {"comments": [{"path": "x.py", "body": "b"}]})
+    spawned = store.enqueue_review(
+        delivery_id="command:c1",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+        explicit_retry=True,
+    )
+    assert spawned.created is True and spawned.job_id != first.job_id
+    store.set_review_budget(spawned.job_id, "0.50")
+    assert (
+        store.reserve_attempt(
+            spawned.job_id, "orphan-1", "0.10", request_fingerprint="a" * 64
+        )
+        is True
+    )
+    _block_with_orphan(store, spawned.job_id, aged=True)
+    rid = f"reconcile:owner/repo#17:{'a' * 40}:v5"
+    assert rid not in store.reconcile_noop_delivery_ids(
+        [(rid, "d" * 64)], now=time.time()
+    )
+    replay = _reconcile_enqueue(store)
+    assert replay.job_id == spawned.job_id and replay.created is False
+    assert replay.duplicate_delivery is False and replay.resurrected is True
+    claim = store.claim_next(worker_id="w")
+    assert claim is not None and claim.job_id == spawned.job_id
+
+
+def test_reconcile_precheck_finds_current_blocked_row_without_prior_job(tmp_path):
+    """Review #2320: the no-op pre-check must not suppress a live blocked
+    incarnation just because the delivery row's prior job row vanished.
+    The legacy reconcile id carries the head identity, so the current-row
+    lookup still runs and the replay resurrects the blocked job."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    store.set_review_budget(first.job_id, "0.50")
+    assert (
+        store.reserve_attempt(
+            first.job_id, "orphan-1", "0.10", request_fingerprint="a" * 64
+        )
+        is True
+    )
+    _block_with_orphan(store, first.job_id, aged=True)
+    rid = f"reconcile:owner/repo#17:{'a' * 40}:v5"
+    conn = sqlite3.connect(store.path)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute(
+        "INSERT INTO webhook_deliveries "
+        "(delivery_id, payload_sha256, job_id, received_at) VALUES (?, ?, ?, ?)",
+        (rid, "d" * 64, "pruned-job-id", time.time()),
+    )
+    conn.commit()
+    conn.close()
+    assert rid not in store.reconcile_noop_delivery_ids(
+        [(rid, "d" * 64)], now=time.time()
+    )
+    replay = _reconcile_enqueue(store)
+    assert replay.resurrected is True and replay.job_id == first.job_id
+
+
+def test_reconcile_precheck_legacy_id_dangling_stays_out(tmp_path):
+    """Review #2320: a legacy reconcile id with a pruned delivery job and
+    no single-mode incarnation stays out of the no-op set (conservative;
+    enqueue_review still decides)."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store, pass_mode="experts")
+    store.set_review_budget(first.job_id, "0.50")
+    assert (
+        store.reserve_attempt(
+            first.job_id, "orphan-1", "0.10", request_fingerprint="a" * 64
+        )
+        is True
+    )
+    _block_with_orphan(store, first.job_id, aged=True)
+    rid = f"reconcile:owner/repo#17:{'a' * 40}:v5"
+    conn = sqlite3.connect(store.path)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute(
+        "INSERT INTO webhook_deliveries "
+        "(delivery_id, payload_sha256, job_id, received_at) VALUES (?, ?, ?, ?)",
+        (rid, "d" * 64, "pruned-job-id", time.time()),
+    )
+    conn.commit()
+    conn.close()
+    assert rid not in store.reconcile_noop_delivery_ids(
+        [(rid, "d" * 64)], now=time.time()
+    )
+
+
+def test_reconcile_precheck_legacy_id_mirrors_single_pass_mode(tmp_path):
+    """Review #2320: the sweep always enqueues pass_mode="single", so a
+    completed single-mode row plus an aged-blocked experts-mode row is a
+    pure no-op replay (enqueue_review would return duplicate_delivery)
+    and the pre-check must say so instead of looping the sweep."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    rid = f"reconcile:owner/repo#17:{'a' * 40}:v5"
+    first = store.enqueue_review(
+        delivery_id=rid,
+        payload_sha256="d" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+    )
+    _complete_posted(store, first, {"comments": [{"path": "x.py", "body": "b"}]})
+    experts = _enqueue(
+        store, delivery_id="delivery-2", digest="b" * 64, pass_mode="experts"
+    )
+    store.set_review_budget(experts.job_id, "0.50")
+    assert (
+        store.reserve_attempt(
+            experts.job_id, "orphan-1", "0.10", request_fingerprint="a" * 64
+        )
+        is True
+    )
+    _block_with_orphan(store, experts.job_id, aged=True)
+    assert rid in store.reconcile_noop_delivery_ids([(rid, "d" * 64)], now=time.time())
+    replay = _reconcile_enqueue(store)
+    assert replay.duplicate_delivery is True and replay.job_id == first.job_id
+
+
+def test_reconcile_precheck_digest_id_uses_sweep_pass_mode(tmp_path):
+    """Review #2320: a digest reconcile id replays as pass_mode="single",
+    so a completed experts-mode prior job must not hide the head's live
+    aged-blocked single-mode incarnation."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    rid = "reconcile:" + "a" * 64
+    experts = _enqueue(store, delivery_id=rid, digest="d" * 64, pass_mode="experts")
+    _complete_posted(store, experts, {"comments": [{"path": "x.py", "body": "b"}]})
+    single = _enqueue(store, delivery_id="delivery-2", digest="b" * 64)
+    store.set_review_budget(single.job_id, "0.50")
+    assert (
+        store.reserve_attempt(
+            single.job_id, "orphan-1", "0.10", request_fingerprint="a" * 64
+        )
+        is True
+    )
+    _block_with_orphan(store, single.job_id, aged=True)
+    assert rid not in store.reconcile_noop_delivery_ids(
+        [(rid, "d" * 64)], now=time.time()
+    )
+
+
+def test_reconcile_precheck_digest_id_with_pruned_job_stays_out(tmp_path):
+    """Review #2320: a digest reconcile id whose delivery job row was
+    pruned must stay OUT of the no-op set; enqueue_review receives the
+    head arguments from the worker and resurrects the live blocked
+    single-mode incarnation."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    first = _enqueue(store)
+    store.set_review_budget(first.job_id, "0.50")
+    assert (
+        store.reserve_attempt(
+            first.job_id, "orphan-1", "0.10", request_fingerprint="a" * 64
+        )
+        is True
+    )
+    _block_with_orphan(store, first.job_id, aged=True)
+    rid = "reconcile:" + "b" * 64
+    conn = sqlite3.connect(store.path)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute(
+        "INSERT INTO webhook_deliveries "
+        "(delivery_id, payload_sha256, job_id, received_at) VALUES (?, ?, ?, ?)",
+        (rid, "d" * 64, "pruned-job-id", time.time()),
+    )
+    conn.commit()
+    conn.close()
+    assert rid not in store.reconcile_noop_delivery_ids(
+        [(rid, "d" * 64)], now=time.time()
+    )
+    replay = store.enqueue_review(
+        delivery_id=rid,
+        payload_sha256="d" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v5",
+    )
+    assert replay.resurrected is True and replay.job_id == first.job_id
+
+
+def test_reconcile_precheck_legacy_id_prior_other_pass_mode_resurrectable(tmp_path):
+    """Review #2320: when the delivery's prior job is itself resurrectable
+    (even in another pass mode), the replay is not a pure no-op and the
+    pre-check must keep it out of the no-op set."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    rid = f"reconcile:owner/repo#17:{'a' * 40}:v5"
+    first = _enqueue(store, delivery_id=rid, digest="d" * 64, pass_mode="per_file")
+    store.set_review_budget(first.job_id, "0.50")
+    assert (
+        store.reserve_attempt(
+            first.job_id, "orphan-1", "0.10", request_fingerprint="a" * 64
+        )
+        is True
+    )
+    _block_with_orphan(store, first.job_id, aged=True)
+    assert rid not in store.reconcile_noop_delivery_ids(
+        [(rid, "d" * 64)], now=time.time()
+    )
 
 
 def _block_with_not_sent(store, job_id, *, aged, sends=3):

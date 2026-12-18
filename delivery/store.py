@@ -1349,14 +1349,6 @@ class DeliveryStore:
                             "pass_mode TEXT NOT NULL DEFAULT 'single'"
                         )
                     if needs_rebuild:
-                        indexes = [
-                            row[0]
-                            for row in conn.execute(
-                                "SELECT sql FROM sqlite_master "
-                                "WHERE type = 'index' AND tbl_name = 'review_jobs' "
-                                "AND sql IS NOT NULL"
-                            )
-                        ]
                         # Intersect with the new table's columns (#973):
                         # an extra old column (e.g. a future ALTER landed
                         # before this rebuild block) must be dropped
@@ -1380,6 +1372,32 @@ class DeliveryStore:
                             "allow_draft",
                             "received_at",
                         ]
+                        # #1567: capture index SQL together with its
+                        # columns and skip any index that references a
+                        # column dropped by the rebuild — replaying it
+                        # raised OperationalError and wedged init forever.
+                        indexes = []
+                        for _index_row in conn.execute(
+                            "SELECT sql, name FROM sqlite_master "
+                            "WHERE type = 'index' AND tbl_name = 'review_jobs' "
+                            "AND sql IS NOT NULL"
+                        ):
+                            _index_sql, _index_name = _index_row[0], _index_row[1]
+                            _index_cols = [
+                                _r[2]
+                                for _r in conn.execute(
+                                    f"PRAGMA index_info({_index_name!r})"
+                                )
+                            ]
+                            if any(_col not in new_columns for _col in _index_cols):
+                                logger.warning(
+                                    "skipping legacy index %s during pass_mode "
+                                    "review_jobs rebuild: references column(s) "
+                                    "not in the rebuilt table",
+                                    _index_name,
+                                )
+                                continue
+                            indexes.append(_index_sql)
                         columns = [
                             row[1]
                             for row in conn.execute("PRAGMA table_info(review_jobs)")

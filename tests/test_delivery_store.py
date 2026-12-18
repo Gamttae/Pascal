@@ -2854,6 +2854,36 @@ def _legacy_pre_pass_mode_db(path, *, stale_scratch=False, orphan=False):
     return path
 
 
+def test_pass_mode_rebuild_skips_index_on_dropped_extra_column_1567(tmp_path):
+    """Regression #1567: a legacy index on an extra column dropped by the
+    pass_mode rebuild was replayed verbatim and wedged every DeliveryStore
+    init with OperationalError. It must be skipped with a warning."""
+    path = _legacy_pre_pass_mode_db(tmp_path / "extra_index.sqlite3")
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE review_jobs ADD COLUMN legacy_note TEXT")
+    conn.execute("CREATE INDEX idx_legacy_note ON review_jobs(legacy_note)")
+    conn.commit()
+    conn.close()
+
+    store = DeliveryStore(path)
+    claim = store.claim_next(worker_id="migration-check")
+    assert claim is not None and claim.job_id == "legacy-job"
+    conn = sqlite3.connect(path)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(review_jobs)")}
+    indexes = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' "
+            "AND tbl_name = 'review_jobs'"
+        )
+    }
+    conn.close()
+    assert "legacy_note" not in columns
+    assert "idx_legacy_note" not in indexes
+    # Reopening is a no-op.
+    DeliveryStore(path)
+
+
 def test_pre_pass_mode_rebuild_detects_lowercase_unique(tmp_path):
     """Regression #971: lowercase 4-col UNIQUE must still trigger rebuild."""
     path = tmp_path / "lower.sqlite3"

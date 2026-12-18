@@ -137,6 +137,22 @@ def test_allowed_installation_still_queues(tmp_path, monkeypatch):
     assert store.claim_next(worker_id="test") is not None
 
 
+def test_webhook_stamps_prompt_version_sentinel_2277(tmp_path, monkeypatch):
+    """Regression #2277: webhook intake must stamp the same code
+    PROMPT_VERSION sentinel as the worker's internal enqueue paths so
+    the (repo, number, head_sha, prompt_version, pass_mode) dedup key
+    stays shared; REVIEW_PROMPT_VERSION is resolved by the worker."""
+    from engine.prompt import PROMPT_VERSION
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    monkeypatch.setenv("REVIEW_PROMPT_VERSION", "v15")
+    headers, raw = _request(_payload())
+    assert handle_webhook(headers, raw, SECRET, store) == (202, {"status": "queued"})
+    claim = store.claim_next(worker_id="test")
+    assert claim is not None
+    assert claim.prompt_version == PROMPT_VERSION
+
+
 def test_issue_comment_review_command_is_queued_for_worker(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     headers, raw = _request(_comment_payload(), event="issue_comment")

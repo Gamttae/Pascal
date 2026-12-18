@@ -24,6 +24,7 @@ from urllib.error import HTTPError
 from engine.gate import file_path_key, path_skipped
 from engine.config import (
     KNOWN_PASS_MODES,
+    KNOWN_PROMPT_VERSIONS,
     Settings,
     configure_logging,
     load_dotenv,
@@ -2421,6 +2422,20 @@ class DeliveryWorker:
         except Exception:  # noqa: BLE001 — status feedback is best-effort
             logger.debug("dead-letter status post skipped (%s)", dead.job_id)
 
+    def _resolved_prompt_version(self, claim: JobClaim) -> str:
+        """The prompt version a claim executes (#2277).
+
+        Enqueue paths stamp the code constant PROMPT_VERSION as their
+        default (the same back-compat sentinel pass_mode uses with
+        "single"), so when the claim carries that constant the worker's
+        configured REVIEW_PROMPT_VERSION applies. A queued non-default
+        version is kept as-is; only versions outside
+        KNOWN_PROMPT_VERSIONS are genuinely unsupported.
+        """
+        if claim.prompt_version == PROMPT_VERSION:
+            return self.settings.prompt_version
+        return claim.prompt_version
+
     def _review(self, claim: JobClaim, now: float) -> dict:
         # The queued pass mode governs execution (#48), with one
         # back-compat exception: webhook-enqueued jobs are stamped
@@ -2436,7 +2451,8 @@ class DeliveryWorker:
                 "status": "blocked",
                 "reason": f"unknown pass mode: {resolved_mode!r}",
             }
-        if claim.prompt_version != PROMPT_VERSION:
+        resolved_version = self._resolved_prompt_version(claim)
+        if resolved_version not in KNOWN_PROMPT_VERSIONS:
             if not self._finish(claim, now=now, state="blocked"):
                 return {"job_id": claim.job_id, "status": "lease_lost"}
             return {
@@ -2515,7 +2531,7 @@ class DeliveryWorker:
                                     "repo": claim.repo,
                                     "number": claim.number,
                                     "head_sha": claim.head_sha,
-                                    "prompt_version": claim.prompt_version,
+                                    "prompt_version": resolved_version,
                                     "summary": "",
                                     "comments": [],
                                     "rejected_comments": [],
@@ -2565,7 +2581,7 @@ class DeliveryWorker:
                                     "repo": claim.repo,
                                     "number": claim.number,
                                     "head_sha": claim.head_sha,
-                                    "prompt_version": claim.prompt_version,
+                                    "prompt_version": resolved_version,
                                     "summary": "",
                                     "comments": [],
                                     "rejected_comments": [],
@@ -2639,7 +2655,7 @@ class DeliveryWorker:
                             "repo": claim.repo,
                             "number": claim.number,
                             "head_sha": claim.head_sha,
-                            "prompt_version": claim.prompt_version,
+                            "prompt_version": resolved_version,
                             "summary": "",
                             "comments": [],
                             "rejected_comments": [],
@@ -2756,13 +2772,14 @@ class DeliveryWorker:
             ),
             pass_mode=resolved_mode,
         )
-        # The durably queued prompt version governs the review: settings.prompt_version
-        # defaults from env, but the queue stamps PROMPT_VERSION at enqueue time.
-        # Run what was queued, so v15 (summary/suggestions) actually takes effect
-        # and the executed prompt always matches the job's cache key.
+        # The queued prompt version governs the review, except that the
+        # code constant stamped by default enqueues is a sentinel for
+        # the worker's configured version (#2277), mirroring pass_mode.
+        # A queued non-default known version (e.g. v15) still runs as
+        # queued and matches the job's cache key.
         run_settings = replace(
             effective_settings(self.settings, repo_config),
-            prompt_version=claim.prompt_version,
+            prompt_version=resolved_version,
             pass_mode=resolved_mode,
         )
         # Follow-up rounds (#634): when a prior review was posted for
@@ -2819,7 +2836,7 @@ class DeliveryWorker:
             "repo": claim.repo,
             "number": claim.number,
             "head_sha": claim.head_sha,
-            "prompt_version": claim.prompt_version,
+            "prompt_version": resolved_version,
             "summary": summary,
             "comments": inline,
             "rejected_comments": rejected,
@@ -3335,7 +3352,7 @@ class DeliveryWorker:
             "repo": claim.repo,
             "number": claim.number,
             "head_sha": claim.head_sha,
-            "prompt_version": claim.prompt_version,
+            "prompt_version": self._resolved_prompt_version(claim),
         }
 
     def _resume(self, claim: JobClaim, prior: dict, now: float) -> dict:

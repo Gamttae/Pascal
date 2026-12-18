@@ -4953,6 +4953,50 @@ def test_worker_configured_prompt_version_applies_to_default_stamped_job_2277(
     assert stored["result"]["prompt_version"] == "v15"
 
 
+def test_webhook_and_reconcile_share_prompt_version_dedup_key_2277(
+    tmp_path, monkeypatch
+):
+    """Pascal #2277 review: intake and worker-internal enqueues must
+    stamp the same prompt_version sentinel, otherwise the store's
+    (repo, number, head_sha, prompt_version, pass_mode) uniqueness splits
+    and a head gets queued twice. With REVIEW_PROMPT_VERSION configured,
+    a webhook job for a head and the reconcile sweep for that head must
+    still dedupe onto one job."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    monkeypatch.setenv("REVIEW_PROMPT_VERSION", "v15")
+    payload = {
+        "action": "opened",
+        "installation": {"id": 3},
+        "repository": {"full_name": "owner/repo"},
+        "pull_request": {
+            "number": 17,
+            "draft": False,
+            "head": {"sha": "a" * 40},
+        },
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    secret = "webhook-secret-for-tests"
+    signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    headers = {
+        "X-GitHub-Event": "pull_request",
+        "X-GitHub-Delivery": "delivery-2277",
+        "X-Hub-Signature-256": f"sha256={signature}",
+    }
+    assert handle_webhook(headers, raw, secret, store) == (202, {"status": "queued"})
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(prompt_version="v15"),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+    delivery_id = f"reconcile:owner/repo#17:{'a' * 40}:{PROMPT_VERSION}"
+    created = worker._enqueue_reconciled("owner/repo", 3, 17, "a" * 40, delivery_id)
+    assert created is False
+    assert store.claim_next(worker_id="a") is not None
+    assert store.claim_next(worker_id="b") is None
+
+
 def test_worker_prepends_summary_to_posted_review_body(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)

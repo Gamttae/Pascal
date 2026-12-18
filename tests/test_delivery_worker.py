@@ -4953,6 +4953,25 @@ def test_main_valid_config_runs_once_and_returns_zero(monkeypatch, tmp_path):
     assert seen == {"once": False, "poll_seconds": 5.0, "budget": "1.00"}
 
 
+def test_main_worker_settings_default_to_prompt_version(monkeypatch, tmp_path):
+    """Regression #2328: worker runtime settings must default the
+    prompt version to the code's PROMPT_VERSION, not Settings' legacy v6."""
+    _main_env(monkeypatch, tmp_path, REVIEW_PROMPT_VERSION=None)
+    seen = {}
+
+    class _StubApp:
+        def __init__(self, **kwargs):
+            pass
+
+    def fake_loop(worker, *, once, poll_seconds):
+        seen["prompt_version"] = worker.settings.prompt_version
+
+    monkeypatch.setattr(worker_module, "run_worker_loop", fake_loop)
+    monkeypatch.setattr(worker_module, "GitHubApp", _StubApp)
+    assert worker_module.main() == 0
+    assert seen["prompt_version"] == PROMPT_VERSION
+
+
 def test_main_bad_app_id_exits_cleanly_without_creating_ledger(monkeypatch, tmp_path):
     """Regression #1623: a non-decimal GITHUB_APP_ID must abort with the
     entrypoint's clean SystemExit (not a raw ValueError traceback from

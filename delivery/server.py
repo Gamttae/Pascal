@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import ParseResult, parse_qs, urlparse
 
 from engine.config import Settings, configure_logging, load_dotenv, log_file
+from engine.prompt import PROMPT_VERSION
 
 from .store import DeliveryStore
 from .webhook import MAX_BODY_BYTES, handle_webhook
@@ -959,7 +960,9 @@ def main(argv=None) -> int:
     # Dashboard model display (#76) is best-effort: a keyless/misconfigured
     # environment must not stop webhook intake.
     try:
-        dashboard_settings = Settings.from_env()
+        dashboard_settings = Settings.from_env(
+            default_prompt_version=PROMPT_VERSION
+        )
     except Exception:  # noqa: BLE001 — dashboard degrades to no route info
         logger.warning("dashboard settings unavailable; routes will be empty")
         dashboard_settings = None

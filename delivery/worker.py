@@ -3776,7 +3776,7 @@ def main(argv=None) -> int:
         max_tokens = int(max_tokens)
         if max_tokens <= 0 or max_tokens > _MAX_SANE_COMPLETION_TOKENS:
             raise ValueError("max_completion_tokens must be a positive integer")
-        settings = Settings.from_env()
+        settings = Settings.from_env(default_prompt_version=PROMPT_VERSION)
         # #1623: platform-client constructors validate their inputs too
         # (GITHUB_APP_ID decimal, GITLAB_TOKEN non-blank, key file
         # readable); a bad value must abort with the same clean

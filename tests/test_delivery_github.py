@@ -1574,6 +1574,13 @@ def test_compare_pull_files_refuses_patchless_counted_files(tmp_path, monkeypatc
         {**counted, "additions": 0, "deletions": 3},
         {**counted, "patch": ""},
         {**counted, "patch": "  \n"},
+        # #1575: present-but-malformed counts (float/str/bool/negative)
+        # must fail closed as counted, not be treated as zero.
+        {**counted, "additions": 1.0},
+        {**counted, "additions": "3"},
+        {**counted, "additions": True},
+        {**counted, "additions": -1},
+        {**counted, "deletions": 2.5},
     ):
         monkeypatch.setattr(app, "_api_json", fake([bad]))
         with pytest.raises(ValueError, match="omitted patch"):
@@ -1591,7 +1598,7 @@ def test_compare_pull_files_refuses_patchless_counted_files(tmp_path, monkeypatc
                     "additions": 1,
                     "deletions": 1,
                 },
-                {"filename": "d.py", "patch": None, "additions": True, "deletions": 0},
+                {"filename": "d.py", "patch": None},
             ]
         ),
     )
@@ -1636,6 +1643,37 @@ def test_compare_pull_files_refuses_missing_or_nonstring_filename_1576(
     )
     assert app.compare_pull_files("owner/repo", 17, 3, "b" * 40, sha) == [
         {"filename": "a.py", "patch": "@@ -1 +1 @@\n-x\n+y"}
+    ]
+
+
+def test_list_pull_files_malformed_counts_mark_patch_omitted_1575(
+    tmp_path, monkeypatch
+):
+    """Regression #1575: list_pull_files' count helper treated any
+    non-int count as 0, so a malformed API entry took the patchless
+    path unmarked instead of failing closed."""
+    path, _ = _key_file(tmp_path)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    monkeypatch.setattr(app, "_api_text", _raise_no_diff)
+    for bad in (1.0, "3", True, -1):
+        record = {
+            "filename": "a.py",
+            "patch": None,
+            "additions": bad,
+            "deletions": 0,
+        }
+        monkeypatch.setattr(app, "_api_json", lambda *a, _r=record, **k: [_r])
+        assert app.list_pull_files("owner/repo", 17, 3) == [
+            {"filename": "a.py", "patch": "", "patch_omitted": True}
+        ]
+    # Absent counts remain legitimately patchless and pass unmarked.
+    monkeypatch.setattr(
+        app,
+        "_api_json",
+        lambda *a, **k: [{"filename": "b.bin", "patch": None}],
+    )
+    assert app.list_pull_files("owner/repo", 17, 3) == [
+        {"filename": "b.bin", "patch": ""}
     ]
 
 

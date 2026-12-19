@@ -44,10 +44,12 @@ standard route. reconcile() runs at chat() entry and via
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -60,6 +62,10 @@ from .config import Settings
 logger = logging.getLogger(__name__)
 
 LEDGER_DIR = Path("data/batch")
+# Aged unique *.tmp temp files left by a crashed _record are swept by
+# reconcile (#787); fresh ones may belong to an active writer, and a
+# unique mkstemp name is never reopened by a later writer (#787 review).
+TMP_ORPHAN_AGE_S = 3600.0
 POLL_INTERVAL_S = 15.0
 _TIMEOUT_S = 30.0
 # Diagnostic slice for batch HTTPError bodies (#146): error payloads
@@ -262,21 +268,43 @@ def _create_claim(key: str, owner: str = "") -> bool:
 def _record(key: str, batch_id: str, owner: str = "") -> None:
     """Record the batch id on OUR claim (atomic replace; the claimant is
     the only writer, and only between create and submit)."""
-    tmp = _claim_path(key).with_suffix(".tmp")
-    with tmp.open("w") as f:
-        f.write(
-            json.dumps(
-                {
-                    "custom_id": key,
-                    "batch_id": batch_id,
-                    "created_at": time.time(),
-                    "owner": owner,
-                }
+    # #787 review: a unique per-write temp name plus an exclusive flock
+    # held from creation until replace. reconcile's aged sweep only
+    # removes files it can lock non-blockingly, so even a writer paused
+    # for over an hour keeps its temp file.
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f"{_claim_path(key).stem}-", suffix=".tmp", dir=LEDGER_DIR
+    )
+    tmp = Path(tmp_name)
+    try:
+        try:
+            f = os.fdopen(fd, "w")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            # Lock inside the cleanup scope: if acquisition fails, the
+            # with-block closes the descriptor and finally unlinks tmp.
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            f.write(
+                json.dumps(
+                    {
+                        "custom_id": key,
+                        "batch_id": batch_id,
+                        "created_at": time.time(),
+                        "owner": owner,
+                    }
+                )
             )
-        )
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, _claim_path(key))
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(tmp, _claim_path(key))
+    finally:
+        # #787: never leak a temp file on a failed write/replace.
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
     _fsync_dir(LEDGER_DIR)
 
 
@@ -567,12 +595,27 @@ def reconcile(base_url: str, api_key: str) -> list[str]:
     member sweep can use them) and via ``python -m engine.batch``.
 
     Only ``*.json`` claims are scanned: ``_record`` writes its temp file
-    as ``<key>.tmp`` (line 216), which the glob already excludes, so a
-    crashed write leaves an orphan that this sweep deliberately neither
-    adopts nor cleans (#1918/#787).
+    as ``<key>.tmp``, which the glob excludes and which is never adopted
+    (#1918). Aged ``*.tmp`` orphans left by a crashed process are swept
+    here (#787).
     """
     filed = []
     LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for p in sorted(LEDGER_DIR.glob("*.tmp")):
+        try:
+            if now - p.stat().st_mtime <= TMP_ORPHAN_AGE_S:
+                continue
+            # #787 review: an active _record holds LOCK_EX on its temp
+            # file until replace, even if paused past the age bound.
+            with p.open("rb") as f:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                os.unlink(p)
+        except OSError:
+            continue
     for p in sorted(LEDGER_DIR.glob("*.json")):
         try:
             claim = json.loads(p.read_text())

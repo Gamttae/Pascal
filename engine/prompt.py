@@ -413,6 +413,20 @@ MIN_FILE_CHARS = 500  # every changed file keeps at least this many
 # so the floor reservations always fit the total budget).
 
 
+def _lf_lines(text: str) -> list[str]:
+    """Split on LF only (#1584): str.splitlines() also breaks on
+    U+2028/U+2029, VT, FF, NEL and FS/GS/RS, which are content inside
+    a diff line — splitting there minted fake added lines, emitted
+    deleted content as an addition under truncation, and inflated
+    line-cap counts. Mirrors parse_rule_file (#1041)."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def _truncate(patch: str, max_lines: int = MAX_PATCH_LINES) -> str:
     """Truncate to at most max_lines lines, marker included (#658).
 
@@ -424,7 +438,7 @@ def _truncate(patch: str, max_lines: int = MAX_PATCH_LINES) -> str:
     A zero/negative cap cannot hold content plus marker; emit just
     the marker so truncation is still signalled.
     """
-    lines = patch.splitlines()
+    lines = _lf_lines(patch)
     if len(lines) <= max_lines:
         return patch
     keep = max(max_lines - 1, 0)
@@ -1096,7 +1110,7 @@ def _compute_caps(files: list[dict]) -> list[int]:
     both branches (#1800): the per-file cap is a hard bound, so freed
     budget is left unused rather than handed to one huge file.
     """
-    counts = [min(MAX_PATCH_LINES, len(f["patch"].splitlines())) for f in files]
+    counts = [min(MAX_PATCH_LINES, len(_lf_lines(f["patch"]))) for f in files]
     total = sum(counts)
     if total <= MAX_TOTAL_LINES:
         return [min(MAX_PATCH_LINES, n) for n in counts]

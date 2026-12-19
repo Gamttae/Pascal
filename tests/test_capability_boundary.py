@@ -827,7 +827,9 @@ def test_gitlab_token_expectation_documented():
     the SECURITY.md expectation must stay documented so a future
     scope mechanism is added against a written baseline."""
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    assert "read/write_api" in security or "api" in security.lower()
+    # #1557: the `or "api"` fallback matched unrelated text, so deleting
+    # the documented scope expectation stayed green.
+    assert "read/write_api" in security
     assert "GitLab" in security
 
 

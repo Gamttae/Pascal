@@ -324,3 +324,35 @@ def test_draft_rules_survive_lone_surrogates(tmp_path):
     text = target.read_text(encoding="utf-8")
     assert "\ud800" not in text
     assert "bad" in text and "a" in text
+
+
+def test_draft_rules_refuses_same_run_slug_collision_and_uses_long_digest_1430(
+    tmp_path, capsys, monkeypatch
+):
+    """Regression #1430: an 8-hex slug collision silently overwrote an
+    earlier draft in the same run while reporting 'wrote 2'. Digests are
+    now 16 hex, and a same-run collision refuses with exit 1 instead of
+    losing a cluster."""
+    a = {"repo": "owner/repo", "path": "src/a.py", "title": "Missing null check"}
+    b = {"repo": "owner/repo", "path": "src/b.py", "title": "Missing null check"}
+    assert len(draft_rules._slug(a).split("-")[-1].removesuffix(".md")) == 16
+    assert draft_rules._slug(a) != draft_rules._slug(b)
+    db_path = _seed(tmp_path)
+    out_dir = tmp_path / "drafts"
+    # Two qualifying clusters (min-occurrences 1), forced to one slug.
+    monkeypatch.setattr(draft_rules, "_slug", lambda cluster: "same-slug.md")
+    rc = draft_rules.main(
+        [
+            "--db",
+            str(db_path),
+            "--repo",
+            "owner/repo",
+            "--min-occurrences",
+            "1",
+            "--out-dir",
+            str(out_dir),
+        ]
+    )
+    assert rc == 1
+    assert "collision" in capsys.readouterr().err
+    assert len(list(out_dir.glob("*.md"))) == 1

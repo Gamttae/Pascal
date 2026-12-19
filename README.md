@@ -375,7 +375,7 @@ python -m scripts.review --fix            # apply suggestion blocks locally + re
 
 Any OpenAI-compatible server on `http://localhost:8080/v1` works:
 
-- **Ollama**: `ollama serve` (runs on 11434; use `ollama serve --port 8080` or proxy)
+- **Ollama**: `ollama serve` (runs on 11434; use `OLLAMA_HOST=127.0.0.1:8080 ollama serve` for port 8080)
 - **vLLM**: `vllm serve <model> --port 8080`
 - **llama.cpp**: `./server -m model.gguf --port 8080`
 

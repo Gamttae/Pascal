@@ -2325,6 +2325,113 @@ def test_budgeted_length_truncation_settles_spend_and_refuses_the_review(
         budget.cached_response()
 
 
+def test_budgeted_content_filter_settles_spend_and_refuses_1588(tmp_path, monkeypatch):
+    """Regression #1588: a budgeted finish_reason=content_filter refusal
+    settled with attestation_valid=True and was reusable from the ledger.
+    It must settle the billed spend, mark the answer unusable, and refuse."""
+    monkeypatch.chdir(tmp_path)
+    store = DeliveryStore(tmp_path / "delivery-filter.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="delivery-filter",
+        payload_sha256="e" * 64,
+        repo="owner/repo",
+        number=4,
+        head_sha="d" * 40,
+        installation_id=1,
+        prompt_version="v7",
+    )
+    store.set_review_budget(job.job_id, "0.01")
+    budget = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=100)
+    route = Route(
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="key",
+        models=("model-x",),
+    )
+    settings = Settings(
+        base_url=route.base_url,
+        api_key=route.api_key,
+        model=route.model,
+        min_confidence=0.5,
+        allow_nits=False,
+        routes=(route,),
+        max_blended_rate=10.0,
+    )
+    quote = _bound(completion_limit_parameter="max_completion_tokens")
+    monkeypatch.setattr(
+        client_mod.providers,
+        "select_target",
+        lambda *a, **kw: ("model-x", "ProviderX", 0.0000015),
+    )
+    monkeypatch.setattr(
+        client_mod.providers, "provider_cost_bounds", lambda *a, **kw: quote
+    )
+    monkeypatch.setattr(
+        client_mod.providers,
+        "openrouter_inline_spend_facts",
+        lambda *a, **kw: {},
+    )
+    monkeypatch.setattr(
+        client_mod.providers,
+        "get_generation_stats",
+        lambda *a, **kw: {
+            "id": "gen-filter",
+            "model": "model-x",
+            "provider_name": "ProviderX",
+            "total_cost": "0.0000005",
+            "tokens_prompt": 10,
+            "tokens_completion": 20,
+            "native_tokens_prompt": 10,
+            "native_tokens_completion": 20,
+        },
+    )
+
+    def respond_filtered(request):
+        return httpx2.Response(
+            200,
+            request=request,
+            json={
+                "id": "gen-filter",
+                "model": "model-x",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "partial refusal",
+                        },
+                        "finish_reason": "content_filter",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+            },
+        )
+
+    default_client = openai.DefaultHttpxClient
+    monkeypatch.setattr(
+        openai,
+        "DefaultHttpxClient",
+        lambda **kwargs: default_client(
+            transport=cast(Any, httpx2.MockTransport(respond_filtered)), **kwargs
+        ),
+    )
+
+    with pytest.raises(SpendAttemptUnsettled, match="content_filter"):
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v7", budget=budget
+        )
+    state = store.spend_attempts(job.job_id)[-1]
+    assert state["state"] == "settled"
+    assert state["actual_usd"] != "0"
+    assert state["details"]["attestation_valid"] is False
+    with pytest.raises(SpendAttemptUnsettled):
+        budget.cached_response()
+
+
 @pytest.mark.parametrize("content", ["", " \n\t "])
 def test_budgeted_empty_completion_settles_spend_and_refuses_1539(
     tmp_path, monkeypatch, content

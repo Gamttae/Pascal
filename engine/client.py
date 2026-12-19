@@ -483,6 +483,13 @@ def _call_route(
                         "completion truncated (finish_reason=length); "
                         "refusing partial legacy response"
                     )
+                if finish == "content_filter":
+                    # #1588: a safety refusal is not a review; refuse it
+                    # deterministically so it is never returned or cached.
+                    raise _TruncatedCompletion(
+                        "completion refused (finish_reason=content_filter); "
+                        "refusing legacy response"
+                    )
                 if not content.strip():
                     # #1539: an empty/whitespace completion is not a review;
                     # refuse it so it can never be cached as a valid answer.
@@ -956,11 +963,14 @@ def _call_budgeted_route(
         # missing or half-written, and silently parsing it as "no findings"
         # corrupts the cohort. The refusal is raised after settlement below,
         # since the tokens were genuinely billed.
-        truncated = getattr(choice, "finish_reason", None) == "length"
-        # #1539: an empty/whitespace completion is unusable exactly like a
-        # truncated one — journal it under the same flag so crash recovery
-        # also refuses to resurrect it.
-        unusable = truncated or not content.strip()
+        finish_reason = getattr(choice, "finish_reason", None)
+        truncated = finish_reason == "length"
+        refused = finish_reason == "content_filter"
+        # #1539/#1588: an empty/whitespace completion and a content_filter
+        # safety refusal are unusable exactly like a truncated one — journal
+        # them under the same flag so crash recovery also refuses to
+        # resurrect them and attestation stays invalid.
+        unusable = truncated or refused or not content.strip()
         generation_id = getattr(response, "id", None)
         if not isinstance(generation_id, str) or not generation_id:
             raise ValueError("provider response has no generation id")
@@ -1146,6 +1156,8 @@ def _call_budgeted_route(
                     f"completion truncated at max_completion_tokens="
                     f"{budget.max_completion_tokens}"
                 )
+            elif refused:
+                reason = "completion refused (finish_reason=content_filter)"
             else:
                 reason = "completion is empty"
             raise SpendAttemptUnsettled(

@@ -885,7 +885,11 @@ class DeliveryWorker:
             lease_seconds=self.lease_seconds,
             dead_lettered=dead_lettered,
             takeover_not_before=claim_now - self.takeover_ramp_s,
-            ignore_takeover_ramp=not reclaim,
+            # #2197: never drop the ramp for the whole queue; the
+            # recursive dead-letter pass names its just-queued
+            # replacement rows in ready_now, so only those skip the
+            # ramp while unrelated ramped takeovers stay held.
+            ignore_takeover_ramp=False,
             ignore_takeover_ramp_rows=set(ready_now),
         )
         # Jobs this scan dead-lettered exhausted their attempts without

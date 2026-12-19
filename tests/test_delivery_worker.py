@@ -2949,6 +2949,74 @@ def test_run_once_requeues_dead_letter_while_claiming_another_job_2253(
     assert takeovers == [("a" * 40,)]
 
 
+def test_dead_letter_reclaim_does_not_bypass_unrelated_takeover_ramp_2197(
+    tmp_path, monkeypatch
+):
+    """Regression #2197: the recursive dead-letter reclaim passed
+    ignore_takeover_ramp=True, which dropped the received_at filter for
+    the whole queue and could claim an older ramped takeover A whose head
+    still had a live reservation. It must claim only B's replacement."""
+    import sqlite3
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    now = time.time()
+    a = store.enqueue_review(
+        delivery_id="takeover:a",
+        payload_sha256="b" * 64,
+        repo="owner/repo",
+        number=18,
+        head_sha="b" * 40,
+        installation_id=3,
+        prompt_version=PROMPT_VERSION,
+        spawn=True,
+        received_at=now,
+    )
+    b = _job(store)
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE review_jobs SET attempt_count = 5 WHERE job_id = ?",
+            (b.job_id,),
+        )
+        conn.commit()
+
+    class SuccessfulGitHub(FakeGitHub):
+        def create_review(
+            self,
+            repo,
+            number,
+            installation_id,
+            *,
+            commit_id,
+            body,
+            comments,
+            event="COMMENT",
+        ) -> int:
+            self.create_count += 1
+            self.reviews.append({"id": 43, "body": body, "commit_id": commit_id})
+            return 43
+
+    github = SuccessfulGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        takeover_ramp_s=1800.0,
+    )
+    result = worker.run_once(worker_id="test", now=now)
+    assert result is not None and result["status"] == "posted", result
+    assert result["job_id"] != a.job_id, "claimed unrelated ramped takeover A"
+    with sqlite3.connect(store.path) as conn:
+        a_state = conn.execute(
+            "SELECT state, attempt_count FROM review_jobs WHERE job_id = ?",
+            (a.job_id,),
+        ).fetchone()
+    assert a_state == ("queued", 0), a_state
+
+
 def test_run_once_dead_letter_requeues_even_when_not_reclaiming_2253(tmp_path):
     """Regression #2253: the early return for reclaim=False also skipped
     _requeue_dead_letters, stranding the dead-lettered head."""

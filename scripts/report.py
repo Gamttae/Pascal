@@ -23,16 +23,29 @@ import os
 import sqlite3
 import sys
 import time
+import unicodedata
 
 from delivery.store import DeliveryStore
 
 
+_CSV_FORMULA_TRIGGERS = "=+-@|%"
+
+
 def _neutralize_csv_field(value):
-    """Prefix spreadsheet formula triggers with ' (#989)."""
+    """Prefix spreadsheet formula triggers with ' (#989, #1300).
+
+    Invisible/whitespace/control prefixes (BOM, zero-width joiners,
+    VT/FF/LF/NUL) are skipped before the trigger check because
+    spreadsheets strip them before evaluating a cell, and ``|``/``%``
+    are formula triggers per OWASP CSV-injection guidance.
+    """
     if isinstance(value, str) and value:
-        stripped = value.lstrip(" \t\r")
-        if stripped[:1] in ("=", "+", "-", "@", "\t", "\r"):
-            return "'" + value
+        for ch in value:
+            if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf"):
+                continue
+            if ch in _CSV_FORMULA_TRIGGERS:
+                return "'" + value
+            break
     return value
 
 

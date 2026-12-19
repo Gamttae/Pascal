@@ -1100,6 +1100,47 @@ def test_legacy_chat_refuses_length_truncated_and_never_caches_it(
     assert cache.read(key) is None  # truncated text never cached
 
 
+def test_legacy_chat_refuses_content_filter_and_never_caches_it_1588(
+    tmp_path, monkeypatch
+):
+    """Regression #1588: a legacy finish_reason=content_filter refusal was
+    returned and cached as a valid answer; it must be refused, not retried
+    on the route, and never cached."""
+    monkeypatch.chdir(tmp_path)
+    fake_openai = types.ModuleType("openai")
+    calls = {"n": 0}
+
+    class _Completions:
+        def create(self, **kw):
+            calls["n"] += 1
+            return types.SimpleNamespace(
+                choices=[
+                    types.SimpleNamespace(
+                        finish_reason="content_filter",
+                        message=types.SimpleNamespace(content="partial refusal"),
+                    )
+                ]
+            )
+
+    class _FakeClient:
+        def __init__(self, **kw):
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+        def close(self):
+            pass
+
+    fake_openai.OpenAI = _FakeClient
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    monkeypatch.setattr(client_mod.time, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(client_mod, "MAX_ATTEMPTS", 2)
+    msgs = [{"role": "user", "content": "hi"}]
+    with pytest.raises(Exception, match="content_filter"):
+        client_mod.chat(msgs, _settings(), "v1")
+    assert calls["n"] == 1
+    key = cache.cache_key("m", "v1", None, msgs)
+    assert cache.read(key) is None
+
+
 def test_legacy_truncation_falls_through_each_route_once_1542(monkeypatch):
     """Regression #1542: a truncated completion must not burn
     MAX_ATTEMPTS per route; each route in the chain is sent once."""

@@ -793,6 +793,74 @@ def test_read_bounded_boundary():
     assert providers.read_bounded(_Chunky(b""), cap=cap) == b""
 
 
+def test_read_bounded_keeps_parseable_partial_on_incomplete_chunked_read():
+    """Regression #1494: a chunked body missing only its terminal chunk
+    raised IncompleteRead from response.read() and discarded the complete
+    JSON payload in .partial. Keep it (still capped) so callers parse it."""
+    import http.client as _hc
+
+    class _PartialReader:
+        chunked = True
+
+        def __init__(self, chunks, partial, cap=None):
+            self._chunks = list(chunks)
+            self._partial = partial
+
+        def read(self, size=-1):
+            if self._chunks:
+                return self._chunks.pop(0)
+            raise _hc.IncompleteRead(self._partial)
+
+    payload = b'{"ok": true, "value": 1}'
+    # Payload arrives entirely in the .partial (one read raised).
+    assert providers.read_bounded(_PartialReader([], payload), cap=1000) == payload
+    # Earlier chunks plus the partial are combined.
+    assert (
+        providers.read_bounded(_PartialReader([b'{"ok":'], b" true}"), cap=1000)
+        == b'{"ok": true}'
+    )
+    # An empty partial still ends the read as b"".
+    assert providers.read_bounded(_PartialReader([], b""), cap=1000) == b""
+    # The cap still applies to the partial.
+    with pytest.raises(ValueError, match="exceeds 10 byte cap"):
+        providers.read_bounded(_PartialReader([], b"x" * 11), cap=10)
+    # A partial with nothing beyond an early EOF still returns what arrived.
+    assert providers.read_bounded(_PartialReader([b"a", b"b"], b"c"), cap=4) == b"abc"
+
+
+def test_read_bounded_reraise_incomplete_read_on_content_length_truncation():
+    """Regression #2674: a non-chunked (Content-Length) body cut short
+    also raises IncompleteRead, but its .partial is only a prefix of a
+    truncated body — not recoverable decoded payload. It must surface as
+    an error rather than being returned as a successful short read. A
+    real-like response without .chunked (or chunked=False) must raise."""
+    import http.client as _hc
+
+    class _CutShort:
+        chunked = False
+
+        def __init__(self, partial):
+            self._partial = partial
+            self._raised = False
+
+        def read(self, size=-1):
+            if not self._raised:
+                self._raised = True
+                raise _hc.IncompleteRead(self._partial, 1000)
+            return b""
+
+    with pytest.raises(_hc.IncompleteRead):
+        providers.read_bounded(_CutShort(b'{"ok": true}'), cap=1000)
+
+    # No chunked attribute at all is treated as non-chunked too.
+    class _Bare:
+        def read(self, size=-1):
+            raise _hc.IncompleteRead(b"prefix", 1000)
+
+    with pytest.raises(_hc.IncompleteRead):
+        providers.read_bounded(_Bare(), cap=1000)
+
+
 def test_read_bounded_slow_drip_times_out():
     """#547: a body dripping 1 byte per 0.05s must trip the total
     deadline (TimeoutError) instead of outliving the per-recv

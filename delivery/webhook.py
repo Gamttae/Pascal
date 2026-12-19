@@ -286,6 +286,12 @@ def handle_webhook(
     ):
         logger.info("webhook %s action=%r ignored", delivery_id, action)
         return _response(202, "ignored")
+    if "draft" in pr and not isinstance(pr["draft"], bool):
+        # Truthy non-boolean draft values (1, "true") previously queued a
+        # review of a draft PR; the field is strictly a boolean in GitHub's
+        # payload, so reject malformed types like other payload fields (#1528).
+        logger.warning("webhook %s rejected: invalid_payload (draft)", delivery_id)
+        return _response(400, "invalid_payload")
     if pr.get("draft") is True:
         logger.info("webhook %s action=%s ignored: draft", delivery_id, action)
         return _response(202, "ignored")

@@ -749,3 +749,30 @@ def test_non_ascii_signature_is_rejected_with_401(tmp_path):
         401,
         {"status": "invalid_signature"},
     )
+
+
+def test_truthy_non_boolean_draft_is_rejected_1528(tmp_path):
+    """Regression #1528: only a JSON boolean draft is valid; truthy
+    non-booleans (1, "true", []) must be 400 invalid_payload instead
+    of queueing a review; literal True stays ignored and False queues."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    for bad in (1, "true", []):
+        payload = _payload("opened")
+        payload["pull_request"]["draft"] = bad
+        headers, raw = _request(payload, delivery="delivery-bad-draft")
+        assert handle_webhook(headers, raw, SECRET, store) == (
+            400,
+            {"status": "invalid_payload"},
+        )
+    assert store.claim_next(worker_id="test") is None
+    payload = _payload("opened")
+    payload["pull_request"]["draft"] = True
+    headers, raw = _request(payload, delivery="delivery-draft")
+    assert handle_webhook(headers, raw, SECRET, store) == (
+        202,
+        {"status": "ignored"},
+    )
+    payload = _payload("opened")
+    payload["pull_request"]["draft"] = False
+    headers, raw = _request(payload, delivery="delivery-ready")
+    assert handle_webhook(headers, raw, SECRET, store) == (202, {"status": "queued"})

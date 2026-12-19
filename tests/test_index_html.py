@@ -351,3 +351,20 @@ def test_theme_color_meta_matches_light_and_dark_schemes_1560():
         'media="(prefers-color-scheme: dark)">' in html
     )
     assert '<meta name="theme-color" content="#050816">' not in html
+
+
+def test_quick_start_terminal_clears_copy_button_on_small_widths():
+    """Regression #1667: the Copy button (top:10px, ~28px tall) overlapped
+    line 1 of the quick-start terminal below ~557px viewports. The small
+    screen media block must pad the terminal pre to clear the button."""
+    html = PAGE.read_text(encoding="utf-8")
+    block = re.search(r"@media \(max-width:860px\)\{(.*?)\n\}", html, re.S)
+    assert block is not None
+    body = block.group(1)
+    rule = re.search(r"\.term pre\{([^}]*)\}", body)
+    assert rule is not None, "missing .term pre override in the <=860px block"
+    pad = re.search(r"padding-top:\s*(\d+)px", rule.group(1))
+    assert pad is not None
+    # Copy button bottom edge is ~38px from the block top; line 1 must
+    # start below it.
+    assert int(pad.group(1)) >= 40

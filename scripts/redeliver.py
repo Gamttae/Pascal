@@ -36,7 +36,12 @@ class ListingError(Exception):
     """The delivery listing could not be fetched or parsed."""
 
 
-def redeliver_failed(app: GitHubApp, *, strict_listing: bool = False) -> int:
+def redeliver_failed(
+    app: GitHubApp,
+    *,
+    strict_listing: bool = False,
+    failed_posts: list[str] | None = None,
+) -> int:
     def call(path: str, method: str = "GET"):
         request = urllib.request.Request(
             f"{GITHUB_API}{path}",
@@ -88,6 +93,10 @@ def redeliver_failed(app: GitHubApp, *, strict_listing: bool = False) -> int:
             logger.warning(
                 "redeliver: delivery %s failed (%s)", delivery_id, type(exc).__name__
             )
+            # #2461: record the failure so main can exit nonzero even
+            # though the remaining deliveries are still attempted (#1276).
+            if failed_posts is not None:
+                failed_posts.append(str(delivery_id))
             continue
         sent += 1
     return sent
@@ -112,12 +121,19 @@ def main(argv=None) -> int:
     except (ValueError, OSError) as exc:
         print(f"cannot start redeliver: {exc}", file=sys.stderr)
         return 1
+    failed_posts: list[str] = []
     try:
-        sent = redeliver_failed(app, strict_listing=True)
+        sent = redeliver_failed(app, strict_listing=True, failed_posts=failed_posts)
     except ListingError as exc:
         print(f"redeliver failed: {exc}", file=sys.stderr)
         return 1
     print(f"asked GitHub to resend {sent} failed deliveries")
+    if failed_posts:
+        print(
+            f"redeliver: {len(failed_posts)} resend request(s) failed",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

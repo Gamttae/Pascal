@@ -917,3 +917,14 @@ def test_hunk_headers_reject_unicode_decimal_digits_1524():
     assert changed_right_lines("@@@ -١,1 -١,1 +٢,1 @@@\n++added") == set()
     assert changed_right_lines("@@ -1 +2 @@\n+added") == {2}
     assert changed_right_lines("@@@ -1,1 -1,1 +2,1 @@@\n++added") == {2}
+
+
+def test_expert_agreement_min_experts_one_dedupes_duplicates_1441():
+    """Regression #1441: min_experts<=1 returned duplicates, unlike the
+    qualify-then-dedupe >=2 branch. The early path must dedupe too."""
+    p = _c(
+        path="a.py", line=10, title="dup", expert_origin="correctness", confidence=0.8
+    )
+    q = _c(path="a.py", line=10, title="dup", expert_origin="security", confidence=0.9)
+    assert filter_expert_agreement([p, q], min_experts=1) == dedupe([p, q])
+    assert len(filter_expert_agreement([p, q], min_experts=1)) == 1

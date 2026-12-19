@@ -158,6 +158,18 @@ def test_load_dotenv_nul_value_keeps_later_keys_727(tmp_path, monkeypatch):
     assert os.environ["X727_N2"] == "also_ok"
 
 
+def test_load_dotenv_cr_only_line_endings_727(tmp_path, monkeypatch):
+    """#727 review: CR-only (.env) files must split into lines like the
+    universal-newline read did, not collapse into a single first key."""
+    for var in ("X727_CRA", "X727_CRB"):
+        monkeypatch.delenv(var, raising=False)
+    target = tmp_path / "cr.env"
+    target.write_bytes(b"X727_CRA=one\rX727_CRB=two\r")
+    load_dotenv(target)
+    assert os.environ["X727_CRA"] == "one"
+    assert os.environ["X727_CRB"] == "two"
+
+
 def test_load_dotenv_missing_file_is_noop(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REVIEW_BASE_URL", raising=False)

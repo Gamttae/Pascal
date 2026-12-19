@@ -646,9 +646,12 @@ def load_dotenv(path: str | Path = ".env", *, install_dir: bool = False) -> None
     # abort every key after it (or crash-loop startup like #1935). Lines
     # are split on bytes at "\n" (#1814: str.splitlines() also breaks on
     # \x0b/\x0c/\x85/\u2028/\u2029, truncating values and turning suffixes
-    # into separate env keys); a trailing "\r" (CRLF) is stripped below.
-    # utf-8-sig strips a leading BOM (#345) from the first line.
-    for lineno, raw_line in enumerate(raw_bytes.split(b"\n"), start=1):
+    # into separate env keys). Translate CRLF and classic-Mac CR-only
+    # endings to "\n" first, matching the universal-newline read this
+    # replaced (#727 review). utf-8-sig strips a leading BOM (#345) from
+    # the first line.
+    normalized = raw_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    for lineno, raw_line in enumerate(normalized.split(b"\n"), start=1):
         try:
             raw = raw_line.decode("utf-8-sig" if lineno == 1 else "utf-8")
         except UnicodeDecodeError:

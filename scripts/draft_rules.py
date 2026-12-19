@@ -35,9 +35,12 @@ def _clean(value) -> str:
 
 def _slug(cluster: dict) -> str:
     title = re.sub(r"[^a-z0-9]+", "-", _clean(cluster["title"]).lower()).strip("-")
+    # #1430: 8 hex chars (32 bits) collided on legal paths/titles and
+    # silently overwrote a draft. 16 hex (64 bits) makes that remote,
+    # and main() additionally refuses same-run duplicates below.
     digest = hashlib.sha256(
         _clean(f"{cluster['repo']}\n{cluster['path']}\n{cluster['title']}").encode()
-    ).hexdigest()[:8]
+    ).hexdigest()[:16]
     return f"{(title or 'finding')[:60]}-{digest}.md"
 
 
@@ -130,10 +133,21 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         print(f"Error creating output directory {out_dir}: {exc}", file=sys.stderr)
         return 1
+    written: set[Path] = set()
     try:
         for cluster in clusters:
             target = out_dir / _slug(cluster)
+            if target in written:
+                # #1430: never silently lose a cluster by overwriting a
+                # draft written earlier in this same run.
+                print(
+                    f"Error: draft slug collision for {target.name}; "
+                    "refusing to overwrite an earlier draft",
+                    file=sys.stderr,
+                )
+                return 1
             target.write_text(draft_rule_text(cluster), encoding="utf-8")
+            written.add(target)
             print(target)
     except OSError as exc:
         print(f"Error writing draft rule: {exc}", file=sys.stderr)

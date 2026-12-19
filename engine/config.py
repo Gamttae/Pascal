@@ -978,9 +978,9 @@ class Settings:
             verify_exec_cmd=(
                 os.environ.get("REVIEW_VERIFY_EXEC_CMD", "").strip() or None
             ),
-            prompt_version=os.environ.get("REVIEW_PROMPT_VERSION")
+            prompt_version=os.environ.get("REVIEW_PROMPT_VERSION", "").strip()
             or default_prompt_version,
-            pass_mode=os.environ.get("REVIEW_PASS_MODE") or "single",
+            pass_mode=os.environ.get("REVIEW_PASS_MODE", "").strip() or "single",
             expert_categories=_parse_expert_categories(),
             category_thresholds=_parse_category_thresholds(),
             local_retry_enabled=(

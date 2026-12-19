@@ -237,7 +237,11 @@ def handle_webhook(
 
     try:
         payload = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # #1288: JSONDecodeError is a ValueError, but over-long ints
+        # (>4300 digits) raise plain ValueError and deeply nested
+        # bodies raise RecursionError — both deterministic parse
+        # failures must be a 400 like GitLab's twin (#389), not a 500.
         logger.warning("webhook %s event=%s rejected: invalid_json", delivery_id, event)
         return _response(400, "invalid_json")
     if not isinstance(payload, dict):

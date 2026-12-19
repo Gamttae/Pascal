@@ -4570,6 +4570,66 @@ def test_recovery_reuse_skips_superseded_settlement(tmp_path, monkeypatch):
     )
 
 
+def test_recovery_reuses_settled_local_route_response_2263(tmp_path, monkeypatch):
+    """Regression #2263: a settled local-route response (requested_provider
+    "local", no allowed_providers) never matched a configured route, so
+    every retry after a post-settlement post failure raised
+    SpendAttemptUnsettled "settled response no longer matches the configured
+    route" and permanently blocked the job."""
+    monkeypatch.chdir(tmp_path)
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="delivery-1",
+        payload_sha256="a" * 64,
+        repo="owner/repo",
+        number=1,
+        head_sha="b" * 40,
+        installation_id=1,
+        prompt_version="v15",
+    )
+    store.set_review_budget(job.job_id, "0.01")
+    budget = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=100)
+    messages = [{"role": "user", "content": "hi"}]
+    base_url = "http://localhost:3001/v1"
+    temperature = client_mod.providers.chat_temperature_for_request(
+        "local", base_url, "auto", None
+    )
+    fingerprint = client_mod._budget_request_fingerprint(
+        "auto", "v15", None, messages, "local", 100, "max_tokens", temperature
+    )
+    assert store.reserve_attempt(
+        job.job_id, "local-settled", "0.001", request_fingerprint=fingerprint
+    )
+    store.settle_attempt(
+        job.job_id,
+        "local-settled",
+        "0.001",
+        details={
+            "request_fingerprint": fingerprint,
+            "requested_model": "auto",
+            "requested_provider": "local",
+            "base_url": base_url,
+            "temperature": temperature,
+            "completion_limit_parameter": "max_tokens",
+            "attestation_valid": True,
+            "response_content": "local answer",
+            "actual_cost_usd": "0.001",
+        },
+    )
+    routes = (
+        Route(
+            provider="local",
+            base_url=base_url,
+            api_key="key",
+            models=("auto",),
+        ),
+    )
+    assert (
+        client_mod._recover_budgeted_response(budget, routes, messages, "v15", None)
+        == "local answer"
+    )
+
+
 def test_budgeted_verify_request_in_same_job_reserves_new_attempt(
     tmp_path, monkeypatch
 ):

@@ -1609,6 +1609,18 @@ def _recover_budgeted_response(
                             for provider in route.allowed_providers
                         )
                     )
+                    # #2263: a direct non-OpenRouter route (local — or
+                    # any operator-configured provider) journals its
+                    # route.provider as requested_provider; the old
+                    # disjuncts only covered openai-direct and
+                    # OpenRouter pins, so local stayed matched at
+                    # matching_route=None and every retry of a settled
+                    # local response failed unrecoverably.
+                    or (
+                        not providers.is_openrouter(route.base_url)
+                        and isinstance(requested_provider, str)
+                        and requested_provider.casefold() == route.provider.casefold()
+                    )
                 )
             ),
             None,

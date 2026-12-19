@@ -423,3 +423,18 @@ def test_run_check_refuses_a_timeout_too_large_for_a_float(tmp_path):
         assert result.timed_out is False
         assert "finite number above zero" in result.error
         assert len(result.error) < 200
+
+
+def test_run_check_closes_streams_on_normal_path_1492(tmp_path):
+    """Regression #1492: the normal-exit path must close stdout/stderr
+    pipes, leaving no ResourceWarning after the result is GC'd."""
+    import gc
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        result = run_check([sys.executable, "-c", "print('ok')"], workspace=tmp_path)
+        del result
+        gc.collect()
+    leaked = [w for w in caught if issubclass(w.category, ResourceWarning)]
+    assert leaked == []

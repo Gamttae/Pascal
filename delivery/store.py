@@ -3996,7 +3996,11 @@ class DeliveryStore:
             isinstance(review_id, bool)
             or not isinstance(review_id, int)
             or review_id <= 0
+            or review_id > _SQLITE_INT64_MAX
         ):
+            # #1402: beyond SQLite's int64 ceiling the bind raised raw
+            # OverflowError after a successful POST, leaving the result
+            # 'posting' and later blocked as unresolved.
             raise ValueError("review_id must be a positive integer")
         if not isinstance(job_id, str):
             raise KeyError("review result does not exist")

@@ -6607,3 +6607,18 @@ def test_review_metrics_tolerates_text_and_blob_created_at_1464(tmp_path):
         assert metrics["cost_usd_total"] == "0.20"
         assert [d["day"] for d in metrics["daily"]] == ["unknown"]
     conn.close()
+
+
+def test_mark_review_posted_rejects_review_id_beyond_int64(tmp_path):
+    """Regression #1402: review_id > INT64_MAX escaped as raw
+    OverflowError from the SQLite bind after a successful POST; it must
+    be the documented ValueError, with the result state untouched."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store, delivery_id="r-1", number=24)
+    store.save_review_result(job.job_id, "marker-x", {"comments": []})
+    for bad in (2**63, 10**30, 0, -1, True, 1.5, "42"):
+        with pytest.raises(ValueError, match="review_id"):
+            store.mark_review_posted(job.job_id, "marker-x", bad)
+    assert store.get_review_result(job.job_id)["state"] == "ready"
+    # The int64 ceiling itself remains accepted.
+    assert store.mark_review_posted(job.job_id, "marker-x", 2**63 - 1) is True

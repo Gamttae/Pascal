@@ -163,6 +163,8 @@ def test_dashboard_status_and_history_require_secret_and_serialize(tmp_path):
         # #1677: the dashboard history line must surface verify_failed
         # (the JS reads job.verify_failed from /api/history rows).
         assert b"verify_failed" in body
+        # #1775: the sibling verify_skipped flag is surfaced too.
+        assert b"verify_skipped" in body
     finally:
         server.server_close()
 

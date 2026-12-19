@@ -2924,6 +2924,10 @@ class DeliveryWorker:
             "outcome": outcome,
             "addressed": addressed,
             "verify_failed": bool(pr.get("verify_failed")),
+            # #1775: verification was requested but skipped (no budget) —
+            # persisted so the result can distinguish "verified clean"
+            # from "never verified".
+            "verify_skipped": bool(pr.get("verify_skipped")),
             **({"intent": intent} if intent else {}),
             **({"proof": proof} if proof else {}),
             "effort": pr.get("effort"),

@@ -6542,3 +6542,46 @@ def test_loads_spend_details_rejects_exponent_overflow_float(tmp_path):
             (job.job_id,),
         ).fetchone()[0]
     assert "Infinity" not in details and "generation_id" in details
+
+
+def test_recent_jobs_surfaces_verify_skipped_1775(tmp_path):
+    """Regression #1775: mirror of #1677 — the worker records
+    verify_skipped, and recent_jobs must surface it to /api/history and
+    the dashboard so skipped verification is distinguishable."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="d1",
+        payload_sha256="a" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version="v15",
+    )
+    store.save_review_result(
+        job.job_id,
+        "marker-1",
+        {"comments": [], "verify_skipped": True},
+        state="dry_run",
+    )
+    row = store.recent_jobs(limit=1)[0]
+    assert row["verify_skipped"] is True
+    assert row["verify_failed"] is False
+
+    job2 = store.enqueue_review(
+        delivery_id="d2",
+        payload_sha256="b" * 64,
+        repo="owner/repo",
+        number=18,
+        head_sha="b" * 40,
+        installation_id=3,
+        prompt_version="v15",
+    )
+    store.save_review_result(
+        job2.job_id,
+        "marker-2",
+        {"comments": []},
+        state="dry_run",
+    )
+    rows = {r["number"]: r for r in store.recent_jobs(limit=2)}
+    assert rows[18]["verify_skipped"] is False

@@ -9450,3 +9450,27 @@ def test_takeover_delivery_id_falls_back_to_digest_when_too_long(tmp_path):
         ]
     assert max(map(len, ids)) <= 128
     assert any(d.startswith("takeover:") for d in ids)
+
+
+def test_worker_records_verify_skipped_in_result_1775(tmp_path, monkeypatch):
+    """Regression #1775: _maybe_verify records verify_skipped when no
+    budget is supplied, but the worker result only persisted
+    verify_failed — so the skipped state was invisible downstream."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+
+    def skipping_review(pr, settings, *, budget):
+        pr["verify_skipped"] = True
+        return _fake_review(store)(pr, settings, budget=budget)
+
+    monkeypatch.setattr("delivery.worker.review_pr", skipping_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "dry_run"
+    assert store.get_review_result(job.job_id)["result"]["verify_skipped"] is True

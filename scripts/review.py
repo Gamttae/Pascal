@@ -1026,6 +1026,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 — CLI surface: report, exit nonzero
         print(f"Error reviewing diff: {exc}", file=sys.stderr)
         return 1
+    _warn_if_verify_skipped(pr)
 
     try:
         output = format_findings(comments, prompt_only=args.prompt_only)
@@ -1034,6 +1035,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(output)
     return 1 if _meets_fail_threshold(comments, args.fail_on) else 0
+
+
+def _warn_if_verify_skipped(pr: dict) -> None:
+    """#1775: say so on stderr when verification was skipped (no budget),
+    so unverified findings are never printed as if they were verified."""
+    if pr.get("verify_skipped"):
+        print(
+            "Note: verification was requested but skipped (no budget supplied); "
+            "findings are unverified.",
+            file=sys.stderr,
+        )
 
 
 def _run_fix_loop(args) -> int:
@@ -1085,6 +1097,7 @@ def _run_fix_loop(args) -> int:
             if settings is None:
                 settings = _cli_settings()
             comments = review_pr(pr, settings)
+            _warn_if_verify_skipped(pr)
         except Exception as exc:  # noqa: BLE001 — CLI surface: report, exit nonzero
             print(f"Error reviewing diff: {exc}", file=sys.stderr)
             return 1

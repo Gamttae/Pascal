@@ -5073,6 +5073,7 @@ class DeliveryStore:
             comments: list[dict] = []
             comments_count = 0
             verify_failed = False
+            verify_skipped = False
             raw_result_json = _coerce_text(row[10])
             if raw_result_json:
                 result = _loads_result_json(raw_result_json)
@@ -5082,6 +5083,8 @@ class DeliveryStore:
                 # operator UI instead of stripped at presentation.
                 if isinstance(result, dict):
                     verify_failed = bool(result.get("verify_failed"))
+                    # #1775: sibling of #1677's verify_failed surfacing.
+                    verify_skipped = bool(result.get("verify_skipped"))
                 if isinstance(raw, list):
                     parsed = [c for c in raw if isinstance(c, dict)]
                     total = len(parsed)
@@ -5106,6 +5109,7 @@ class DeliveryStore:
                     "comments": comments,
                     "result_state": _coerce_text(row[11]),
                     "verify_failed": verify_failed,
+                    "verify_skipped": verify_skipped,
                 }
             )
         return jobs

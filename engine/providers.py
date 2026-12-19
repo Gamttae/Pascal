@@ -436,6 +436,41 @@ class ProviderCostBounds:
     # reservation at ``max_prompt_tokens``.
     reserve_prompt_tokens: int | None = None
 
+    def __post_init__(self) -> None:
+        # #1262: reject negative/NaN/bool rates and token bounds at
+        # construction so the money path never returns a negative/NaN
+        # charge or raises raw TypeError/InvalidOperation mid-pricing.
+        for name in ("prompt_rate", "completion_rate"):
+            value = getattr(self, name)
+            if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+                raise ValueError(f"{name} must be a finite non-negative Decimal")
+        for name in (
+            "high_context_prompt_multiplier",
+            "high_context_completion_multiplier",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+                raise ValueError(f"{name} must be a finite non-negative Decimal")
+        if (
+            isinstance(self.max_prompt_tokens, bool)
+            or not isinstance(self.max_prompt_tokens, int)
+            or self.max_prompt_tokens <= 0
+        ):
+            raise ValueError("max_prompt_tokens must be a positive integer")
+        if self.high_context_threshold is not None and (
+            isinstance(self.high_context_threshold, bool)
+            or not isinstance(self.high_context_threshold, int)
+            or self.high_context_threshold < 0
+        ):
+            raise ValueError("high_context_threshold must be a non-negative integer")
+        if self.reserve_prompt_tokens is not None and (
+            isinstance(self.reserve_prompt_tokens, bool)
+            or not isinstance(self.reserve_prompt_tokens, int)
+            or self.reserve_prompt_tokens < 0
+            or self.reserve_prompt_tokens > self.max_prompt_tokens
+        ):
+            raise ValueError("reserve_prompt_tokens must be within max_prompt_tokens")
+
     def rates_for_prompt_tokens(self, prompt_tokens: int) -> tuple[Decimal, Decimal]:
         if (
             self.high_context_threshold is not None

@@ -3633,6 +3633,16 @@ class DeliveryWorker:
             # forged marker anywhere earlier in the body (model text,
             # prior-head filenames) must not mark the job posted.
             and review["body"].rstrip().endswith(marker)
+            # #1592: the clean-PR LGTM marker is predictable from
+            # repo/number/head, so anyone with PR access could plant a
+            # review ending with it and suppress Pascal's real APPROVE.
+            # Only Pascal's own review counts (fail closed when the bot
+            # login is unknown), and an APPROVE delivery requires the
+            # review to actually be APPROVED.
+            and self.bot_login is not None
+            and isinstance(review.get("user"), dict)
+            and review["user"].get("login") == self.bot_login
+            and (event != "APPROVE" or review.get("state") == "APPROVED")
         ]
         if matches:
             review_id = matches[0].get("id") if len(matches) == 1 else None

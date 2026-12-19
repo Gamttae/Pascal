@@ -1443,3 +1443,34 @@ def test_budget_fingerprint_hostile_messages_refuse_not_crash():
             _budget_request_fingerprint(
                 "m", "v6", None, msgs, "prov", 100, "max_tokens", None
             )
+
+
+def test_spend_details_coerces_float_token_counts_1465():
+    """Regression #1465: a generation record parsed with
+    parse_float=Decimal turned 100.0 token counts into Decimal values
+    stored raw in spend details, failing settle_attempt's JSON dump.
+    Non-int token counts now become None (attestation stays invalid)."""
+    import json
+    from decimal import Decimal
+
+    details = client_mod._spend_details(
+        {
+            "model": "m",
+            "provider_name": "p",
+            "tokens_prompt": Decimal("100.0"),
+            "tokens_completion": Decimal("50.0"),
+        },
+        actual_cost=Decimal("0.001"),
+        generation_id="gen-1",
+        content="hi",
+        model="m",
+        slug="p",
+        max_prompt_tokens=1000,
+        max_completion_tokens=1000,
+        quantization="fp16",
+        price_policy_id="pp",
+    )
+    assert details["prompt_tokens"] is None
+    assert details["completion_tokens"] is None
+    assert details["attestation_valid"] is False
+    json.dumps(details)

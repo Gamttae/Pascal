@@ -1184,3 +1184,34 @@ def test_call_rejects_non_str_provider_only_elements(tmp_path, monkeypatch, bad_
     with pytest.raises(TypeError, match="provider_only elements must be strings"):
         batch.call(OR, "test-key", "m/x", KEY, BODY, provider_only=bad_pin)
     assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
+
+
+def test_poll_oversized_success_body_fails_fast_1497(tmp_path, monkeypatch):
+    """Regression #1497: a >cap success body raised a plain ValueError
+    that poll treated as a transient blip, re-downloading it for the
+    whole wait budget. It now fails the route with BatchError on the
+    first oversized read."""
+    monkeypatch.chdir(tmp_path)
+    _claim_file(tmp_path, KEY, "b-1497")
+    monkeypatch.setattr(batch, "_MAX_BODY_BYTES", 256)
+    payload = b'{"data": {"status": "completed", "pad": "' + b"x" * 1024 + b'"}}'
+    reads = {"n": 0}
+
+    def fake_open(req, timeout=None):
+        reads["n"] += 1
+        return _BoundedResp(payload)
+
+    clock = {"t": 0.0}
+
+    def fake_monotonic():
+        clock["t"] += 1000.0
+        return clock["t"]
+
+    sleeps = []
+    monkeypatch.setattr(batch.providers, "open_no_redirect", fake_open)
+    monkeypatch.setattr(batch.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(batch.time, "sleep", lambda s: sleeps.append(s))
+    with pytest.raises(batch.BatchError, match="size cap|exceeds"):
+        batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=1800)
+    assert reads["n"] == 1  # no re-download loop
+    assert sleeps == []

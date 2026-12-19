@@ -63,71 +63,162 @@ console.log(JSON.stringify({ clickThrew, text: button.textContent }));
     assert data["text"] == "Copy"
 
 
+def _run_copy_probe(
+    *,
+    clipboard: str = "missing",
+    range_throws: bool = False,
+    exec_command: bool = False,
+    selection_throws: bool = False,
+    append_throws: bool = False,
+    second_click_succeeds: bool = False,
+) -> dict:
+    """Drive the page's copy handler in node with a stub DOM (#1549).
+
+    One parameterized harness for every copy-probe regression so a
+    handler change is tested consistently in one place. Returns the
+    observed label, selection/textarea state and throw status.
+    """
+    script = _script()
+    probe = """
+const CFG = __CFG__;
+const listeners = {};
+const button = {
+  textContent: 'Copy', focused: false,
+  addEventListener: (ev, fn) => { listeners[ev] = fn; },
+  focus() { this.focused = true; },
+};
+const code = { innerText: 'cmd-text' };
+let clipboardOk = CFG.clipboard === 'ok';
+const created = [];
+const removed = [];
+const body = {
+  appendChild: function(el) {
+    if (CFG.append_throws) throw new Error('appendChild blocked');
+    el.parentNode = body; global.__mounted = el;
+  },
+  removeChild: function(el) {
+    removed.push(el); el.parentNode = null; global.__mounted = null;
+  },
+};
+global.document = {
+  querySelector: () => button,
+  getElementById: (id) => (id === 'cmd' ? code : (id === 'copy-ta' ? (global.__mounted || null) : null)),
+  createElement: (tag) => {
+    const el = {
+      tagName: tag, value: '', style: {}, parentNode: null, attrs: {},
+      select: function() { global.__selectedValue = this.value; },
+      focus: function() {},
+      setAttribute: function(k, v) { this.attrs[k] = String(v); },
+      getAttribute: function(k) { return this.attrs[k]; },
+    };
+    created.push(el);
+    return el;
+  },
+  createRange: () => {
+    if (CFG.range_throws) throw new Error('Range unavailable');
+    return { selectNodeContents: function(n) { this.node = n; } };
+  },
+  body,
+};
+global.document.execCommand = () => CFG.exec_command;
+let navigatorValue = {};
+if (CFG.clipboard === 'ok' || CFG.clipboard === 'deny') {
+  navigatorValue = { clipboard: { writeText: (t) => {
+    if (!clipboardOk) return Promise.reject(new Error('denied'));
+    global.__copied = t; return Promise.resolve();
+  } } };
+} else if (CFG.clipboard === 'throw') {
+  navigatorValue = { clipboard: { writeText: () => { throw new Error('sync clipboard blowup'); } } };
+}
+Object.defineProperty(globalThis, 'navigator', { value: navigatorValue, configurable: true });
+const selection = {
+  range: null, removedAll: false,
+  removeAllRanges: function() { this.range = null; this.removedAll = true; },
+  addRange: function(r) { this.range = r; },
+};
+global.window = { getSelection: () => {
+  if (CFG.selection_throws) throw new Error('no selection');
+  return selection;
+} };
+__SCRIPT__
+let firstThrew = null;
+try { listeners['click']({ currentTarget: button }); } catch (e) { firstThrew = String(e); }
+function snapshot(extra) {
+  const ta = global.__mounted || null;
+  return Object.assign({
+    threw: firstThrew,
+    text: button.textContent,
+    copied: global.__copied || null,
+    selectedValue: global.__selectedValue || null,
+    appended: created.some((el) => el.parentNode !== null),
+    removedCount: removed.length,
+    rangeOnCode: (selection.range || {}).node === code,
+    first: {
+      mounted: !!ta,
+      readOnly: ta && ta.readOnly,
+      tabIndex: ta && ta.tabIndex,
+      ariaHidden: ta && ta.getAttribute ? ta.getAttribute('aria-hidden') : undefined,
+    },
+    mountedAfterSuccess: !!global.__mounted,
+    buttonFocused: button.focused,
+    taValue: ta ? ta.value : null,
+  }, extra);
+}
+setTimeout(() => {
+  const firstTa = global.__mounted || null;
+  const first = {
+    mounted: !!firstTa,
+    readOnly: firstTa && firstTa.readOnly,
+    tabIndex: firstTa && firstTa.tabIndex,
+    ariaHidden: firstTa && firstTa.getAttribute ? firstTa.getAttribute('aria-hidden') : undefined,
+    label: button.textContent,
+  };
+  if (!CFG.second_click_succeeds) {
+    console.log(JSON.stringify(snapshot({ first })));
+    process.exit(0);
+  }
+  clipboardOk = true;
+  listeners['click']({ currentTarget: button });
+  setTimeout(() => {
+    console.log(JSON.stringify(snapshot({ first, afterLabel: button.textContent })));
+    process.exit(0);
+  }, 10);
+}, 10);
+"""
+    out = _run_node(
+        probe.replace(
+            "__CFG__",
+            json.dumps(
+                {
+                    "clipboard": clipboard,
+                    "range_throws": range_throws,
+                    "exec_command": exec_command,
+                    "selection_throws": selection_throws,
+                    "append_throws": append_throws,
+                    "second_click_succeeds": second_click_succeeds,
+                }
+            ),
+        ).replace("__SCRIPT__", script)
+    )
+    return json.loads(out)
+
+
 def test_quick_start_copy_fallback_selects_text_when_clipboard_api_fails():
     """Regression #613: without navigator.clipboard (insecure origin)
     or on denial, the handler only swapped the button text to
     "Press Ctrl+C" but selected nothing — so Ctrl+C copied nothing
     and the page's main conversion path dead-ended. The fallback
     must select the #cmd contents before showing the hint."""
-    script = _script()
-    probe = """
-const listeners = {};
-const code = { innerText: 'cmd-text' };
-const button = { textContent: 'Copy', addEventListener: (ev, fn) => { listeners[ev] = fn; } };
-global.document = {
-  querySelector: () => button,
-  getElementById: (id) => (id === 'cmd' ? code : null),
-  createElement: (tag) => ({ tagName: tag, value: '', style: {}, select: function() { global.__selectedValue = this.value; }, focus: function() {} }),
-  createRange: () => { throw new Error('Range unavailable'); },
-  body: { appendChild: function() { global.__appended = true; }, removeChild: function() { global.__removed = true; } },
-};
-global.document.execCommand = () => false;
-Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });  // insecure context: no clipboard API
-const __selection = { range: null, removeAllRanges: function() { this.range = null; }, addRange: function(r) { this.range = r; } };
-global.window = { getSelection: () => __selection };
-__SCRIPT__
-listeners['click']({ currentTarget: button });
-setTimeout(() => {
-  console.log(JSON.stringify({ text: button.textContent, selectedValue: global.__selectedValue || null, appended: !!global.__appended, removed: !!global.__removed }));
-  process.exit(0);
-}, 10);
-"""
-    out = _run_node(probe.replace("__SCRIPT__", script))
-    data = json.loads(out)
-    assert (
-        data["text"] == "Press Ctrl+C/Cmd+C"
-    )  # execCommand refused: nothing copied yet, selection is live for Ctrl+C
+    data = _run_copy_probe(clipboard="missing", range_throws=True, exec_command=False)
+    assert data["text"] == "Press Ctrl+C/Cmd+C"
     assert data["selectedValue"] == "cmd-text"
     assert data["appended"] is True
-    assert data["removed"] is False  # kept mounted so Ctrl+C copies from it
+    assert data["removedCount"] == 0  # kept mounted so Ctrl+C copies from it
 
 
 def test_quick_start_copy_uses_clipboard_api_when_available():
     """The happy path still uses navigator.clipboard and shows Copied."""
-    script = _script()
-    probe = """
-const listeners = {};
-const code = { innerText: 'cmd-text' };
-const button = { textContent: 'Copy', addEventListener: (ev, fn) => { listeners[ev] = fn; } };
-global.document = {
-  querySelector: () => button,
-  getElementById: (id) => (id === 'cmd' ? code : null),
-  createElement: (tag) => ({ tagName: tag, value: '', style: {}, select: function() {}, focus: function() {} }),
-  createRange: () => ({ selectNodeContents: function(n) { this.node = n; } }),
-  body: { appendChild: function() {}, removeChild: function() {} },
-};
-Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: (t) => { global.__copied = t; return Promise.resolve(); } } }, configurable: true });
-const __selection = { range: null, removeAllRanges: function() { this.range = null; }, addRange: function(r) { this.range = r; } };
-global.window = { getSelection: () => __selection };
-__SCRIPT__
-listeners['click']({ currentTarget: button });
-setTimeout(() => {
-  console.log(JSON.stringify({ text: button.textContent, copied: global.__copied || null }));
-  process.exit(0);
-}, 10);
-"""
-    out = _run_node(probe.replace("__SCRIPT__", script))
-    data = json.loads(out)
+    data = _run_copy_probe(clipboard="ok")
     assert data["text"] == "Copied"
     assert data["copied"] == "cmd-text"
 
@@ -138,103 +229,27 @@ def test_quick_start_copy_fallback_textarea_is_readonly_and_cleaned_up() -> None
     and a later clipboard-API success never removed it or returned
     focus to the button. It must be readOnly/tabIndex=-1 and the
     clipboard-success path must unmount any leftover #copy-ta."""
-    script = _script()
-    probe = """
-const listeners = {};
-const button = { textContent: 'Copy', focused: false, addEventListener: (ev, fn) => { listeners[ev] = fn; }, focus() { this.focused = true; } };
-const code = { innerText: 'cmd-text' };
-let clipboardOk = false;
-const created = [];
-const removed = [];
-const body = {
-  appendChild: function(el) { el.parentNode = body; global.__mounted = el; },
-  removeChild: function(el) { removed.push(el); el.parentNode = null; global.__mounted = null; },
-};
-global.document = {
-  querySelector: () => button,
-  getElementById: (id) => (id === 'cmd' ? code : (id === 'copy-ta' ? (global.__mounted || null) : null)),
-  createElement: (tag) => {
-    const el = { tagName: tag, value: '', style: {}, parentNode: null, attrs: {}, select: function() {}, focus: function() {},
-      setAttribute: function(k, v) { this.attrs[k] = String(v); },
-      getAttribute: function(k) { return this.attrs[k]; } };
-    created.push(el);
-    return el;
-  },
-  createRange: () => { throw new Error('Range unavailable'); },
-  body,
-};
-global.document.execCommand = () => false;
-Object.defineProperty(globalThis, 'navigator', { value: {
-  clipboard: { writeText: () => (clipboardOk ? Promise.resolve() : Promise.reject(new Error('denied'))) },
-}, configurable: true });
-global.window = { getSelection: () => ({ removeAllRanges: function() {}, addRange: function() {} }) };
-__SCRIPT__
-listeners['click']({ currentTarget: button });
-setTimeout(() => {
-  const ta = global.__mounted;
-  const first = {
-    mounted: !!ta,
-    readOnly: ta && ta.readOnly,
-    tabIndex: ta && ta.tabIndex,
-    ariaHidden: ta && ta.getAttribute ? ta.getAttribute('aria-hidden') : undefined,
-    label: button.textContent,
-  };
-  clipboardOk = true;
-  listeners['click']({ currentTarget: button });
-  setTimeout(() => {
-    console.log(JSON.stringify({
-      first,
-      after: {
-        mountedAfterSuccess: !!global.__mounted,
-        removedCount: removed.length,
-        buttonFocused: button.focused,
-        label: button.textContent,
-      },
-    }));
-    process.exit(0);
-  }, 10);
-}, 10);
-"""
-    out = _run_node(probe.replace("__SCRIPT__", script))
-    data = json.loads(out)
+    data = _run_copy_probe(
+        clipboard="deny",
+        range_throws=True,
+        exec_command=False,
+        second_click_succeeds=True,
+    )
     assert data["first"]["mounted"] is True
     assert data["first"]["readOnly"] is True
     assert data["first"]["tabIndex"] == -1
     assert data["first"]["ariaHidden"] == "true"
     assert data["first"]["label"] == "Press Ctrl+C/Cmd+C"
-    assert data["after"]["mountedAfterSuccess"] is False
-    assert data["after"]["removedCount"] >= 1
-    assert data["after"]["buttonFocused"] is True
-    assert data["after"]["label"] == "Copied"
+    assert data["mountedAfterSuccess"] is False
+    assert data["removedCount"] >= 1
+    assert data["buttonFocused"] is True
+    assert data["afterLabel"] == "Copied"
 
 
 def test_quick_start_copy_range_selection_shows_ctrl_c_hint():
     """Primary fallback path: Range selection succeeds, so the hint
     must appear (and the textarea legacy path must not run)."""
-    script = _script()
-    probe = """
-const listeners = {};
-const code = { innerText: 'cmd-text' };
-const button = { textContent: 'Copy', addEventListener: (ev, fn) => { listeners[ev] = fn; } };
-global.document = {
-  querySelector: () => button,
-  getElementById: (id) => (id === 'cmd' ? code : null),
-  createElement: (tag) => ({ tagName: tag, value: '', style: {}, select: function() { global.__selectedValue = this.value; }, focus: function() {} }),
-  createRange: () => ({ selectNodeContents: function(n) { this.node = n; } }),
-  body: { appendChild: function() { global.__appended = true; }, removeChild: function() {} },
-};
-Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
-const __selection = { range: null, removeAllRanges: function() { this.range = null; }, addRange: function(r) { this.range = r; } };
-global.window = { getSelection: () => __selection };
-__SCRIPT__
-listeners['click']({ currentTarget: button });
-setTimeout(() => {
-  console.log(JSON.stringify({ text: button.textContent, appended: !!global.__appended, rangeOnCode: (__selection.range || {}).node === code }));
-  process.exit(0);
-}, 10);
-"""
-    out = _run_node(probe.replace("__SCRIPT__", script))
-    data = json.loads(out)
+    data = _run_copy_probe(clipboard="missing")
     assert data["text"] == "Press Ctrl+C/Cmd+C"
     assert data["rangeOnCode"] is True
     assert data["appended"] is False  # primary path; no textarea created
@@ -272,30 +287,13 @@ def test_copy_fallback_failure_shows_failure_label() -> None:
     false and the caller only reset for true/'kept' — the button
     stayed "Copy" with no feedback. The false return must show the
     same failure label/reset as the catch path."""
-    script = _script()
-    probe = """
-const listeners = {};
-const button = { textContent: 'Copy', addEventListener: (ev, fn) => { listeners[ev] = fn; } };
-const code = { innerText: 'cmd-text' };
-global.document = {
-  querySelector: () => button,
-  getElementById: (id) => (id === 'cmd' ? code : null),
-  createElement: (tag) => ({ tagName: tag, value: '', style: {}, select: function() {}, focus: function() {} }),
-  createRange: () => { throw new Error('range blowup'); },
-  body: { appendChild: function() { throw new Error('appendChild blocked'); }, removeChild: function() {} } };
-global.document.execCommand = () => false;
-Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
-global.window = { getSelection: () => { throw new Error('no selection'); } };
-__SCRIPT__
-let clickThrew = null;
-try { listeners['click']({ currentTarget: button }); } catch (e) { clickThrew = String(e); }
-setTimeout(() => {
-  console.log(JSON.stringify({ text: button.textContent, threw: clickThrew }));
-  process.exit(0);
-}, 10);
-"""
-    out = _run_node(probe.replace("__SCRIPT__", script))
-    data = json.loads(out)
+    data = _run_copy_probe(
+        clipboard="missing",
+        range_throws=True,
+        exec_command=False,
+        selection_throws=True,
+        append_throws=True,
+    )
     assert data["threw"] is None
     assert data["text"] == "Press Ctrl+C/Cmd+C"
 
@@ -305,32 +303,7 @@ def test_copy_sync_clipboard_throw_routes_to_selection_fallback() -> None:
     navigator.clipboard.writeText must route into the same .catch
     selection fallback instead of propagating out of the handler
     (skipping the fallback entirely, label stuck on "Copy")."""
-    script = _script()
-    probe = """
-const listeners = {};
-const button = { textContent: 'Copy', addEventListener: (ev, fn) => { listeners[ev] = fn; } };
-const code = { innerText: 'cmd-text' };
-global.document = {
-  querySelector: () => button,
-  getElementById: (id) => (id === 'cmd' ? code : null),
-  createElement: (tag) => ({ tagName: tag, value: '', style: {}, select: function() {}, focus: function() {} }),
-  createRange: () => { throw new Error('range blowup'); },
-  body: { appendChild: function() {}, removeChild: function() {} } };
-global.document.execCommand = () => false;
-const __ta = { value: '', style: {}, parentNode: null, select: function() {}, focus: function() {} };
-global.document.getElementById = (id) => (id === 'cmd' ? code : (id === 'copy-ta' ? __ta : null));
-Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: () => { throw new Error('sync clipboard blowup'); } } }, configurable: true });
-global.window = { getSelection: () => ({ removeAllRanges: function() {}, addRange: function() {} }) };
-__SCRIPT__
-let clickThrew = null;
-try { listeners['click']({ currentTarget: button }); } catch (e) { clickThrew = String(e); }
-setTimeout(() => {
-  console.log(JSON.stringify({ text: button.textContent, threw: clickThrew, taValue: __ta.value }));
-  process.exit(0);
-}, 10);
-"""
-    out = _run_node(probe.replace("__SCRIPT__", script))
-    data = json.loads(out)
+    data = _run_copy_probe(clipboard="throw", range_throws=True, exec_command=False)
     assert data["threw"] is None
     assert data["text"] == "Press Ctrl+C/Cmd+C"
     assert data["taValue"] == "cmd-text"

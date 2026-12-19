@@ -368,3 +368,57 @@ def test_quick_start_terminal_clears_copy_button_on_small_widths():
     # Copy button bottom edge is ~38px from the block top; line 1 must
     # start below it.
     assert int(pad.group(1)) >= 40
+
+
+def test_hero_ships_responsive_webp_variants_with_png_fallback():
+    """Regression #1668: the hero was a fixed 1200w/133KB PNG at every
+    viewport. It must be a <picture> with 600w/1200w WebP sources and
+    sizes, with the PNG kept as fallback (og:image stays on the PNG)."""
+    html = PAGE.read_text(encoding="utf-8")
+    root = PAGE.parent
+    picture = re.search(
+        r"<figure class=\"banner\">\s*<picture>(.*?)</picture>", html, re.S
+    )
+    assert picture is not None, "hero must be wrapped in <picture>"
+    inner = picture.group(1)
+    source = re.search(r"<source[^>]*>", inner)
+    assert source is not None
+    srcset = re.search(r'srcset="([^"]*)"', source.group(0)).group(1)
+    assert "pascal-hero-600.webp 600w" in srcset
+    assert "pascal-hero-1200.webp 1200w" in srcset
+    assert 'sizes="' in source.group(0)
+    assert 'src="assets/pascal-hero.png"' in inner
+
+    # The referenced WebP files must exist, at the declared widths, and
+    # be real WebP (RIFF....WEBP). Dimensions are read from the VP8
+    # start code (width/height little-endian at bytes 26..30) or VP8X
+    # canvas (bytes 24..30), with no image library dependency.
+    def webp_size(data: bytes) -> tuple[int, int]:
+        assert data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        chunk = data[12:16]
+        if chunk == b"VP8 ":
+            assert data[23:26] == b"\x9d\x01\x2a"
+            return (
+                int.from_bytes(data[26:28], "little") & 0x3FFF,
+                int.from_bytes(data[28:30], "little") & 0x3FFF,
+            )
+        if chunk == b"VP8X":
+            return (
+                1 + int.from_bytes(data[24:27], "little"),
+                1 + int.from_bytes(data[27:30], "little"),
+            )
+        raise AssertionError(f"unexpected WebP chunk {chunk!r}")
+
+    for name, width in (
+        ("pascal-hero-600.webp", 600),
+        ("pascal-hero-1200.webp", 1200),
+    ):
+        path = root / "assets" / name
+        assert path.exists(), name
+        w, h = webp_size(path.read_bytes())
+        assert (w, h) == (width, width // 2), (name, w, h)
+    # og:image stays on the raster PNG for social crawlers.
+    assert (
+        'property="og:image" content="https://pascal.alexyy.com/assets/pascal-hero.png"'
+        in html
+    )

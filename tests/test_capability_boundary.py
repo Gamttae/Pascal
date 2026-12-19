@@ -846,6 +846,15 @@ _PINNED_SDK_CHAT_COMPLETIONS_CREATE: dict[str, int] = {
     # engine/client.py: legacy chat() retry loop + _call_budgeted_route.
     "engine/client.py": 2,
 }
+# #1655: every SDK resource `.create(...)` call site in the review path,
+# not just chat.completions. A future `client.batches.create(...)` would
+# submit billed batches bypassing engine/batch.py's O_EXCL claim (the
+# SECURITY.md never-two-submissions invariant) while a chat-only pin
+# stayed green. Pin the full set by (file, count); today it is exactly
+# the two chat.completions sites.
+_PINNED_SDK_CREATE: dict[str, int] = {
+    "engine/client.py": 2,
+}
 
 
 def _sdk_create_sites(tree: ast.AST) -> list[int]:
@@ -897,6 +906,72 @@ def test_only_pinned_sdk_chat_completions_sites_exist():
                 "_PINNED_SDK_CHAT_COMPLETIONS_CREATE"
             )
     assert not problems, "\n".join(sorted(problems))
+
+
+def _sdk_any_create_sites(tree: ast.AST) -> list[int]:
+    """Linenos of every `….create(...)` attribute call site (any SDK
+    resource: chat.completions, batches, embeddings, files, images,
+    audio, moderations, ...). Structural, so prose mentions never count."""
+    sites: list[int] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "create"
+        ):
+            sites.append(node.lineno)
+    return sites
+
+
+def test_only_pinned_sdk_create_sites_exist():
+    """Regression #1655: every SDK `.create` POST — not only
+    chat.completions — must be pinned by (file, count). A new
+    `client.batches.create(...)` / `client.embeddings.create(...)` (or
+    any other resource) fails here until deliberately re-pinned, so
+    billed batch submission cannot bypass engine/batch.py's O_EXCL
+    claim unnoticed."""
+    problems = []
+    seen_by_file: dict[str, list[int]] = {}
+    for path in _source_files():
+        tree = ast.parse(_read(path), filename=str(path))
+        sites = _sdk_any_create_sites(tree)
+        if sites:
+            seen_by_file[str(path.relative_to(ROOT))] = sites
+    for rel, pinned in _PINNED_SDK_CREATE.items():
+        seen = seen_by_file.get(rel, [])
+        if len(seen) != pinned:
+            problems.append(
+                f"{rel}: {len(seen)} SDK .create site(s) at {seen}, pinned {pinned}"
+            )
+    for rel, sites in seen_by_file.items():
+        if rel not in _PINNED_SDK_CREATE:
+            problems.append(
+                f"{rel}:{sites}: SDK .create site(s) in a file with no pin — "
+                "add a justified entry to _PINNED_SDK_CREATE"
+            )
+    assert not problems, "\n".join(sorted(problems))
+
+
+def test_sdk_create_scanner_catches_non_chat_resources():
+    """Regression #1655: the resource-agnostic scanner must catch the
+    resources the old chat-only predicate missed (batches, embeddings,
+    files, images, audio, moderations), while `.create()` on a
+    non-Attribute callable stays out."""
+    import ast as _ast
+
+    tree = _ast.parse(
+        """
+client.batches.create(input=[])
+client.embeddings.create(input="x")
+client.files.create(file=f)
+client.images.generate()
+client.audio.speech.create(input="x")
+client.moderations.create(input="x")
+client.chat.completions.create(model="m")
+"""
+    )
+    assert len(_sdk_any_create_sites(tree)) == 6
+    assert _sdk_create_sites(tree) == [8]
 
 
 def test_security_md_lists_sdk_chat_completions_post():

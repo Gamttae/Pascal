@@ -26,7 +26,9 @@ from pathlib import PurePosixPath
 
 from .schema import Comment, is_finite_number
 
-NIT_CATEGORIES = {"style"}
+# #1365: prompt v12/v14 emit `formatting` for the same style/formatting
+# noise the gate drops via `style`; both need >=0.9 confidence.
+NIT_CATEGORIES = {"style", "formatting"}
 
 
 def file_path_key(file) -> str | None:

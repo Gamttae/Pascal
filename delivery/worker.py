@@ -3077,6 +3077,16 @@ class DeliveryWorker:
         """
         if not getattr(config, "linked_repos", ()):
             return []
+        if isinstance(self.github, GitLabClient):
+            # #1593: the GitLab client searches with the deployment's
+            # single instance-wide token — there is no per-installation
+            # tenancy scope, so a project's own config could pull code
+            # from any project on the instance (including private ones)
+            # into its review prompt. GitHub's installation token scopes
+            # search to the installation; GitLab has no equivalent, so
+            # linked_repos stays disabled on GitLab until per-project
+            # tokens or a scoped allowlist exist.
+            return []
         search_code = getattr(self.github, "search_code", None)
         if search_code is None:
             return []

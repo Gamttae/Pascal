@@ -26,6 +26,11 @@ WORKER_PID=""
 # the request instead; the script honors it right after capturing the PID.
 _SPAWNING=""
 _SHUTDOWN_PENDING=""
+# Set once a child death has committed the supervision branch to exiting
+# with that child's code (#1505). A TERM/INT landing while _reap drains
+# the sibling must defer to the in-progress teardown, not preempt it with
+# a clean exit 0 that hides the failure and abandons KILL escalation.
+_TEARING_DOWN=""
 
 # Reap any spawned children and exit 0 on a shutdown signal. Guard every kill
 # so an empty (not-yet-spawned) PID is harmless; `exit 0` after the kill gives
@@ -33,6 +38,9 @@ _SHUTDOWN_PENDING=""
 _shutdown() {
     if [ -n "$_SPAWNING" ]; then
         _SHUTDOWN_PENDING=1
+        return 0
+    fi
+    if [ -n "$_TEARING_DOWN" ]; then
         return 0
     fi
     [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
@@ -173,8 +181,10 @@ DEAD=""
 while [ -z "$DEAD" ]; do
     if _pid_exited "$SERVER_PID"; then
         DEAD=server
+        _TEARING_DOWN=1
     elif _pid_exited "$WORKER_PID"; then
         DEAD=worker
+        _TEARING_DOWN=1
     else
         sleep 1
         continue
@@ -196,4 +206,6 @@ fi
 # 143/130 here can only be a signal delivered to the child alone —
 # the same event the pre-health branch calls a failure. Masking it
 # as a graceful exit 0 would stop restart=on-failure supervisors.
+# A TERM/INT landing during the _reap window defers here (#1505), so
+# this exit code and its diagnostic are still the ones observed.
 exit "$CHILD_RC"

@@ -2496,30 +2496,47 @@ class DeliveryStore:
         now = time.time()
         settled = 0
         with closing(self._connect()) as conn:
-            live = conn.execute(
-                "SELECT state FROM review_jobs WHERE job_id = ?",
-                (dead.job_id,),
-            ).fetchone()
-            if live is None or live[0] != "failed":
-                # The row moved on (resurrected and re-dead-lettered, or
-                # settled by a later claim): nothing left to judge here.
-                return 0
-            rows = conn.execute(
-                "SELECT attempt_id, details_json FROM spend_attempts "
-                "WHERE job_id = ? AND state = 'reserved'",
-                (dead.job_id,),
-            ).fetchall()
-            for attempt_id, details_json in rows:
-                details = _loads_spend_details(details_json)
-                proof = details.get("not_sent_proof") is not None
-                if not proof and "generation_id" not in details:
-                    proof = not isinstance(details.get("response_content"), str)
-                if not proof:
-                    continue
-                settled += self._settle_reserved_at_zero(
-                    conn, dead.job_id, attempt_id, details, now, reason="dead_letter"
-                )
-            conn.commit()
+            try:
+                # #2271: the failed-state check and the reservation update
+                # must be one atomic write transaction, or a concurrent
+                # resurrection + reserve_attempt can slip between them and
+                # have its fresh in-flight row settled at zero.
+                conn.execute("BEGIN IMMEDIATE")
+                live = conn.execute(
+                    "SELECT state FROM review_jobs WHERE job_id = ?",
+                    (dead.job_id,),
+                ).fetchone()
+                if live is None or live[0] != "failed":
+                    # The row moved on (resurrected and re-dead-lettered, or
+                    # settled by a later claim): nothing left to judge here.
+                    conn.rollback()
+                    return 0
+                rows = conn.execute(
+                    "SELECT attempt_id, details_json FROM spend_attempts "
+                    "WHERE job_id = ? AND state = 'reserved'",
+                    (dead.job_id,),
+                ).fetchall()
+                for attempt_id, details_json in rows:
+                    details = _loads_spend_details(details_json)
+                    # #2271: settle at zero ONLY with a positive transport
+                    # proof the request was never sent. Absence of
+                    # generation_id/response_content also describes a crash
+                    # after dispatch, which may still be billed; those rows
+                    # stay reserved for the aged reservation-bound sweep.
+                    if details.get("not_sent_proof") is None:
+                        continue
+                    settled += self._settle_reserved_at_zero(
+                        conn,
+                        dead.job_id,
+                        attempt_id,
+                        details,
+                        now,
+                        reason="dead_letter",
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
         return settled
 
     def _settle_reserved_at_zero(

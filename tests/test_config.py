@@ -1021,6 +1021,31 @@ def test_readme_docker_example_publishes_webhook_to_loopback_only_1556():
     assert "  -p 8765:8765 \\" not in text
 
 
+def test_readme_config_table_lists_local_fallback_1424():
+    """Regression #1424: REVIEW_LOCAL_FALLBACK was live in code and
+    .env.example but absent from the README configuration table, so
+    operators had no discoverable local-fallback opt-out."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+    row = next(
+        (
+            line
+            for line in text.splitlines()
+            if line.startswith("| `REVIEW_LOCAL_FALLBACK` |")
+        ),
+        None,
+    )
+    assert row is not None
+    # Pin the actual contract (#1424 Pascal review): the default cell is
+    # enabled (1) and the exact disable phrase lists these values as
+    # disabling the fallback — loose substrings cannot distinguish that
+    # from a default of 0 or a reworded "enable" list.
+    cells = [cell.strip() for cell in row.split("|")]
+    assert cells[2] == "1"
+    assert "`0`/`false`/`off`/`no` disables it" in row
+
+
 def test_readme_config_table_lists_live_delivery_vars():
     """Regression #811: the README Configuration table omitted nine
     live vars — the GitHub App creds, provider keys, PASCAL_PLATFORM,

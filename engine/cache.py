@@ -175,6 +175,9 @@ def _prune_cache_dir(
             pass
 
 
+_MAX_CACHE_KEY_VISITS = 10_000
+
+
 class UnkeyableMessages(ValueError):
     """Messages cannot be serialized into a cache key (#1243).
 
@@ -202,8 +205,17 @@ def cache_key(
     # hostile input it exists to refuse, and on high-recursion-limit
     # interpreters json.dumps alone happily serializes 3000-deep
     # structures. Legitimate chat messages nest a handful of levels.
+    # #1277: a visit budget bounds shared-DAG expansion (2^depth node
+    # visits before json.dumps itself would blow up), while the
+    # per-branch `seen` keeps true-cycle detection.
+    visits = 0
     stack = [(messages, 0, frozenset())]
     while stack:
+        visits += 1
+        if visits > _MAX_CACHE_KEY_VISITS:
+            raise UnkeyableMessages(
+                "messages are not JSON-keyable: too many shared nodes"
+            )
         value, depth, seen = stack.pop()
         if depth > 100:
             raise UnkeyableMessages("messages are not JSON-keyable: too deeply nested")

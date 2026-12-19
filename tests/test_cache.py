@@ -341,6 +341,24 @@ def test_cache_key_unkeyable_messages_raise_typed():
     assert cache.cache_key("m", "v1", None, [{"content": "hi"}])
 
 
+def test_cache_key_shared_dag_hits_visit_budget_fast_1277():
+    """Regression #1277: a shared DAG must raise UnkeyableMessages via
+    the node-visit budget instead of exponentially re-walking 2^depth."""
+    cur = ["x"]
+    for _ in range(30):
+        cur = [cur, cur]
+    start = time.monotonic()
+    with pytest.raises(cache.UnkeyableMessages):
+        cache.cache_key("m", "v1", None, [{"content": cur}])
+    assert time.monotonic() - start < 1.0
+    # Legitimately shared small sublists still key identically to their
+    # unshared equivalent (the guard never changes the hashed payload).
+    shared = ["x"]
+    assert cache.cache_key("m", "v1", None, [{"content": [shared, shared]}]) == (
+        cache.cache_key("m", "v1", None, [{"content": [["x"], ["x"]]}])
+    )
+
+
 def test_cache_key_seed_has_no_field_boundary_collisions():
     """#1301: the old "::"-joined seed let values containing "::"
     shift a field boundary and collide with a different request,

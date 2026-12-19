@@ -94,6 +94,41 @@ def test_to_comment_rejects_nonintegral_or_nonascii_line_strings(line):
     )
 
 
+@pytest.mark.parametrize("confidence", ["1_0", "١", " 0.9 ", "+0.9", "0.9_0", "٠.٥"])
+def test_to_comment_rejects_non_strict_confidence_string_spellings(confidence):
+    """Regression #1269: confidence strings with underscores, a leading
+    plus, whitespace padding or non-ASCII digits are malformed (None)
+    instead of being coerced by float() to manufactured certainty."""
+    assert (
+        reviewer.to_comment(
+            {
+                "path": "a.py",
+                "line": 10,
+                "confidence": confidence,
+                "title": "t",
+                "body": "b",
+            }
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "confidence, expected", [("0.9", 0.9), ("9e-1", 0.9), (1, 1.0)]
+)
+def test_to_comment_accepts_strict_numeric_confidence_spellings(confidence, expected):
+    c = reviewer.to_comment(
+        {
+            "path": "a.py",
+            "line": 10,
+            "confidence": confidence,
+            "title": "t",
+            "body": "b",
+        }
+    )
+    assert c is not None and c.confidence == expected
+
+
 def test_review_pr_applies_gate_and_sorts(monkeypatch):
     payload = (
         '[{"path": "a.py", "line": 10, "severity": "blocker",'

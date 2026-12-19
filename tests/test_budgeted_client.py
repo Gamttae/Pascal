@@ -1704,7 +1704,6 @@ def test_budgeted_rate_limit_releases_the_reservation_402_retains_it(
         )
     assert exc_info.value.status_code == 429
     assert exc_info.value.recoverable is True
-    assert exc_info.value.attempt_id is not None
     assert exc_info.value.not_sent_proof is not None
     assert "synthetic rate limit" not in str(exc_info.value)
 
@@ -5737,7 +5736,6 @@ def _not_sent_429():
         "reservation released",
         recoverable=True,
         status_code=429,
-        attempt_id="attempt-429",
         not_sent_proof="RateLimitError status=429",
     )
 
@@ -5942,3 +5940,11 @@ def test_budgeted_chat_deterministic_refusal_still_raises_without_a_not_sent_rou
 
     assert calls == []
     assert store.spend_state(job.job_id)["reserved_usd"] == "0"
+
+
+def test_spend_attempt_unsettled_has_no_write_only_attempt_id_1602():
+    """Regression #1602: SpendAttemptUnsettled.attempt_id had zero
+    production readers; the id is already in the message."""
+    import inspect
+
+    assert "attempt_id" not in inspect.signature(SpendAttemptUnsettled).parameters

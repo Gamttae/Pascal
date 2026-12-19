@@ -52,8 +52,7 @@ class SpendAttemptUnsettled(RuntimeError):
     """A request may have been sent, so no retry/fallback is safe yet.
 
     For provably-not-sent errors (gateway rejections like 429/402),
-    `not_sent_proof` carries the transport-level evidence and `attempt_id`
-    identifies the reservation to release.
+    `not_sent_proof` carries the transport-level evidence.
     """
 
     def __init__(
@@ -62,13 +61,11 @@ class SpendAttemptUnsettled(RuntimeError):
         *,
         recoverable: bool = True,
         status_code: int | None = None,
-        attempt_id: str | None = None,
         not_sent_proof: str | None = None,
     ):
         super().__init__(message)
         self.recoverable = recoverable
         self.status_code = status_code
-        self.attempt_id = attempt_id
         self.not_sent_proof = not_sent_proof
 
 

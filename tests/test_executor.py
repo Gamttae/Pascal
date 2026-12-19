@@ -250,7 +250,6 @@ def test_run_check_rejects_empty_or_invalid_argv(tmp_path):
     result = run_check([], workspace=tmp_path)
     assert result.returncode is None
     assert result.error == "empty or invalid argv"
-    assert result.argv == ()
     for argv in ([""], ["true", ""], ["true", None]):
         result = run_check(argv, workspace=tmp_path)
         assert result.returncode is None
@@ -438,3 +437,12 @@ def test_run_check_closes_streams_on_normal_path_1492(tmp_path):
         gc.collect()
     leaked = [w for w in caught if issubclass(w.category, ResourceWarning)]
     assert leaked == []
+
+
+def test_execution_result_has_no_write_only_argv_1602():
+    """Regression #1602: ExecutionResult.argv had zero production readers."""
+    from dataclasses import fields
+
+    from engine.executor import ExecutionResult
+
+    assert "argv" not in {field.name for field in fields(ExecutionResult)}

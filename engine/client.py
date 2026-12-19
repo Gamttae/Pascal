@@ -1235,7 +1235,6 @@ def _call_budgeted_route(
             f"{_safe_provider_error_context(e)}; {outcome}",
             recoverable=recoverable,
             status_code=status,
-            attempt_id=attempt_id,
             not_sent_proof=not_sent_proof,
         ) from None
     finally:

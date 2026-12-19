@@ -1144,6 +1144,51 @@ def test_legacy_truncation_falls_through_each_route_once_1542(monkeypatch):
     assert calls["n"] == 2  # one send per route, no per-route retry storm
 
 
+def test_legacy_empty_completion_refusal_is_not_retried_2417(monkeypatch):
+    """Regression #2417: the #1539 empty-completion refusal is deterministic
+    but raised a plain RuntimeError, so the transient retry arm re-billed
+    MAX_ATTEMPTS generations per route before it propagated."""
+    fake_openai = types.ModuleType("openai")
+    calls = {"n": 0}
+
+    class _Completions:
+        def create(self, **kw):
+            calls["n"] += 1
+            return types.SimpleNamespace(
+                choices=[
+                    types.SimpleNamespace(
+                        finish_reason="stop",
+                        message=types.SimpleNamespace(content=""),
+                    )
+                ]
+            )
+
+    class _FakeClient:
+        def __init__(self, **kw):
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+        def close(self):
+            pass
+
+    fake_openai.OpenAI = _FakeClient
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    monkeypatch.setattr(client_mod.time, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(client_mod, "MAX_ATTEMPTS", 3)
+    routes = (
+        Route(
+            provider="t", base_url="https://a.invalid/v1", api_key="k", models=("m",)
+        ),
+        Route(
+            provider="t", base_url="https://b.invalid/v1", api_key="k", models=("m",)
+        ),
+    )
+    with pytest.raises(Exception, match="empty"):
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], _settings(routes=routes), "v1"
+        )
+    assert calls["n"] == 2  # one send per route, no per-route retry storm
+
+
 @pytest.mark.parametrize("content", ["", " \n\t "])
 def test_legacy_chat_refuses_empty_completion_and_never_caches_it_1539(
     tmp_path, monkeypatch, content

@@ -91,6 +91,15 @@ class BatchRequestError(BatchError):
     produced) — the claim is cleared, so one later retry is allowed."""
 
 
+class _BodyTooLarge(ValueError):
+    """A success-path body exceeded _MAX_BODY_BYTES (#1497).
+
+    Raised by _http instead of a bare ValueError so poll() can tell a
+    deterministic oversize answer from a transient blip and fail fast
+    instead of re-downloading it for the whole wait budget.
+    """
+
+
 def _http(
     method: str, base_url: str, api_key: str, path: str, body: dict | None = None
 ) -> tuple[int, dict | None]:
@@ -114,9 +123,13 @@ def _http(
             # Bounded reads (#146): the batch body carries inline
             # results, so it gets its own larger cap (_MAX_BODY_BYTES);
             # the error path below is diagnostic only, 64 KiB slice.
-            raw = providers.read_bounded(
-                resp, cap=_MAX_BODY_BYTES, timeout_s=_TIMEOUT_S
-            )
+            try:
+                raw = providers.read_bounded(
+                    resp, cap=_MAX_BODY_BYTES, timeout_s=_TIMEOUT_S
+                )
+            except ValueError as e:
+                # #1497: a >cap success body is deterministic, not a blip.
+                raise _BodyTooLarge(str(e)) from e
             return resp.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         try:
@@ -499,6 +512,13 @@ def call(
     while True:
         try:
             status, body = _http("GET", base_url, api_key, f"/batches/{batch_id}")
+        except _BodyTooLarge as e:
+            # #1497: retrying the same oversize body cannot shrink it —
+            # fail this route rather than re-downloading for the whole
+            # wait budget. Claim is kept (the batch exists and billed).
+            raise BatchError(
+                f"batch {batch_id} response exceeds the size cap: {e}"
+            ) from e
         except Exception as e:  # noqa: BLE001 — poll blips are transient
             logger.warning("batch %s poll failed (%s) — retrying", batch_id, e)
             status, body = 0, None  # 0 is never a real status

@@ -34,6 +34,10 @@ def _parse_category_thresholds() -> dict | None:
     try:
         parsed = json.loads(raw)
         if not isinstance(parsed, dict):
+            logging.getLogger(__name__).warning(
+                "REVIEW_CATEGORY_THRESHOLDS: ignoring non-object JSON value "
+                "(expected a mapping of category -> threshold)"
+            )
             return None
         thresholds: dict[str, float] = {}
         for k, v in parsed.items():
@@ -54,11 +58,15 @@ def _parse_category_thresholds() -> dict | None:
                 continue
             thresholds[str(k)] = float(v)
         return thresholds or None
-    except (json.JSONDecodeError, ValueError, RecursionError):
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         # Deeply nested JSON raises RecursionError (a RuntimeError, not
         # a ValueError) out of json.loads; treat it like invalid JSON so
         # Settings.from_env() and the worker's clean-error guard behave
-        # as documented (#2065).
+        # as documented (#2065). Warn rather than silently discarding
+        # every configured threshold on a syntax typo (#1532).
+        logging.getLogger(__name__).warning(
+            "REVIEW_CATEGORY_THRESHOLDS: ignoring invalid JSON (%s)", exc
+        )
         return None
 
 

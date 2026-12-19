@@ -1963,3 +1963,26 @@ def test_python_entrypoint_var_documented_as_process_env_only_1581():
     assert "PYTHON" in env_block
     assert "Process-env only" in env_block
     assert "docker run -e PYTHON" in env_block
+
+
+def test_malformed_category_thresholds_json_warns_1532(monkeypatch, caplog):
+    """Regression #1532: malformed JSON or a non-object JSON value must
+    log a warning before discarding all thresholds, unlike the silent
+    return None before."""
+    import logging
+
+    from engine.config import _parse_category_thresholds
+
+    with caplog.at_level(logging.WARNING, logger="engine.config"):
+        for raw in ('{"style": 0.3,}', "[0.3]", "garbage"):
+            caplog.clear()
+            monkeypatch.setenv("REVIEW_CATEGORY_THRESHOLDS", raw)
+            assert _parse_category_thresholds() is None
+            assert any(
+                "REVIEW_CATEGORY_THRESHOLDS" in record.getMessage()
+                for record in caplog.records
+            ), raw
+        caplog.clear()
+        monkeypatch.setenv("REVIEW_CATEGORY_THRESHOLDS", '{"style": 0.3}')
+        assert _parse_category_thresholds() == {"style": 0.3}
+        assert caplog.records == []

@@ -2682,6 +2682,88 @@ def test_failed_follow_up_enqueues_keep_every_pending_head_2329(tmp_path):
     )
 
 
+def test_run_once_requeues_dead_letter_while_claiming_another_job_2253(
+    tmp_path, monkeypatch
+):
+    """Regression #2253: claim_next can dead-letter an exhausted job and
+    return another queued job in the same call; the dead-lettered head
+    must still be offered its takeover instead of being stranded."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    dead = _job(store)
+    store.enqueue_review(
+        delivery_id="delivery-2",
+        payload_sha256="b" * 64,
+        repo="owner/repo",
+        number=18,
+        head_sha="b" * 40,
+        installation_id=3,
+        prompt_version=PROMPT_VERSION,
+        pass_mode="single",
+    )
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE review_jobs SET state = 'processing', attempt_count = 5, "
+            "lease_owner = 'gone', lease_token = 'gone', lease_until = ? "
+            "WHERE job_id = ?",
+            (time.time() - 10, dead.job_id),
+        )
+        conn.commit()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, StatusGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    monkeypatch.setattr(
+        worker, "_run_claimed", lambda claim, now: {"status": "dry_run"}
+    )
+    result = worker.run_once(worker_id="test", now=time.time(), once=True)
+    assert result is not None and result["status"] == "dry_run"
+    with sqlite3.connect(store.path) as conn:
+        takeovers = conn.execute(
+            "SELECT j.head_sha FROM review_jobs j "
+            "JOIN webhook_deliveries d ON d.job_id = j.job_id "
+            "WHERE d.delivery_id LIKE 'takeover:%'"
+        ).fetchall()
+    assert takeovers == [("a" * 40,)]
+
+
+def test_run_once_dead_letter_requeues_even_when_not_reclaiming_2253(tmp_path):
+    """Regression #2253: the early return for reclaim=False also skipped
+    _requeue_dead_letters, stranding the dead-lettered head."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    dead = _job(store)
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE review_jobs SET state = 'processing', attempt_count = 5, "
+            "lease_owner = 'gone', lease_token = 'gone', lease_until = ? "
+            "WHERE job_id = ?",
+            (time.time() - 10, dead.job_id),
+        )
+        conn.commit()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, StatusGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    assert (
+        worker.run_once(worker_id="test", now=time.time(), reclaim=False, once=True)
+        is None
+    )
+    with sqlite3.connect(store.path) as conn:
+        takeovers = conn.execute(
+            "SELECT j.head_sha FROM review_jobs j "
+            "JOIN webhook_deliveries d ON d.job_id = j.job_id "
+            "WHERE d.delivery_id LIKE 'takeover:%'"
+        ).fetchall()
+    assert takeovers == [("a" * 40,)]
+
+
 def test_dead_lettered_head_is_offered_after_the_ramp(tmp_path):
     """#2101: an exhausted job leaves `failed`, which only a new event
     resurrects — nothing arrives for a superseded head, so the head is

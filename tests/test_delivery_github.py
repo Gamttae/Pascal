@@ -1007,6 +1007,38 @@ def test_list_directory_returns_only_plain_file_names(tmp_path, monkeypatch):
         app.list_directory("o/r", ".pascal/rules", "not-a-sha", 3)
 
 
+def test_github_contents_404_returns_missing_values_742(tmp_path, monkeypatch):
+    """Regression #742: GitHub get_file_contents/list_directory must
+    return None/[] on 404 like GitLab, not propagate HTTPError."""
+    import urllib.error
+
+    path, _ = _key_file(tmp_path)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    monkeypatch.setattr(app, "installation_token", lambda _id: "tok")
+
+    class _ErrorOpener:
+        def __init__(self, status):
+            self.status = status
+
+        def open(self, request, timeout=None):
+            raise urllib.error.HTTPError(
+                request.full_url, self.status, "error", {}, None
+            )
+
+    # Drive the 404 through the real _api_json/opener path, not a stub
+    # that raises HTTPError directly, so the production exception
+    # translation is exercised end to end.
+    app._opener = _ErrorOpener(404)
+    assert app.get_file_contents("o/r", "missing.py", "a" * 40, 3) is None
+    assert app.list_directory("o/r", "missing-dir", "a" * 40, 3) == []
+
+    app._opener = _ErrorOpener(500)
+    with pytest.raises(urllib.error.HTTPError):
+        app.get_file_contents("o/r", "a.py", "a" * 40, 3)
+    with pytest.raises(urllib.error.HTTPError):
+        app.list_directory("o/r", "dir", "a" * 40, 3)
+
+
 def test_create_status_posts_to_statuses_api_with_truncated_description(
     tmp_path, monkeypatch
 ):

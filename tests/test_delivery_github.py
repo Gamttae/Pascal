@@ -2136,3 +2136,45 @@ def test_split_diff_patches_keys_combined_diff_sections(header):
     assert GitHubApp._split_diff_patches(bare) == {
         "dir/quoted name.py": "@@@ -1,1 -1,1 +1,2 @@@\n++y = 3"
     }
+
+
+def test_create_review_rejects_blank_inline_comment_body_1577(tmp_path, monkeypatch):
+    """Regression #1577: empty/whitespace-only inline bodies were the only
+    inline field without a strip check, sinking the atomic review POST
+    with a GitHub 422 instead of refusing pre-flight with ValueError."""
+    path, _ = _key_file(tmp_path)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    calls = []
+
+    def fake_api(method, api_path, installation_id, payload=None):
+        calls.append(payload)
+        return {"id": 42}
+
+    monkeypatch.setattr(app, "_api_json", fake_api)
+    for bad_body in ("", "   ", "\n\t "):
+        with pytest.raises(ValueError, match="inline comment requires"):
+            app.create_review(
+                "owner/repo",
+                17,
+                3,
+                commit_id="a" * 40,
+                body="b",
+                comments=[
+                    {
+                        "path": "src/a.py",
+                        "line": 1,
+                        "side": "RIGHT",
+                        "body": bad_body,
+                    }
+                ],
+            )
+    assert calls == []
+    app.create_review(
+        "owner/repo",
+        17,
+        3,
+        commit_id="a" * 40,
+        body="b",
+        comments=[{"path": "src/a.py", "line": 1, "side": "RIGHT", "body": "finding"}],
+    )
+    assert len(calls) == 1

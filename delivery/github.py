@@ -991,8 +991,10 @@ class GitHubApp:
                 )
             if isinstance(line, bool) or not isinstance(line, int) or line <= 0:
                 raise ValueError("inline comment line must be a positive integer")
-            if comment.get("side") != "RIGHT" or not isinstance(
-                comment.get("body"), str
+            if (
+                comment.get("side") != "RIGHT"
+                or not isinstance(comment.get("body"), str)
+                or not comment["body"].strip()
             ):
                 raise ValueError("inline comment requires a RIGHT side and body")
         result = self._api_json(

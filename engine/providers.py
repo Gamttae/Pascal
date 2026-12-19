@@ -1027,6 +1027,13 @@ def select_target(
     refs = list(dict.fromkeys(str(m).strip() for m in models if str(m or "").strip()))
     if not refs:
         return None
+    # #2492: materialize the allowlist once. A generator/iterator is
+    # consumed by the first model's _endpoint_candidates call, so later
+    # models saw an empty iterator and silently dropped the allowlist
+    # (fail-open to disallowed providers).
+    _check_provider_sequence(allowed_providers, "allowed_providers")
+    if allowed_providers:
+        allowed_providers = tuple(allowed_providers)
     catalogs = _catalogs(base_url, refs, api_key)
     offers = []
     for order, model in enumerate(refs):

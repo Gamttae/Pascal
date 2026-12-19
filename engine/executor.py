@@ -46,7 +46,6 @@ MAX_OUTPUT_CHARS = 4000
 
 @dataclass(frozen=True)
 class ExecutionResult:
-    argv: tuple[str, ...]
     returncode: int | None
     stdout_tail: str
     stderr_tail: str
@@ -155,7 +154,6 @@ def run_check(
     """
     if isinstance(argv, (str, bytes)):
         return ExecutionResult(
-            (),
             None,
             "",
             "",
@@ -166,13 +164,12 @@ def run_check(
         argv = tuple(argv)
     except TypeError:
         return ExecutionResult(
-            (), None, "", "", False, "argv must be an iterable of strings"
+            None, "", "", False, "argv must be an iterable of strings"
         )
     if not argv or not all(isinstance(a, str) and a for a in argv):
-        return ExecutionResult(argv, None, "", "", False, "empty or invalid argv")
+        return ExecutionResult(None, "", "", False, "empty or invalid argv")
     if not _usable_timeout(timeout_s):
         return ExecutionResult(
-            argv,
             None,
             "",
             "",
@@ -192,7 +189,7 @@ def run_check(
             start_new_session=True,
         )
     except (OSError, ValueError) as exc:
-        return ExecutionResult(tuple(argv), None, "", "", False, str(exc))
+        return ExecutionResult(None, "", "", False, str(exc))
     assert proc.stdout is not None and proc.stderr is not None
     sink: dict[str, str] = {}
     readers = [
@@ -247,7 +244,6 @@ def run_check(
                 stream.close()
     if timed_out:
         return ExecutionResult(
-            tuple(argv),
             None,
             sink.get("out", ""),
             sink.get("err", ""),
@@ -255,7 +251,6 @@ def run_check(
             capture_incomplete=capture_incomplete,
         )
     return ExecutionResult(
-        tuple(argv),
         returncode,
         sink.get("out", ""),
         sink.get("err", ""),

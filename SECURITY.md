@@ -82,11 +82,13 @@ the GitHub API and an LLM provider.
   review comments; no provider payload declares `tools`/`tool_choice`,
   and extra capability fields in model JSON (`action`, `fork`,
   `command`, …) are inert by construction.
-- **No fork / PR-create / write surface.** The only POSTs in the
-  review path are: SDK `chat.completions.create` to the configured
-  route endpoint (the per-review model call), LLM batch submission,
-  GitHub installation-token mint, review create, commit status,
-  issue comment; GitLab MR note, MR discussion, MR approve, status.
+- **No fork / PR-create / write surface.** The only POSTs are: SDK
+  `chat.completions.create` to the configured route endpoint (the
+  per-review model call), LLM batch submission, GitHub
+  installation-token mint, review create, commit status, issue
+  comment; GitLab MR note, MR discussion, MR approve, status; and,
+  outside the review path, the operator-run redelivery endpoint
+  `POST /app/hook/deliveries/{}/attempts` (`scripts/redeliver.py`).
   `tests/test_capability_boundary.py` pins this allowlist — the raw
   HTTP POSTs by endpoint and the SDK `chat.completions.create` call
   sites by count — a new endpoint fails CI until deliberately

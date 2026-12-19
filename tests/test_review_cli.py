@@ -1662,3 +1662,27 @@ def test_apply_suggestions_skips_huge_int_confidence(tmp_path):
     applied = cli.apply_suggestions([huge], tmp_path, allowed_paths={"a.py"})
     assert applied == []
     assert (tmp_path / "a.py").read_text() == "x = 1\ny = 2\n"
+
+
+def test_main_stderr_note_when_verification_skipped_1775(monkeypatch, capsys):
+    """Regression #1775: the CLI never read verify_skipped, so findings
+    from a review whose verification was skipped printed as if
+    verified. It must warn on stderr while stdout stays parseable."""
+    monkeypatch.setattr(cli, "fetch_diff", lambda **kw: SAMPLE_DIFF)
+    monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls, **kw: object()))
+
+    def fake_review(pr, settings):
+        pr["verify_skipped"] = True
+        return [_comment()]
+
+    monkeypatch.setattr(cli, "review_pr", fake_review)
+    assert cli.main([]) == 0
+    captured = capsys.readouterr()
+    assert "verification was requested but skipped" in captured.err
+    assert "unverified" in captured.err
+    assert "verify_skipped" not in captured.out
+
+    # And no note when verification actually ran.
+    monkeypatch.setattr(cli, "review_pr", lambda pr, settings: [_comment()])
+    assert cli.main([]) == 0
+    assert "skipped" not in capsys.readouterr().err

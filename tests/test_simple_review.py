@@ -311,3 +311,20 @@ def test_load_pr_rejects_deeply_nested_json_with_value_error(tmp_path):
     pr_file.write_text('{"title": ' + "[" * 50000 + "1" + "]" * 50000 + "}\n")
     with pytest.raises(ValueError, match="nesting depth"):
         simple_review._load_pr(pr_file)
+
+
+def test_simple_review_warns_when_verification_skipped_1775(
+    tmp_path, monkeypatch, capsys
+):
+    """Regression #1775: simple_review must surface verify_skipped on
+    stderr so unverified findings are not presented as verified."""
+    pr_file = tmp_path / "pr.jsonl"
+    pr_file.write_text('{"title": "t", "files": [], "verify_skipped": true}\n')
+    monkeypatch.setattr(
+        simple_review.Settings, "from_env", staticmethod(lambda **kw: object())
+    )
+    monkeypatch.setattr(simple_review, "review_pr", lambda pr, settings: [])
+    assert simple_review.main([str(pr_file)]) == 0
+    captured = capsys.readouterr()
+    assert "verification was requested but skipped" in captured.err
+    assert captured.out.strip() == "[]"

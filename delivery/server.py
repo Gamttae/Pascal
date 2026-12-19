@@ -566,7 +566,8 @@ tr:hover td{background:rgba(34,211,238,.05)}
         details.appendChild(el('summary',
           job.repo + '#' + job.number + ' [' + job.state + '] ' +
           (job.head_sha || '').slice(0, 7) + ' — ' + job.comments_count + ' comment(s)' +
-          (job.verify_failed ? ' — verify_failed' : '')));
+          (job.verify_failed ? ' — verify_failed' : '') +
+          (job.verify_skipped ? ' — verify_skipped' : '')));
         if (job.comments_count === 0) {
           details.appendChild(el('p', 'No comments.'));
         }

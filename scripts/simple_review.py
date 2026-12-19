@@ -100,6 +100,13 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 — same clean-error pattern as _load_pr (#1046)
         print(f"Error reviewing PR: {exc}", file=sys.stderr)
         return 1
+    if pr.get("verify_skipped"):
+        # #1775: distinguish skipped verification from verified-clean.
+        print(
+            "Note: verification was requested but skipped (no budget supplied); "
+            "findings are unverified.",
+            file=sys.stderr,
+        )
     # Serialize inside the clean-error boundary (#1725): with
     # allow_nan=False a non-finite confidence now raises here -- after
     # the billed review -- so report it like every other failure

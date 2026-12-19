@@ -2256,3 +2256,23 @@ def test_duplicate_json_keys_are_first_wins():
         }
     ]
     assert reviewer.parse_findings_v7(dup_finding, _pr()) == []
+
+
+def test_parse_findings_v7_rejects_quote_spanning_blob_seam_1506():
+    """Regression #1506: evidence_quote was checked against the joined
+    source text, so a fabricated quote stitching two blobs passed."""
+    import json
+
+    def finding(ev):
+        return [{"path": "a.py", "line": 1, "confidence": 0.9, "evidence_quote": ev}]
+
+    pr = {
+        "files": [
+            {"patch": "@@ lineA-tail", "context": "lineB-head"},
+            {"patch": "patchC", "context": "ctxD"},
+        ]
+    }
+    seam = reviewer.parse_findings_v7(json.dumps(finding("lineB-head\npatchC")), pr)
+    assert seam == []
+    real = reviewer.parse_findings_v7(json.dumps(finding("lineA-tail")), pr)
+    assert [d["evidence_quote"] for d in real] == ["lineA-tail"]

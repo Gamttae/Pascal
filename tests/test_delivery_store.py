@@ -2621,6 +2621,15 @@ def test_worker_heartbeat_upserts_latest_and_validates(tmp_path):
         store.record_worker_heartbeat("worker-1", now=float("nan"))
 
 
+def test_worker_heartbeat_never_regresses_795(tmp_path):
+    """Regression #795: a stale tick arriving late must not overwrite a
+    fresher heartbeat."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    store.record_worker_heartbeat("worker-1", now=1005.0)
+    store.record_worker_heartbeat("worker-1", now=1000.0)
+    assert store.worker_liveness(now=1005.0)["worker_last_seen_at"] == 1005.0
+
+
 def test_renew_command_claim_rejects_non_finite_now_1546(tmp_path):
     """Regression #1546: renew_command_claim accepted NaN/inf now — NaN
     bound as NULL (nulling claimed_at, allowing duplicate execution) and

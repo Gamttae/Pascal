@@ -100,14 +100,20 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 6
 
 
-class _TruncatedCompletion(RuntimeError):
-    """Deterministic finish_reason=length refusal (#995, #1542).
-
-    A truncated completion cannot become unterminated by resending the
-    same deterministic request, so the legacy retry loop must re-raise
-    it immediately and let chat() fall through to the next route once
-    instead of billing MAX_ATTEMPTS generations per route.
+class _DeterministicRefusal(RuntimeError):
+    """A refusal that resending the same request cannot fix (#995, #1542,
+    #2417): the legacy retry loop re-raises it immediately and lets chat()
+    fall through to the next route once instead of billing MAX_ATTEMPTS
+    generations per route for an answer already known to be unusable.
     """
+
+
+class _TruncatedCompletion(_DeterministicRefusal):
+    """Deterministic finish_reason=length refusal (#995, #1542)."""
+
+
+class _EmptyCompletion(_DeterministicRefusal):
+    """Deterministic empty/whitespace completion refusal (#1539, #2417)."""
 
 
 def _route_attempts(route: Route, settings: Settings) -> int:
@@ -493,12 +499,13 @@ def _call_route(
                 if not content.strip():
                     # #1539: an empty/whitespace completion is not a review;
                     # refuse it so it can never be cached as a valid answer.
-                    raise RuntimeError(
+                    # #2417: deterministic — never retried on this route.
+                    raise _EmptyCompletion(
                         "completion is empty; refusing empty legacy response"
                     )
                 return content
-            except _TruncatedCompletion:
-                # #1542: deterministic refusal — never retried on this route.
+            except _DeterministicRefusal:
+                # #1542/#2417: deterministic refusal — never retried here.
                 raise
             except Exception as e:  # noqa: BLE001 — transient provider errors, retried
                 last_err = e

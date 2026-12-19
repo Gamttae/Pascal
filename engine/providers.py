@@ -1240,13 +1240,26 @@ def _serialized_prompt_bound(messages: list[dict], route_label: str) -> int:
             f"{route_label} pricing requires non-empty chat messages"
         )
     try:
-        encoded = json.dumps(
+        # #2479: serialize as raw UTF-8 (like _prompt_json_dumps), not
+        # ensure_ascii=True: escaping every CJK/emoji character (\uXXXX,
+        # 6-12 ASCII bytes each) over-reserved 6x and refused ordinary
+        # CJK prompts as over the context. Lone surrogates cannot encode
+        # as UTF-8, so they are replaced with U+FFFD (3 bytes, matching
+        # _prompt_json_dumps) rather than blowing up the bound.
+        text = json.dumps(
             messages,
             sort_keys=True,
             separators=(",", ":"),
-            ensure_ascii=True,
+            ensure_ascii=False,
             allow_nan=False,
-        ).encode("utf-8")
+        )
+        try:
+            encoded = text.encode("utf-8")
+        except UnicodeEncodeError:
+            text = "".join(
+                "\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text
+            )
+            encoded = text.encode("utf-8")
     except (TypeError, ValueError, RecursionError) as exc:
         # RecursionError (#1044): deeply nested messages make json.dumps
         # recurse past the limit; that is a RuntimeError, not caught by

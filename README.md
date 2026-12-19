@@ -89,9 +89,13 @@ docker run -d --restart unless-stopped \
   -e REVIEW_LOCAL_BASE_URL=http://host.docker.internal:8080/v1 \
   -v /host/path/to/key.pem:/app/private-key.pem:ro \
   -v pascal-data:/app/data \
-  -p 8765:8765 \
+  -p 127.0.0.1:8765:8765 \
   pascal
 ```
+
+The port is published to host loopback only, matching the co-located
+TLS reverse-proxy topology documented below; widen to `-p 8765:8765`
+only when the proxy is not co-located.
 
 ## GitHub App Setup (detailed)
 

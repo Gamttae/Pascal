@@ -1010,6 +1010,17 @@ def test_readme_docker_example_has_restart_policy_1555():
     assert "docker run -d --restart unless-stopped" in text
 
 
+def test_readme_docker_example_publishes_webhook_to_loopback_only_1556():
+    """Regression #1556: the docker example published 8765 on all host
+    interfaces, contradicting the documented co-located TLS proxy
+    topology. It must publish to 127.0.0.1."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+    assert "  -p 127.0.0.1:8765:8765 \\" in text
+    assert "  -p 8765:8765 \\" not in text
+
+
 def test_readme_config_table_lists_live_delivery_vars():
     """Regression #811: the README Configuration table omitted nine
     live vars — the GitHub App creds, provider keys, PASCAL_PLATFORM,

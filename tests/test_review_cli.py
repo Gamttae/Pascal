@@ -1619,6 +1619,32 @@ def test_run_check_command_small_both_streams_preserved():
     assert "ERRSMALL" in output
 
 
+def test_apply_suggestions_skips_target_removed_before_mode_check_2402(
+    tmp_path, monkeypatch
+):
+    """Regression #2402: a target deleted between read and the
+    writability stat raised FileNotFoundError out of _load instead of
+    skipping the candidate."""
+    from pathlib import Path
+
+    (tmp_path / "a.py").write_text("x = 1\ny = 2\n")
+    target = (tmp_path / "a.py").resolve()
+    orig_stat = Path.stat
+    calls = []
+
+    def fake_stat(self, *args, **kwargs):
+        if self == target and kwargs.get("follow_symlinks", True):
+            calls.append(self)
+            if len(calls) >= 4:
+                raise FileNotFoundError("gone between read and mode check")
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    comment = _comment(path="a.py", line=2, title="fix", suggestion="y = 9")
+    assert cli.apply_suggestions([comment], tmp_path, allowed_paths={"a.py"}) == []
+    assert (tmp_path / "a.py").read_text() == "x = 1\ny = 2\n"
+
+
 def test_apply_suggestions_skips_huge_int_confidence(tmp_path):
     """Regression #2315: huge-int confidence (e.g. 10**400) must be skipped
     rather than crashing apply_suggestions with OverflowError."""

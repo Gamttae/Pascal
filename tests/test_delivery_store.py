@@ -2552,6 +2552,15 @@ def test_prune_retention_huge_int_now_is_value_error_not_overflow(tmp_path):
         store.prune_retention(max_age_seconds=1.0, now=10**400)
 
 
+def test_prune_retention_rejects_non_finite_cutoff(tmp_path):
+    """Regression #1405: now and max_age_seconds are each finite, but
+    their difference can overflow to -inf. That cutoff silently deleted
+    nothing; it must raise the documented ValueError instead."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    with pytest.raises(ValueError, match="cutoff"):
+        store.prune_retention(max_age_seconds=1e308, now=-1e308)
+
+
 def test_ambiguous_post_can_be_blocked_without_becoming_retryable(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     job = _enqueue(store)

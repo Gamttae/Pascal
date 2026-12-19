@@ -4323,6 +4323,12 @@ class DeliveryStore:
         if not math.isfinite(current):
             raise ValueError("now must be finite")
         cutoff = current - float(max_age_seconds)
+        # #1405: extreme finite inputs (e.g. now=-1e308, age=1e308) make
+        # the difference -inf; an unrepresentable cutoff silently kept
+        # rows the window should delete. Refuse it like the other
+        # arithmetic guards.
+        if not math.isfinite(cutoff):
+            raise ValueError("retention cutoff must be finite")
         placeholders = ", ".join("?" for _ in _TERMINAL_JOB_STATES)
         with closing(self._connect()) as conn:
             deliveries = conn.execute(

@@ -39,7 +39,7 @@ from engine.prompt import PROMPT_VERSION
 
 from .github import MAX_CONTENT_BYTES, _NoRedirectHandler, _read_bounded
 from .platform import PageBoundExceeded
-from .store import DeliveryConflict
+from .store import RESERVED_DELIVERY_PREFIXES, DeliveryConflict
 from .webhook import MAX_BODY_BYTES
 
 logger = logging.getLogger(__name__)
@@ -833,6 +833,11 @@ def handle_gitlab_webhook(headers, body: bytes, secret: str, store) -> tuple[int
     # with no X-Gitlab-Event-UUID still refuses (400) before enqueue.
     if delivery_id == "unknown":
         return 400, {"status": "missing_delivery_id"}
+    if delivery_id.startswith(RESERVED_DELIVERY_PREFIXES):
+        # #2234: the UUID header is caller-controlled; never let it
+        # impersonate internal reconcile:/command:/takeover: deliveries.
+        logger.warning("gitlab webhook %s rejected: invalid_delivery_id", delivery_id)
+        return 400, {"status": "invalid_delivery_id"}
     project = payload.get("project")
     diff_refs = (
         attrs.get("diff_refs") if isinstance(attrs.get("diff_refs"), dict) else {}

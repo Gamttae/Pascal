@@ -45,6 +45,10 @@ WORKER_HEARTBEAT_STALE_AFTER_S = 60.0
 RESURRECTION_ORPHAN_MIN_AGE_S = 3600.0
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+# Internal delivery-id namespaces. External webhook intake rejects these
+# so a caller-controlled header cannot impersonate reconcile/command/
+# takeover deliveries (#2234).
+RESERVED_DELIVERY_PREFIXES = ("reconcile:", "command:", "takeover:")
 
 # #1793: known_repos() aggregation query, kept as a module constant so
 # the covering-index regression test explains the REAL production query

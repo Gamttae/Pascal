@@ -2073,3 +2073,17 @@ def test_fetch_diff_ignores_repo_textconv_and_ext_diff_drivers(tmp_path):
     diff = cli.fetch_diff(cwd=str(tmp_path))
     assert "second-FIXED" in diff
     assert not marker.exists()
+
+
+def test_main_fix_rejects_empty_check_command_at_parse_time_1432(monkeypatch, capsys):
+    """Regression #1432: --check-command "" was falsy in _run_fix_loop,
+    so the verification gate was silently skipped and the loop could
+    exit 0. An explicit empty command must be a parse error (exit 2)
+    before any review/apply work."""
+    called = []
+    monkeypatch.setattr(cli, "_run_fix_loop", lambda args: called.append(args) or 0)
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["--fix", "--check-command", ""])
+    assert excinfo.value.code == 2
+    assert "non-empty" in capsys.readouterr().err
+    assert called == []

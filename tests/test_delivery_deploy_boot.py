@@ -112,9 +112,52 @@ def test_dockerfile_runs_nonroot_with_deps_split():
     )
     assert "pytest" not in (REPO_ROOT / "requirements.txt").read_text()
     assert "pytest" in (REPO_ROOT / "requirements-dev.txt").read_text()
-    # httpx2 is likewise test-only (#112): fakes in test_budgeted_client.
-    assert "httpx2" not in (REPO_ROOT / "requirements.txt").read_text()
+    # httpx2 has no direct runtime pin: it is a test fake provider
+    # (test_budgeted_client). It still reaches the runtime image
+    # transitively via openai 3.x's SDK-3 transport (#1656).
+    runtime_reqs = (REPO_ROOT / "requirements.txt").read_text()
+    assert "httpx2" not in runtime_reqs
     assert "httpx2" in (REPO_ROOT / "requirements-dev.txt").read_text()
+    # #1656: every direct runtime requirement must carry a next-major
+    # upper bound so a breaking major cannot enter the image silently.
+    req_lines = [
+        line.strip()
+        for line in runtime_reqs.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert req_lines
+
+    def _specifier_parts(line: str) -> list[str]:
+        # Strip any inline comment and environment marker, then split the
+        # requirement specifier on commas: a marker like
+        # `; python_version<"3.12"` or a trailing `# ...<...` comment must
+        # not satisfy (or defeat) the upper-bound check.
+        spec = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if " @ " in spec:
+            return []
+        name = spec
+        for sep in ("==", ">=", "<=", "!=", "~=", ">", "<"):
+            name = name.split(sep, 1)[0]
+        rest = spec[len(name) :]
+        return [name.strip()] + [
+            part.strip() for part in rest.split(",") if part.strip()
+        ]
+
+    for line in req_lines:
+        parts = _specifier_parts(line)
+        assert parts, f"unparseable runtime requirement: {line}"
+        assert any(
+            part.startswith("<") and not part.startswith("<=") for part in parts[1:]
+        ), f"runtime dependency lacks an upper bound: {line}"
+    openai_specs = [
+        _specifier_parts(line) for line in req_lines if line.startswith("openai")
+    ]
+    assert len(openai_specs) == 1
+    assert openai_specs[0][0] == "openai"
+    assert (
+        any(part.startswith(">=") for part in openai_specs[0][1:])
+        and "<4" in openai_specs[0][1:]
+    )
 
 
 def _dockerignore_ignored(path: str, patterns: list[str]) -> bool:

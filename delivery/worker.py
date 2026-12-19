@@ -902,6 +902,7 @@ class DeliveryWorker:
             daemon=True,
         )
         renewal.start()
+        self._retry_shorten_pending = False
         try:
             result = self._run_claimed(claim, current)
             handle_claim = getattr(self, "_handle_claim", None)
@@ -930,6 +931,13 @@ class DeliveryWorker:
             stop_renewal.handle_depth = 0
             stop_renewal.set()
             renewal.join(timeout=1)
+        if self._retry_shorten_pending:
+            self._retry_shorten_pending = False
+            # #2228: shorten only after the renewal thread has stopped,
+            # so an in-flight renewal cannot overwrite the retry backoff
+            # back to the full lease.
+            if isinstance(result, dict) and result.get("status") == "retry_later":
+                self._shorten_lease(claim, current)
         if isinstance(result, dict) and result.get("status") == "blocked":
             reason = result.get("reason")
             detail = reason if isinstance(reason, str) and reason else "unknown"
@@ -1715,7 +1723,9 @@ class DeliveryWorker:
             logger.warning(
                 "review job %s deferred (%s)", claim.job_id, type(exc).__name__
             )
-            self._shorten_lease(claim, current)
+            # #2228: the renewal thread is still running here; run_once
+            # shortens the lease after stopping and joining it.
+            self._retry_shorten_pending = True
             return {"job_id": claim.job_id, "status": "retry_later"}
 
     def _shorten_lease(self, claim: JobClaim, now: float) -> None:

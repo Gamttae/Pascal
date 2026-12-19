@@ -1049,9 +1049,7 @@ def test_batch_call_rejects_string_provider_only(tmp_path, monkeypatch):
     before any submit; a real list still submits the pin intact
     (control). (Mutation-verified: dropping the guard re-fails
     this test with the char-split pin; nothing is submitted.)"""
-    import os
-
-    os.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)
     fake = _install(monkeypatch, [_submitted(), _completed("k1")])
     with pytest.raises(TypeError, match="provider_only"):
         batch.call(

@@ -1869,6 +1869,39 @@ def test_shorten_lease_waits_past_join_timeout_2228(tmp_path, monkeypatch):
     assert 0.4 <= remaining <= 0.6, remaining
 
 
+def test_shorten_lease_bounded_wait_if_renewal_stuck_2228(tmp_path, monkeypatch):
+    """Regression #2228 review: if the renewal lock cannot be acquired in
+    bounded time, run_once must not hang and must leave the full lease."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    monkeypatch.setattr(
+        "delivery.worker.review_pr",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("transient")),
+    )
+    monkeypatch.setattr(worker_module, "_RETRY_SHORTEN_LOCK_WAIT_S", 0.05)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="1.00",
+        max_completion_tokens=100,
+        dry_run=True,
+        lease_seconds=1800,
+    )
+    assert worker._lease_write_lock.acquire(timeout=0.1)
+    try:
+        result = worker.run_once(worker_id="test")
+    finally:
+        worker._lease_write_lock.release()
+    assert result is not None and result["status"] == "retry_later"
+    with sqlite3.connect(store.path) as conn:
+        lease_until, updated_at = conn.execute(
+            "SELECT lease_until, updated_at FROM review_jobs WHERE job_id = ?",
+            (job.job_id,),
+        ).fetchone()
+    assert lease_until - updated_at > 1000
+
+
 def test_retry_backoff_clamps_a_stale_now_to_the_wall_clock(tmp_path):
     """Regression #1219 review: a `now` behind the wall clock must not set
     lease_until in the past and skip the backoff into a tight loop."""

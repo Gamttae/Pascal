@@ -145,6 +145,9 @@ _DEFAULT_LEASE_S = 1800.0
 # worker that knows an attempt failed should not leave the job
 # unclaimable for the full lease.
 _RETRY_DELAYS_S = (60.0, 300.0, 900.0, 1800.0)
+# Bound run_once's wait for an in-flight renewal write before shortening
+# the retry lease (#2228); if it doesn't finish, leave the full lease.
+_RETRY_SHORTEN_LOCK_WAIT_S = 2.0
 # #977: sane magnitude ceilings for the spend/token guardrails.
 # 1e308-ish budget: far above any plausible per-review cap, far below
 # Decimal overflow magnitudes like 1e999 that silently never bind.
@@ -942,8 +945,20 @@ class DeliveryWorker:
             # before shortening; the renewal rechecks stop under this
             # lock and cannot start another update afterwards.
             if isinstance(result, dict) and result.get("status") == "retry_later":
-                with self._lease_write_lock:
-                    self._shorten_lease(claim, current)
+                if self._lease_write_lock.acquire(timeout=_RETRY_SHORTEN_LOCK_WAIT_S):
+                    try:
+                        self._shorten_lease(claim, current)
+                    finally:
+                        self._lease_write_lock.release()
+                else:
+                    # A renewal stuck in a SQLite write must not hang the
+                    # worker loop; leaving the full lease is safe (the
+                    # claim scan recovers it after expiry).
+                    logger.warning(
+                        "retry scheduling skipped for job %s: "
+                        "lease renewal still in progress",
+                        claim.job_id,
+                    )
         if isinstance(result, dict) and result.get("status") == "blocked":
             reason = result.get("reason")
             detail = reason if isinstance(reason, str) and reason else "unknown"

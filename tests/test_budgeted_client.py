@@ -4480,6 +4480,48 @@ def test_review_budget_reserve_refuses_non_finite_or_negative_maximum_charge():
     assert ledger.calls == [Decimal("0"), Decimal("1.5")]
 
 
+def test_review_budget_settle_refuses_non_finite_or_negative_charge_1282():
+    """Regression #1282: ReviewBudget.settle validates actual_charge like
+    reserve (finite, non-negative, numeric) before touching the ledger;
+    NaN/Infinity/negative/non-numeric/bool charges raise ValueError and
+    settle_attempt is never called."""
+
+    class _StubLedger:
+        def __init__(self):
+            self.calls: list[Decimal] = []
+
+        def settle_attempt(self, job_id, attempt_id, actual_usd, *, details):
+            self.calls.append(actual_usd)
+            return True
+
+    ledger = _StubLedger()
+    budget = ReviewBudget(ledger=ledger, job_id="job-1", max_completion_tokens=100)
+    for bad in (
+        Decimal("-5"),
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+        float("nan"),
+        float("inf"),
+        -1,
+        -0.5,
+        "abc",
+        None,
+        True,
+        False,
+    ):
+        with pytest.raises(
+            ValueError, match="actual_charge must be a finite non-negative amount"
+        ):
+            budget.settle("attempt-1", bad, details={})
+    assert ledger.calls == []
+    # Control: finite non-negative numeric charges still settle.
+    assert budget.settle("attempt-2", Decimal("0"), details={}) is True
+    assert budget.settle("attempt-3", Decimal("1.5"), details={}) is True
+    assert budget.settle("attempt-4", 2, details={}) is True
+    assert ledger.calls == [Decimal("0"), Decimal("1.5"), Decimal("2")]
+
+
 class _CorruptDetailsLedger:
     """Ledger double returning raw (unsanitized) persisted details.
 

@@ -156,6 +156,17 @@ class ReviewBudget:
         The store's exception type is matched by name to keep the
         engine layer free of store imports; only the post-commit
         overrun message is translated."""
+        # #1282: validate the charge at the engine boundary just like
+        # reserve(): NaN/Infinity/negative/non-numeric/bool values must
+        # never reach the ledger (a NaN comparison settles as clean).
+        try:
+            amount = Decimal(str(actual_charge))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError(
+                "actual_charge must be a finite non-negative amount"
+            ) from exc
+        if not amount.is_finite() or amount < 0:
+            raise ValueError("actual_charge must be a finite non-negative amount")
         try:
             return self.ledger.settle_attempt(
                 self.job_id, attempt_id, actual_charge, details=details

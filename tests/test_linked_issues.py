@@ -580,3 +580,14 @@ def test_fetch_linked_issues_multibyte_shrink_terminates_2094():
             assert fetched and fetched[0]["title"]
         for entry in fetched:
             assert _utf8_len(json.dumps(entry, ensure_ascii=False)) <= total_chars
+
+
+def test_parse_linked_issue_numbers_ignores_html_comments_1418():
+    """Regression #1418: Closes #N inside an HTML comment (PR-template
+    boilerplate, non-rendered) was parsed, fetched, and injected into
+    the prompt ahead of real references."""
+    assert parse_linked_issue_numbers("<!-- Closes #5 -->") == []
+    assert parse_linked_issue_numbers(
+        "<!-- template: Closes #123 -->\nReal fix. Closes #9"
+    ) == [9]
+    assert parse_linked_issue_numbers("<!--\nFixes #44\n-->Closes #3") == [3]

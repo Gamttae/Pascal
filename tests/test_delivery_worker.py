@@ -2004,6 +2004,40 @@ def test_post_preflight_retry_later_shortens_lease_2237(tmp_path):
     assert second is not None
 
 
+def test_recoverable_spend_unsettled_retry_later_shortens_lease_2250(
+    tmp_path, monkeypatch
+):
+    """Regression #2250: a recoverable SpendAttemptUnsettled retry_later
+    must use the retry backoff instead of holding the full lease."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    store.set_review_budget(job.job_id, "0.01")
+    assert store.reserve_attempt(job.job_id, "amb", "0.001")
+    store.record_attempt_response(
+        job.job_id,
+        "amb",
+        {"generation_id": "g-amb", "response_content": "journalled"},
+    )
+
+    def boom(_pr, _settings, *, budget):
+        raise SpendAttemptUnsettled("request may have been accepted")
+
+    monkeypatch.setattr("delivery.worker.review_pr", boom)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        lease_seconds=1800,
+    )
+    start = time.time()
+    first = worker.run_once(worker_id="test", now=start)
+    assert first is not None and first["status"] == "retry_later"
+    second = worker.run_once(worker_id="test", now=start + 61)
+    assert second is not None
+
+
 def test_hold_outage_retry_later_shortens_lease_2237(tmp_path, monkeypatch):
     """Regression #2237: the _run_held retry_later when the hold never
     retired must also shorten the lease to the retry backoff."""

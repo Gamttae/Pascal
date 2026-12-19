@@ -328,3 +328,20 @@ setTimeout(() => {
     assert data["threw"] is None
     assert data["text"] == "Press Ctrl+C/Cmd+C"
     assert data["taValue"] == "cmd-text"
+
+
+def test_theme_color_meta_matches_light_and_dark_schemes_1560():
+    """Regression #1560: the page ships a light default scheme with a
+    dark media override, but declared only the dark theme-color, tinting
+    mobile browser chrome wrong for light visitors. Both schemes must
+    have a media-scoped theme-color matching their --bg token."""
+    html = PAGE.read_text(encoding="utf-8")
+    assert (
+        '<meta name="theme-color" content="#f4f8fa" '
+        'media="(prefers-color-scheme: light)">' in html
+    )
+    assert (
+        '<meta name="theme-color" content="#050816" '
+        'media="(prefers-color-scheme: dark)">' in html
+    )
+    assert '<meta name="theme-color" content="#050816">' not in html

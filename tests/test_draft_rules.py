@@ -356,3 +356,29 @@ def test_draft_rules_refuses_same_run_slug_collision_and_uses_long_digest_1430(
     assert rc == 1
     assert "collision" in capsys.readouterr().err
     assert len(list(out_dir.glob("*.md"))) == 1
+
+
+def test_finding_clusters_tolerates_corrupt_created_at_1387(tmp_path):
+    """Regression #1387: a posted job with a TEXT created_at crashed the
+    >= comparison with raw TypeError and could leak a text last_seen."""
+    import sqlite3
+
+    db_path = _seed(tmp_path)
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute(
+        "SELECT job_id, created_at FROM review_jobs WHERE created_at IS NOT NULL "
+        "ORDER BY created_at"
+    ).fetchall()
+    # Corrupt all but the newest row's timestamp with garbage text.
+    for job_id, _ in rows[:-1]:
+        conn.execute(
+            "UPDATE review_jobs SET created_at = 'garbage' WHERE job_id = ?",
+            (job_id,),
+        )
+    conn.commit()
+    conn.close()
+    store = DeliveryStore(db_path, read_only=True)
+    clusters = store.finding_clusters(repo="owner/repo", min_occurrences=3)
+    assert len(clusters) == 1
+    assert isinstance(clusters[0]["last_seen"], float)
+    assert clusters[0]["occurrences"] == 3

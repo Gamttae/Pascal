@@ -878,6 +878,29 @@ def test_select_target_picks_cheapest_across_models(monkeypatch):
     ) == ("m/cheap", "C", 0.0000001)
 
 
+def test_select_target_generator_allowed_providers_not_consumed_2492(monkeypatch):
+    """Regression #2492: a generator allowlist was consumed by the first
+    model, so later models saw an empty iterator and failed open to a
+    disallowed (cheaper) provider."""
+    monkeypatch.setattr(
+        providers,
+        "fetch_endpoints",
+        _catalog(
+            {
+                "m/one": [_ep("Allowed", "0.000001", "0.000001")],
+                "m/two": [_ep("Blocked", "0.00000001", "0.00000001")],
+            }
+        ),
+    )
+    allowed = (p for p in ["allowed"])
+    assert providers.select_target(
+        "https://openrouter.ai/api/v1",
+        ["m/one", "m/two"],
+        "k",
+        allowed_providers=allowed,
+    ) == ("m/one", "Allowed", 0.000001)
+
+
 def test_select_target_free_wins_by_reported_price(monkeypatch):
     """A quietly-free model wins by its reported 0 price, never by slug."""
     monkeypatch.setattr(

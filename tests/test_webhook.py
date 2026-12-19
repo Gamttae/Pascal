@@ -510,6 +510,59 @@ def test_valid_signature_with_malformed_json_is_bad_request(tmp_path):
     assert body["status"] == "invalid_json"
 
 
+def test_valid_signature_with_deep_json_or_huge_int_is_bad_request_1288(
+    tmp_path, monkeypatch
+):
+    """Regression #1288: RecursionError from deeply nested JSON and
+    ValueError from an over-long integer are invalid_json 400s, not 500s.
+
+    CPython 3.12.16+ decodes deep nesting iteratively, so the RecursionError
+    shape is injected (as in the GitLab twin test); the huge-int shape is
+    exercised for real under the minimum digit limit.
+    """
+    import sys
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    old_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        raw = b'{"n": ' + b"9" * 5000 + b"}"
+        signature = hmac.new(SECRET.encode(), raw, hashlib.sha256).hexdigest()
+        status, body = handle_webhook(
+            {
+                "X-GitHub-Event": "pull_request",
+                "X-GitHub-Delivery": "d-1288-int",
+                "X-Hub-Signature-256": f"sha256={signature}",
+            },
+            raw,
+            SECRET,
+            store,
+        )
+        assert status == 400
+        assert body["status"] == "invalid_json"
+    finally:
+        sys.set_int_max_str_digits(old_limit)
+
+    def raise_recursion(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(json, "loads", raise_recursion)
+    raw = b"[" * 5000 + b"]" * 5000
+    signature = hmac.new(SECRET.encode(), raw, hashlib.sha256).hexdigest()
+    status, body = handle_webhook(
+        {
+            "X-GitHub-Event": "pull_request",
+            "X-GitHub-Delivery": "d-1288-deep",
+            "X-Hub-Signature-256": f"sha256={signature}",
+        },
+        raw,
+        SECRET,
+        store,
+    )
+    assert status == 400
+    assert body["status"] == "invalid_json"
+
+
 def test_whitespace_delivery_id_is_rejected_1565(tmp_path):
     """Regression #1565: a whitespace-only X-GitHub-Delivery id passed the
     missing-id check and collided on the store dedupe key, dropping distinct

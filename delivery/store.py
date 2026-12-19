@@ -4499,18 +4499,28 @@ class DeliveryStore:
         if not isinstance(prompt_version, str) or not prompt_version:
             raise ValueError("prompt_version must be a non-empty string")
         with closing(self._connect()) as conn:
-            versions = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT DISTINCT j.prompt_version FROM review_jobs j "
-                    "JOIN review_results r ON r.job_id = j.job_id "
-                    "WHERE j.repo = ? AND j.number = ? AND j.head_sha = ? "
-                    "AND r.state = 'posted' "
-                    "AND typeof(r.created_at) IN ('integer', 'real') "
-                    "AND r.created_at > -9e999 AND r.created_at < 9e999",
-                    (repo, number, head_sha),
-                ).fetchall()
-            }
+            rows = conn.execute(
+                "SELECT j.prompt_version, r.result_json FROM review_jobs j "
+                "JOIN review_results r ON r.job_id = j.job_id "
+                "WHERE j.repo = ? AND j.number = ? AND j.head_sha = ? "
+                "AND r.state = 'posted' "
+                "AND typeof(r.created_at) IN ('integer', 'real') "
+                "AND r.created_at > -9e999 AND r.created_at < 9e999",
+                (repo, number, head_sha),
+            ).fetchall()
+        versions = set()
+        for job_version, result_json in rows:
+            # #2403: the row may carry the PROMPT_VERSION sentinel while
+            # the worker actually executed the configured version; the
+            # stored result records the executed prompt_version. Fall
+            # back to the job stamp for legacy results without it.
+            result = _loads_result_json(result_json)
+            executed = (
+                result.get("prompt_version") if isinstance(result, dict) else None
+            )
+            if not isinstance(executed, str) or not executed:
+                executed = job_version
+            versions.add(executed)
         return bool(versions) and prompt_version not in versions
 
     def recent_posted_numbers(self, repo: str, *, limit: int) -> list[int]:

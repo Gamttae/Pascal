@@ -15,6 +15,7 @@ from delivery.store import (
     SpendSettlementConflict,
     UnresolvedSpendAttempt,
 )
+from engine.prompt import PROMPT_VERSION
 
 
 def _enqueue(
@@ -6359,6 +6360,32 @@ def test_parse_reconcile_head_key_rejects_non_ascii_digits(tmp_path):
     # Digest ids and foreign shapes still stay out.
     assert _parse_reconcile_head_key("delivery-1") is None
     assert _parse_reconcile_head_key("reconcile:owner/repo#17:notasha:v16") is None
+
+
+def test_has_other_prompt_version_jobs_reads_executed_result_version_2403(tmp_path):
+    """Regression #2403: a sentinel-stamped job executed under the
+    configured prompt version recorded it only in the result; the
+    reconcile check must see the executed version, not the sentinel."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    sha = "b" * 40
+    job = store.enqueue_review(
+        delivery_id="d1",
+        payload_sha256="a" * 64,
+        repo="o/r",
+        number=1,
+        head_sha=sha,
+        installation_id=1,
+        prompt_version=PROMPT_VERSION,
+        pass_mode="single",
+    )
+    store.save_review_result(
+        job.job_id, "m", {"comments": [], "prompt_version": "v15"}, state="ready"
+    )
+    store.begin_review_post(job.job_id, "m")
+    store.mark_review_posted(job.job_id, "m", 5)
+    assert store.has_other_prompt_version_jobs("o/r", 1, sha, "v15") is False
+    assert store.has_other_prompt_version_jobs("o/r", 1, sha, "v16") is True
+    assert store.has_other_prompt_version_jobs("o/r", 1, sha, PROMPT_VERSION) is True
 
 
 def test_has_other_prompt_version_jobs_validates_arguments(tmp_path):

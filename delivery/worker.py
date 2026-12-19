@@ -2276,7 +2276,12 @@ class DeliveryWorker:
         # incarnation is retired. Ordering matters: a takeover claimed
         # the moment the row is blocked could enter the claim scan while
         # this row still holds the tuple and be spawned away instead.
-        self._enqueue_follow_up(_follow_from(claim), "attempt_hold")
+        # #2196: the replacement must be born ramp-held — an unstamped
+        # row (received_at NULL) is claimable immediately while the
+        # abandoned provider send and its reservation may still be live.
+        self._enqueue_follow_up(
+            _follow_from(claim, first_seen=time.time()), "attempt_hold"
+        )
         # The claim scan drops a `processing` row whose lease_until is in
         # the past, and a renewal that was already lost would otherwise
         # race the hold: restamp before retiring. The stamp only extends

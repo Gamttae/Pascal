@@ -2669,6 +2669,21 @@ def test_attempt_hold_blocks_the_incarnation_and_offers_the_head(tmp_path, monke
         ).fetchone()[0]
     assert state == "blocked"
     assert takeover and takeover[0][0] == "a" * 40
+    # #2196: the attempt-hold takeover must carry a ramp stamp so a
+    # second worker cannot claim it while the abandoned send/reservation
+    # is still live.
+    assert takeover[0][2] is not None, "attempt-hold takeover has no ramp stamp"
+    assert takeover[0][2] > 1_000_000_000, "takeover stamped with epoch sentinel"
+    assert takeover[0][1] == "queued"
+    now_claim = _time.time()
+    assert (
+        store.claim_next(
+            worker_id="other",
+            now=now_claim,
+            takeover_not_before=now_claim - 60.0,
+        )
+        is None
+    )
     # The takeover does not outbid the ledger: the reservation stays
     # exactly where the sweep will price it as an orphan.
     assert attempt == "reserved"

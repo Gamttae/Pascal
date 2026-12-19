@@ -843,12 +843,31 @@ def create_server(
                 return
             self._send(200, {"status": "ok", "model": model, "restart_required": True})
 
+        def _reject_ambiguous_framing(self) -> bool:
+            """RFC 7230 §3.3.3: Transfer-Encoding + Content-Length -> 400+close.
+
+            #1510: an intermediary honoring TE and this origin honoring CL
+            disagree on the body boundary (request-smuggling desync).
+            """
+            if (
+                self.headers.get("Transfer-Encoding") is not None
+                and self.headers.get("Content-Length") is not None
+            ):
+                self.close_connection = True
+                self._send(400, {"status": "ambiguous_framing"})
+                return True
+            return False
+
         def do_POST(self) -> None:
             if self.path == "/api/backup-model":
+                if self._reject_ambiguous_framing():
+                    return
                 self._handle_backup_model()
                 return
             if self.path != WEBHOOK_PATH:
                 self._send(404, {"status": "not_found"})
+                return
+            if self._reject_ambiguous_framing():
                 return
             raw_length = self.headers.get("Content-Length")
             if raw_length is None:

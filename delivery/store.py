@@ -4992,7 +4992,8 @@ class DeliveryStore:
         with closing(self._connect()) as conn:
             conn.execute(
                 "INSERT INTO worker_heartbeats (worker_id, last_seen) VALUES (?, ?) "
-                "ON CONFLICT(worker_id) DO UPDATE SET last_seen = excluded.last_seen",
+                "ON CONFLICT(worker_id) DO UPDATE SET "
+                "last_seen = MAX(last_seen, excluded.last_seen)",
                 (worker_id, current),
             )
             conn.commit()

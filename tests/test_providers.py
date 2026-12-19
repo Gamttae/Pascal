@@ -1996,6 +1996,49 @@ def test_maximum_charge_rejects_non_positive_tokens():
     assert bounds.maximum_charge(500) == Decimal("2.000000")
 
 
+def test_provider_cost_bounds_validates_fields_at_construction_1262():
+    """Regression #1262: negative/NaN/bool rates and token bounds must be
+    rejected with ValueError at construction, not yield garbage charges or
+    raw TypeError/InvalidOperation in the money path."""
+    from decimal import Decimal
+
+    from engine.providers import ProviderCostBounds
+
+    def mk(**kw):
+        base = dict(
+            prompt_rate=Decimal("0.001"),
+            completion_rate=Decimal("0.001"),
+            max_prompt_tokens=100,
+            price_policy_id="p",
+            quantization="q",
+        )
+        base.update(kw)
+        return ProviderCostBounds(**base)
+
+    # Control: valid bound constructs and prices.
+    assert mk().maximum_charge(10) == Decimal("0.110000")
+    for bad in (
+        dict(prompt_rate=Decimal("-1"), completion_rate=Decimal("0")),
+        dict(prompt_rate=Decimal("NaN"), completion_rate=Decimal("0")),
+        dict(prompt_rate=Decimal("Infinity"), completion_rate=Decimal("0")),
+        dict(prompt_rate=True, completion_rate=Decimal("0")),
+        dict(prompt_rate=0.001, completion_rate=0.001),
+        dict(max_prompt_tokens=True),
+        dict(max_prompt_tokens=0),
+        dict(max_prompt_tokens=100.5),
+        dict(max_prompt_tokens="100"),
+        dict(high_context_threshold=-1),
+        dict(high_context_threshold=True),
+        dict(high_context_prompt_multiplier=Decimal("Infinity")),
+        dict(high_context_completion_multiplier=Decimal("-2")),
+        dict(reserve_prompt_tokens=-1),
+        dict(reserve_prompt_tokens=True),
+        dict(reserve_prompt_tokens=101),
+    ):
+        with pytest.raises(ValueError):
+            mk(**bad)
+
+
 def test_serialized_prompt_bound_rejects_empty_messages():
     """#906: _serialized_prompt_bound refuses empty/non-list messages
     instead of pricing an empty prompt (which would return a bound

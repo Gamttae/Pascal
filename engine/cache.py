@@ -191,6 +191,15 @@ def cache_key(
         if depth > 100:
             raise UnkeyableMessages("messages are not JSON-keyable: too deeply nested")
         if isinstance(value, dict):
+            # JSON coerces non-string keys to spellings ("1" for 1, "true"
+            # for True, "null" for None, "NaN" for nan), colliding distinct
+            # message structures under one key (#1520). Chat-message JSON
+            # objects always have string keys; mixed-type dicts already
+            # failed closed at json.dumps(sort_keys=True).
+            if any(not isinstance(key, str) for key in value):
+                raise UnkeyableMessages(
+                    "messages are not JSON-keyable: non-string dict key"
+                )
             if id(value) in seen:
                 continue
             seen = seen | {id(value)}

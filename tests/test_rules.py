@@ -978,3 +978,22 @@ def test_parse_repo_config_deeply_nested_toml_yields_defaults():
             return nested_array
 
     assert fetch_repo_config(FakeGitHub(), "o/r", "a" * 40, 1) == RepoConfig()
+
+
+def test_parse_repo_config_preserves_glob_and_context_edge_spaces_1531():
+    """Regression #1531: skip_paths/context_files are path globs, not
+    labels — edge spaces significant in filenames must survive parsing,
+    while all-whitespace junk is still dropped and labels still strip."""
+    toml = (
+        'skip_paths = ["foo.py ", " bar.py", "   ", "ok.py"]\n'
+        'skip_labels = [" generated ", "bug"]\n'
+        'context_files = [" docs/api.md", "docs/other.md ", "@file:openapi.yaml"]\n'
+    )
+    config = parse_repo_config(toml)
+    assert config.skip_paths == ("foo.py ", " bar.py", "ok.py")
+    assert config.skip_labels == ("generated", "bug")
+    assert config.context_files == (
+        " docs/api.md",
+        "docs/other.md ",
+        "openapi.yaml",
+    )

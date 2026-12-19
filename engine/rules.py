@@ -206,15 +206,20 @@ class Rule:
         return entry
 
 
-def _clean_str_list(value: object, cap: int) -> tuple[str, ...]:
+def _clean_str_list(value: object, cap: int, *, strip: bool = True) -> tuple[str, ...]:
     if not isinstance(value, list):
         return ()
     # Strip, drop junk, then dedup (first occurrence wins) BEFORE the
     # cap slice: duplicates must not evict distinct valid trailing
     # entries from the bounded list (#1007, mirroring _clean_linked_repos).
-    cleaned = dict.fromkeys(
-        v.strip() for v in value if isinstance(v, str) and v.strip()
+    # Path globs pass strip=False: TOML preserves edge spaces in legal
+    # filenames, so trimming silently retargets a skip/context path (#1531).
+    items = (
+        (v.strip() for v in value if isinstance(v, str) and v.strip())
+        if strip
+        else (v for v in value if isinstance(v, str) and v.strip())
     )
+    cleaned = dict.fromkeys(items)
     return tuple(list(cleaned)[:cap])
 
 
@@ -272,7 +277,9 @@ def parse_repo_config(text: str | None) -> RepoConfig:
     return RepoConfig(
         min_confidence=min_confidence,
         allow_nits=allow_nits,
-        skip_paths=_clean_str_list(data.get("skip_paths"), _MAX_PATH_GLOBS),
+        skip_paths=_clean_str_list(
+            data.get("skip_paths"), _MAX_PATH_GLOBS, strip=False
+        ),
         skip_labels=_clean_str_list(data.get("skip_labels"), _MAX_LABELS),
         always_review_labels=_clean_str_list(
             data.get("always_review_labels"), _MAX_LABELS
@@ -334,14 +341,12 @@ def _clean_context_files(value: object) -> tuple[str, ...]:
     for raw in value:
         if not isinstance(raw, str):
             continue
-        stripped = raw.strip()
-        if not stripped:
+        if not raw.strip():
             continue
-        path = (
-            stripped[len("@file:") :].strip()
-            if stripped.startswith("@file:")
-            else stripped
-        )
+        # Preserve edge spaces on literal paths (#1531): "_clean_str_list"
+        # and the frontmatter parser both keep them, so a legal filename
+        # with significant leading/trailing space must not be retargeted.
+        path = raw[len("@file:") :].strip() if raw.startswith("@file:") else raw
         if (
             not path
             or path.startswith("/")

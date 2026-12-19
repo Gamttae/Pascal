@@ -25,7 +25,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def _serve(store):
     server = create_server(store=store, secret=SECRET, port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     return server, thread
 
@@ -49,7 +51,9 @@ def test_create_server_padded_secret_matches_stripped_hmac(tmp_path):
 
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     server = create_server(store=store, secret="  webhook-secret-for-tests  ", port=0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     try:
         body = _json.dumps(

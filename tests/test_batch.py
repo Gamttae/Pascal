@@ -181,7 +181,9 @@ def test_http_does_not_forward_credentials_across_redirects():
             pass
 
     destination = ThreadingHTTPServer(("127.0.0.1", 0), DestinationHandler)
-    destination_thread = threading.Thread(target=destination.serve_forever, daemon=True)
+    destination_thread = threading.Thread(
+        target=destination.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     destination_thread.start()
 
     class RedirectHandler(BaseHTTPRequestHandler):
@@ -198,7 +200,9 @@ def test_http_does_not_forward_credentials_across_redirects():
             pass
 
     source = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
-    source_thread = threading.Thread(target=source.serve_forever, daemon=True)
+    source_thread = threading.Thread(
+        target=source.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     source_thread.start()
     try:
         status, _ = batch._http(

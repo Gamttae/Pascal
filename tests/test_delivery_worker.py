@@ -1902,6 +1902,71 @@ def test_shorten_lease_bounded_wait_if_renewal_stuck_2228(tmp_path, monkeypatch)
     assert lease_until - updated_at > 1000
 
 
+def test_post_preflight_retry_later_shortens_lease_2237(tmp_path):
+    """Regression #2237: a retry_later from _deliver's post preflight
+    must use the retry backoff instead of holding the full lease."""
+
+    class FlakyReviews(ConversationalGitHub):
+        fail = True
+
+        def list_reviews(self, repo, number, installation_id):
+            if self.fail:
+                raise URLError("transient review-list failure")
+            return super().list_reviews(repo, number, installation_id)
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _seed_ready_result(store, comments=[], rejected=[])
+    github = FlakyReviews()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=1800,
+    )
+    start = time.time()
+    first = worker.run_once(worker_id="test", now=start)
+    assert first is not None and first["status"] == "retry_later"
+    github.fail = False
+    second = worker.run_once(worker_id="test", now=start + 61)
+    assert second is not None
+
+
+def test_hold_outage_retry_later_shortens_lease_2237(tmp_path, monkeypatch):
+    """Regression #2237: the _run_held retry_later when the hold never
+    retired must also shorten the lease to the retry backoff."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=1800,
+        attempt_hold_s=0.05,
+    )
+
+    def slow_review(_claim, _now):
+        time.sleep(0.2)
+        return {"status": "dry_run"}
+
+    def hold_never_retires(_claim, _hold, _stop, done):
+        time.sleep(0.02)
+        done.set()
+
+    monkeypatch.setattr(worker, "_review", slow_review)
+    monkeypatch.setattr(worker, "_hold_loop", hold_never_retires)
+    start = time.time()
+    first = worker.run_once(worker_id="test", now=start)
+    assert first is not None and first["status"] == "retry_later"
+    assert first["reason"] == "attempt hold did not retire the incarnation"
+    assert worker.run_once(worker_id="test", now=start + 61) is not None
+
+
 def test_retry_backoff_clamps_a_stale_now_to_the_wall_clock(tmp_path):
     """Regression #1219 review: a `now` behind the wall clock must not set
     lease_until in the past and skip the backoff into a tight loop."""

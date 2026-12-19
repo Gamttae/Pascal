@@ -941,3 +941,44 @@ def test_expert_agreement_min_experts_one_dedupes_duplicates_1441():
     q = _c(path="a.py", line=10, title="dup", expert_origin="security", confidence=0.9)
     assert filter_expert_agreement([p, q], min_experts=1) == dedupe([p, q])
     assert len(filter_expert_agreement([p, q], min_experts=1)) == 1
+
+
+def test_passes_gate_enforces_per_category_threshold_1428():
+    """Regression #1428: deleting the per-category threshold block kept
+    the suite green. The category bar applies even when the global
+    min_confidence floor is cleared, and only to its own category."""
+    c = _c(category="correctness", confidence=0.5)
+    assert (
+        passes_gate(
+            c,
+            min_confidence=0.1,
+            allow_nits=True,
+            category_thresholds={"correctness": 0.99},
+        )
+        is False
+    )
+    # Exactly at the bar passes (comparison is strict `<`).
+    assert (
+        passes_gate(
+            _c(category="correctness", confidence=0.99),
+            min_confidence=0.1,
+            allow_nits=True,
+            category_thresholds={"correctness": 0.99},
+        )
+        is True
+    )
+    # A threshold for another category leaves this comment alone.
+    assert (
+        passes_gate(
+            c,
+            min_confidence=0.1,
+            allow_nits=True,
+            category_thresholds={"style": 0.99},
+        )
+        is True
+    )
+    # Empty dict falls back to the global floor only.
+    assert (
+        passes_gate(c, min_confidence=0.1, allow_nits=True, category_thresholds={})
+        is True
+    )

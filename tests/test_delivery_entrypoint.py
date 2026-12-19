@@ -508,6 +508,9 @@ def test_entrypoint_health_timeout_reaps_term_ignoring_server(tmp_path):
     env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
     env["GITHUB_WEBHOOK_PORT"] = str(_free_port())
     env["TERM_GRACE_S"] = "1"
+    # #1563: shrink the health-wait bound (default 30s) instead of
+    # burning a real 30s in every run.
+    env["HEALTH_WAIT_TRIES"] = "3"
 
     proc = subprocess.Popen(
         ["sh", str(ENTRYPOINT)],
@@ -521,17 +524,18 @@ def test_entrypoint_health_timeout_reaps_term_ignoring_server(tmp_path):
     try:
         started = time.time()
         try:
-            rc = proc.wait(timeout=90)
+            rc = proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             raise AssertionError(
-                "entrypoint hung on the health-timeout path (no bounded reap)"
+                "entrypoint ignored HEALTH_WAIT_TRIES or hung on the "
+                "health-timeout path (no bounded reap)"
             ) from None
         elapsed = time.time() - started
         assert rc == 1, f"expected 1, got {rc}"
-        # 30 failed curls (~30 sleeps) + the 1s grace, then exit. Without
-        # the reap the exit is immediate at ~29s and the server survives.
-        assert elapsed >= 29, f"exited in {elapsed:.1f}s, before the grace"
-        assert elapsed < 60, f"took {elapsed:.1f}s"
+        # 3 failed curls (~2 sleeps) + the 1s grace, then exit. Without
+        # the reap the exit is immediate at ~2s and the server survives.
+        assert elapsed >= 2, f"exited in {elapsed:.1f}s, before the bound/grace"
+        assert elapsed < 15, f"took {elapsed:.1f}s (health-wait knob ignored?)"
         err = proc.stderr.read()
         assert "did not become healthy" in err
         # The TERM-ignoring server must not survive as an orphan.

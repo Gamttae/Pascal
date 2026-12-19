@@ -103,6 +103,19 @@ esac
 if [ "$TERM_GRACE_S" -gt 3600 ]; then
     TERM_GRACE_S=10
 fi
+# HEALTH_WAIT_TRIES bounds startup health polling (one probe per second).
+# Production default 30; env-overridable so the entrypoint tests can
+# shrink it instead of burning the real 30s in every CI run (#1563).
+# Anything that is not a positive integer, or is absurdly large, falls
+# back to 30 — a typo must neither fail startup instantly (0) nor hang
+# it unboundedly.
+case "${HEALTH_WAIT_TRIES:-30}" in
+    ''|*[!0-9]*|?????*) HEALTH_WAIT_TRIES=30 ;;
+    *) HEALTH_WAIT_TRIES="${HEALTH_WAIT_TRIES:-30}" ;;
+esac
+if [ "$HEALTH_WAIT_TRIES" -lt 1 ] || [ "$HEALTH_WAIT_TRIES" -gt 3600 ]; then
+    HEALTH_WAIT_TRIES=30
+fi
 _reap() {
     # _reap PID — TERM, bounded grace (zombie counts as exited), KILL, reap.
     kill "$1" 2>/dev/null || true
@@ -146,7 +159,7 @@ while ! curl -fsS --noproxy "*" "http://${_PROBE_HOST}:${GITHUB_WEBHOOK_PORT:-87
         exit "$SERVER_RC"
     fi
     i=$((i + 1))
-    if [ "$i" -ge 30 ]; then
+    if [ "$i" -ge "$HEALTH_WAIT_TRIES" ]; then
         echo "webhook server did not become healthy; exiting" >&2
         _reap "$SERVER_PID"
         exit 1

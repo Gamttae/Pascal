@@ -6596,14 +6596,57 @@ def test_review_metrics_tolerates_text_and_blob_created_at_1464(tmp_path):
     store.reserve_attempt(job.job_id, "a1", "1")
     store.settle_attempt(job.job_id, "a1", "0.20", details={})
     conn = sqlite3.connect(store.path)
-    for poison in ("abc", b"\x01\x02"):
-        conn.execute(
-            "UPDATE review_jobs SET created_at = ? WHERE job_id = ?",
-            (poison, job.job_id),
-        )
+    try:
+        for poison in ("abc", b"\x01\x02"):
+            conn.execute(
+                "UPDATE review_jobs SET created_at = ? WHERE job_id = ?",
+                (poison, job.job_id),
+            )
+            conn.commit()
+            metrics = store.review_metrics()
+            assert metrics["jobs_by_state"].get("queued") == 1
+            assert metrics["cost_usd_total"] == "0.20"
+            assert [d["day"] for d in metrics["daily"]] == ["unknown"]
+    finally:
+        conn.close()
+
+
+def test_review_metrics_skips_non_canonical_settled_money_spellings_1462(tmp_path):
+    """Regression #1462: review_metrics summed non-canonical money text
+    (1e2, +1.50, .5, 00.50, -0.00) as settled cost; only _money_text
+    output counts now."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "5")
+    store.reserve_attempt(job.job_id, "a1", "1")
+    store.settle_attempt(job.job_id, "a1", "0.20", details={})
+    conn = sqlite3.connect(store.path)
+    for bad in ("1e2", "1E+2", "+1.50", ".5", "5.", "00.50", "-0.00"):
+        conn.execute("UPDATE spend_attempts SET actual_usd = ?", (bad,))
         conn.commit()
         metrics = store.review_metrics()
-        assert metrics["jobs_by_state"].get("queued") == 1
-        assert metrics["cost_usd_total"] == "0.20"
-        assert [d["day"] for d in metrics["daily"]] == ["unknown"]
+        assert metrics["cost_usd_total"] == "0", (bad, metrics["cost_usd_total"])
+    # Canonical spelling still sums.
+    conn.execute("UPDATE spend_attempts SET actual_usd = '0.20'")
+    conn.commit()
+    assert store.review_metrics()["cost_usd_total"] == "0.20"
+    # Legitimate canonical zero-cost rows written as "0.00" (and
+    # trailing-zero "0.20") still count — exact-text equality is safe
+    # because _money_text is a pure format(value, "f") with no
+    # quantisation (Pascal #1462 review).
+    conn.execute("UPDATE spend_attempts SET actual_usd = '0.00'")
+    conn.commit()
+    assert store.review_metrics()["cost_usd_total"] == "0.00"
+    conn.execute("UPDATE spend_attempts SET actual_usd = '0.20'")
+    conn.commit()
+    assert store.review_metrics()["cost_usd_total"] == "0.20"
+    # Pascal review: a finite, unsigned sub-_MAX_SANE_STORED_USD amount with
+    # a huge negative exponent must be rejected BEFORE _money_text expands
+    # it into a gigabyte-scale fixed-point string (the call must return
+    # promptly and contribute nothing).
+    conn.execute("UPDATE spend_attempts SET actual_usd = '1e-999999999'")
+    conn.commit()
+    started = time.monotonic()
+    assert store.review_metrics()["cost_usd_total"] == "0"
+    assert time.monotonic() - started < 2.0
     conn.close()

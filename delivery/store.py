@@ -4859,7 +4859,23 @@ class DeliveryStore:
                     amount = Decimal(actual)
                 except InvalidOperation:
                     continue
-                if not amount.is_finite() or amount < 0:
+                if (
+                    not amount.is_finite()
+                    or amount.is_signed()
+                    or amount >= _MAX_SANE_STORED_USD
+                ):
+                    continue
+                # #1462: require canonical writer text (_money_text output,
+                # a pure `format(value, "f")` with no quantisation — so
+                # `0.00`/`0.20` round-trip exactly; Pascal #1462 review)
+                # so exponent/plus/leading-dot/zero-padded spellings
+                # (1e2, +1.50, .5, 00.50) never silently skew settled totals.
+                # Bound the exponent BEFORE formatting (Pascal review):
+                # _money_text expands the full fixed-point form, so a
+                # finite, unsigned '1e-999999999' below _MAX_SANE_STORED_USD
+                # would materialise a ~1GB string here before the equality
+                # check rejected it.
+                if amount.adjusted() < -1000 or _money_text(amount) != actual:
                     continue
                 total_cost += amount
                 if repo_name in repos:

@@ -2182,6 +2182,7 @@ class DeliveryWorker:
             # outage inside it): give it back to the queue rather than
             # answer for work nobody measured.
             gate.join(timeout=1)
+            self._retry_shorten_pending = True
             return {
                 "job_id": claim.job_id,
                 "status": "retry_later",
@@ -3587,6 +3588,7 @@ class DeliveryWorker:
             return {"job_id": claim.job_id, "status": "blocked", "reason": reason}
         except Exception as exc:  # noqa: BLE001 — a read-only fetch can retry safely
             logger.warning("review post preflight deferred (%s)", type(exc).__name__)
+            self._retry_shorten_pending = True
             return {"job_id": claim.job_id, "status": "retry_later"}
         # A missing/non-str stored head_sha can never equal the
         # PR's current head — route it to the head-changed block

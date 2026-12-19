@@ -8838,6 +8838,50 @@ def test_worker_blocks_deterministically_on_pagination_bound_in_list_files(
     assert store.claim_next(worker_id="next") is None
 
 
+def test_worker_blocks_before_model_when_pre_review_list_reviews_bound_2255(
+    tmp_path, monkeypatch
+):
+    """Regression #2255: PageBoundExceeded from the pre-review
+    list_reviews call was swallowed as best-effort, so the worker paid
+    for a full LLM review only for _deliver to hit the same bound and
+    discard it. Block deterministically before the model call."""
+    from delivery.platform import PageBoundExceeded
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _retrigger_job(store)
+    model_calls = []
+
+    def billed_review(pr, settings, *, budget):
+        model_calls.append(1)
+        return []
+
+    class BoundGitHub(FakeGitHub):
+        def list_reviews(self, repo, number, installation_id):
+            raise PageBoundExceeded(
+                "pull request exceeds the supported 3000-review page bound"
+            )
+
+    monkeypatch.setattr("delivery.worker.review_pr", billed_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, BoundGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "blocked", result
+    assert "review history exceeds supported size bound" in result.get("reason", "")
+    assert "3000-review page bound" in result.get("reason", "")
+    assert model_calls == []
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "blocked"
+    assert "3000-review page bound" in stored["reason"]
+    assert store.claim_next(worker_id="next") is None
+
+
 def test_pagination_bound_list_files_conflict_uses_retry_path(tmp_path, monkeypatch):
     """#1803 review: a SpendSettlementConflict saving the blocked result
     from the list_pull_files bound handler must not finish the job blocked

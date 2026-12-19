@@ -145,6 +145,9 @@ _DEFAULT_LEASE_S = 1800.0
 # worker that knows an attempt failed should not leave the job
 # unclaimable for the full lease.
 _RETRY_DELAYS_S = (60.0, 300.0, 900.0, 1800.0)
+# Bound run_once's wait for an in-flight renewal write before shortening
+# the retry lease (#2228); if it doesn't finish, leave the full lease.
+_RETRY_SHORTEN_LOCK_WAIT_S = 2.0
 # #977: sane magnitude ceilings for the spend/token guardrails.
 # 1e308-ish budget: far above any plausible per-review cap, far below
 # Decimal overflow magnitudes like 1e999 that silently never bind.
@@ -788,6 +791,10 @@ class DeliveryWorker:
         self._handle_lock: threading.Lock | None = None
         self._handle_expired = False
         self._handle_claim: JobClaim | None = None
+        # Serializes renewal-thread writes with the retry-backoff shorten
+        # so a timed-out join cannot let an in-flight renewal overwrite it
+        # (#2228).
+        self._lease_write_lock = threading.Lock()
 
     @staticmethod
     def _validate_budget(budget_usd) -> Decimal:
@@ -902,6 +909,7 @@ class DeliveryWorker:
             daemon=True,
         )
         renewal.start()
+        self._retry_shorten_pending = False
         try:
             result = self._run_claimed(claim, current)
             handle_claim = getattr(self, "_handle_claim", None)
@@ -930,6 +938,27 @@ class DeliveryWorker:
             stop_renewal.handle_depth = 0
             stop_renewal.set()
             renewal.join(timeout=1)
+        if self._retry_shorten_pending:
+            self._retry_shorten_pending = False
+            # #2228: serialize with the renewal thread's write. A stuck
+            # renewal may outlive join(timeout=1), so wait for its lock
+            # before shortening; the renewal rechecks stop under this
+            # lock and cannot start another update afterwards.
+            if isinstance(result, dict) and result.get("status") == "retry_later":
+                if self._lease_write_lock.acquire(timeout=_RETRY_SHORTEN_LOCK_WAIT_S):
+                    try:
+                        self._shorten_lease(claim, current)
+                    finally:
+                        self._lease_write_lock.release()
+                else:
+                    # A renewal stuck in a SQLite write must not hang the
+                    # worker loop; leaving the full lease is safe (the
+                    # claim scan recovers it after expiry).
+                    logger.warning(
+                        "retry scheduling skipped for job %s: "
+                        "lease renewal still in progress",
+                        claim.job_id,
+                    )
         if isinstance(result, dict) and result.get("status") == "blocked":
             reason = result.get("reason")
             detail = reason if isinstance(reason, str) and reason else "unknown"
@@ -1496,11 +1525,14 @@ class DeliveryWorker:
                 )
                 return
             try:
-                renewed = self.store.renew_lease(
-                    claim.job_id,
-                    claim.lease_token,
-                    lease_seconds=self.lease_seconds,
-                )
+                with self._lease_write_lock:
+                    if stop.is_set():
+                        return
+                    renewed = self.store.renew_lease(
+                        claim.job_id,
+                        claim.lease_token,
+                        lease_seconds=self.lease_seconds,
+                    )
             except Exception as exc:  # noqa: BLE001 — retry next tick
                 # Retry on the next heartbeat slice, not a full
                 # interval later (#979): two transient failures must
@@ -1715,7 +1747,9 @@ class DeliveryWorker:
             logger.warning(
                 "review job %s deferred (%s)", claim.job_id, type(exc).__name__
             )
-            self._shorten_lease(claim, current)
+            # #2228: the renewal thread is still running here; run_once
+            # shortens the lease after stopping and joining it.
+            self._retry_shorten_pending = True
             return {"job_id": claim.job_id, "status": "retry_later"}
 
     def _shorten_lease(self, claim: JobClaim, now: float) -> None:

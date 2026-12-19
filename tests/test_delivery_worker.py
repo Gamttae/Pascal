@@ -6794,6 +6794,67 @@ def test_slow_explain_handler_renews_claim_no_duplicate_reply(tmp_path, monkeypa
     assert store.pending_commands() == []
 
 
+@pytest.mark.parametrize(
+    "seeded",
+    [
+        "non_object",
+        "null_reason",
+        "attestation_reason",
+        "corrupt_reason",
+        "comments_reason",
+    ],
+)
+def test_resumed_blocked_result_is_not_handed_on_as_takeover_2249(tmp_path, seeded):
+    """Regression #2249: resuming an already-blocked result row (corrupt
+    stored value, NULL reason, or a persisted sibling reason) returned a
+    blocked outcome whose reason did not classify as ended, so
+    _launch_after_leash spawned a takeover that re-billed the same head."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _seed_ready_result(store, comments=[], rejected=[])
+    marker = f"marker-{job.job_id}"
+    if seeded == "non_object":
+        conn = store._connect()
+        try:
+            conn.execute(
+                "UPDATE review_results SET result_json=? WHERE job_id=?",
+                ("[1,2]", job.job_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    elif seeded == "null_reason":
+        conn = store._connect()
+        try:
+            conn.execute(
+                "UPDATE review_results SET state='blocked', reason=NULL WHERE job_id=?",
+                (job.job_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    else:
+        reason = {
+            "attestation_reason": "required spend attestation unavailable",
+            "corrupt_reason": "stored review result is not an object",
+            "comments_reason": "stored review result comments malformed",
+        }[seeded]
+        store.block_review_result(job.job_id, marker, reason)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, ConversationalGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "blocked", result
+    with sqlite3.connect(store.path) as conn:
+        jobs = conn.execute("SELECT state FROM review_jobs").fetchall()
+    assert jobs == [("blocked",)], jobs
+    assert store.claim_next(worker_id="next") is None
+
+
 @pytest.mark.parametrize("payload", ["[1,2]", '"hello"', "42", "null"])
 def test_worker_resume_blocks_non_object_stored_result(tmp_path, payload):
     """Regression #1076: a stored result whose JSON is valid but not

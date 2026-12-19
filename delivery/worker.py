@@ -866,16 +866,20 @@ class DeliveryWorker:
         # Post the terminal failure status once per job (#359).
         for dead in dead_lettered:
             self._post_dead_letter_status(dead)
-        if claim is None and not reclaim:
-            return None
+        # #2253: offer every dead-lettered head its takeover whenever
+        # the scan retired one, even if claim_next went on to claim
+        # another job or this pass cannot reclaim. Only the immediate
+        # recursive claim below is gated on claim is None and reclaim.
+        ready = self._requeue_dead_letters(dead_lettered) if dead_lettered else set()
         if claim is None:
+            if not reclaim:
+                return None
             # #2098/#2101: a dead-letter ends an incarnation that will
             # never move again (``failed`` waits for the next event, and
             # a superseded head never gets one), so the head is offered
             # again as a takeover. A head whose last attempt may still be
             # billed is held for one ramp; the others are claimed by this
             # very tick (reclaim=True), so the PR is not left waiting.
-            ready = self._requeue_dead_letters(dead_lettered)
             ready.update(self._retry_follow_ups())
             if ready:
                 # The head is queued again: claim it now, with the ramp

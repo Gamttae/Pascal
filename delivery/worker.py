@@ -981,9 +981,11 @@ class DeliveryWorker:
         # The reason token, not the raw string: a detail suffix ("...:
         # <detail>") must classify the same as the bare reason.
         reason_key = reason.split(":", 1)[0].strip()
-        if leftover is None or not leftover["released_attempts"]:
-            # Every attempt is accounted for: nothing can be priced
-            # twice, so the head is offered again at once.
+        if leftover is None or not leftover["has_reserved"]:
+            # Every attempt is accounted for (or provably not sent):
+            # nothing can be priced twice, so the head is offered again
+            # at once. A reserved attempt still may be billable, so that
+            # shape takes the default ramp below (#2224).
             # #2209: a block reached AFTER a billed send whose attestation
             # cannot be proven can be caused by a TRANSIENT provider
             # condition (the live trigger was a 502 flap), so that hand-on

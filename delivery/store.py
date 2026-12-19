@@ -2569,16 +2569,17 @@ class DeliveryStore:
         - ``released_attempts``: display-only, provably-not-sent attempts
           (``state == 'not_sent'``) across the head's jobs. They are
           history, not a reservation.
+        - ``has_reserved``: whether any attempt is still ``reserved``, so
+          a reservation may still stand and be priced later (#2224).
         - ``blocked_no_result``: whether some incarnation of the head is
           blocked without a stored result (the worker refuses to spawn
           then, so the #1904/#1953 supersede rules keep their reach).
 
         A ``not_sent`` row stays ``reserved`` when the process dies
         between the provider's refusal and ``release_attempt``; the
-        worker uses this to tell "nothing to settle, worth a fresh
-        incarnation" (``released_attempts`` > 0, nothing blocked) from
-        "a reservation may still stand" (0), and ramps a takeover by one
-        interval rather than settling money it cannot vouch for.
+        worker ramps a takeover only while ``has_reserved`` is true,
+        rather than holding back a head whose attempts are all
+        provably-not-sent history (#2224).
         """
         self._validate_command(repo, number)
         if not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha):
@@ -2596,6 +2597,7 @@ class DeliveryStore:
             if not jobs:
                 return None
             released = 0
+            has_reserved = False
             spent = False
             for job_id, _state, _results in jobs:
                 for attempt_state in conn.execute(
@@ -2604,10 +2606,13 @@ class DeliveryStore:
                     spent = True
                     if attempt_state[0] == "not_sent":
                         released += 1
+                    elif attempt_state[0] == "reserved":
+                        has_reserved = True
         if not spent:
             return None
         return {
             "released_attempts": released,
+            "has_reserved": has_reserved,
             "blocked_no_result": any(
                 state == "blocked" and results == 0 for _job_id, state, results in jobs
             ),

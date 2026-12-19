@@ -566,15 +566,18 @@ def apply_suggestions(
                         # rewrite).
                         with target.open("r", encoding="utf-8", newline="") as fh:
                             text = fh.read()
+                    if text is not None and not (
+                        stat.S_IMODE(target.stat().st_mode) & stat.S_IWUSR
+                    ):
+                        # A read-only target is inapplicable at selection
+                        # time (#1689):
+                        # its candidates must not spend the #1244 cap.
+                        # The write-time check stays as TOCTOU backstop.
+                        text = None
                 except (OSError, UnicodeDecodeError):
-                    text = None
-                if text is not None and not (
-                    stat.S_IMODE(target.stat().st_mode) & stat.S_IWUSR
-                ):
-                    # A read-only target is inapplicable at selection
-                    # time (#1689):
-                    # its candidates must not spend the #1244 cap.
-                    # The write-time check stays as TOCTOU backstop.
+                    # #2402: the mode stat is inside the guarded block,
+                    # so a file removed between read and mode check is
+                    # skipped like any other vanished target.
                     text = None
                 if text is not None:
                     target_identity[path] = (target, ident[0], ident[1])

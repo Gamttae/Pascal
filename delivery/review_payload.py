@@ -62,6 +62,11 @@ def build_inline_comments(
             suggestion = ""
         elif suggestion and "```" in suggestion:
             suggestion = ""
+        # A whitespace-only suggestion is not a fix: emitting it as an
+        # applyable block would blank/space the line on apply (#1522).
+        # Do not strip non-blank suggestions — indentation is meaningful.
+        if suggestion and not suggestion.strip():
+            suggestion = ""
         if suggestion:
             body += f"\n\n```suggestion\n{suggestion}\n```"
         valid.append(

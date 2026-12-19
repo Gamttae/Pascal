@@ -2705,7 +2705,12 @@ class DeliveryStore:
             isinstance(max_attempts, bool)
             or not isinstance(max_attempts, int)
             or max_attempts <= 0
+            or max_attempts > _SQLITE_INT64_MAX
         ):
+            # #1403: cap at SQLite's int64 ceiling like the other limit
+            # params — a larger value was accepted, then the attempt
+            # increment overflowed at INT64_MAX instead of dead-lettering
+            # and wedged the queue head.
             raise ValueError("max_attempts must be a positive integer")
         # #857: validate the out-param up front — an append-less
         # dead_lettered would raise AttributeError mid-transaction

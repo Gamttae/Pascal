@@ -3,6 +3,8 @@
 import json
 import time
 
+import pytest
+
 from engine.linked_issues import (
     MAX_ISSUE_BODY_CHARS,
     MAX_LINKED_TOTAL_CHARS,
@@ -591,3 +593,23 @@ def test_parse_linked_issue_numbers_ignores_html_comments_1418():
         "<!-- template: Closes #123 -->\nReal fix. Closes #9"
     ) == [9]
     assert parse_linked_issue_numbers("<!--\nFixes #44\n-->Closes #3") == [3]
+
+
+def test_fetch_linked_issues_rejects_bad_budget_params_1370():
+    """Regression #1370: budget params were unvalidated — floats/strings
+    raised TypeError and negative max_issues silently mis-sliced."""
+    calls = []
+
+    class Gh:
+        def get_issue(self, repo, number, installation_id):
+            calls.append(number)
+            return {"number": number, "title": "t", "body": "b"}
+
+    for name in ("max_issues", "per_issue_chars", "total_chars"):
+        for bad in (-1, 2.5, "2", True, None):
+            with pytest.raises(ValueError, match=name):
+                fetch_linked_issues(Gh(), "o/r", [1, 2], 3, **{name: bad})
+    assert calls == []
+    # Zero is valid and degrades to no results.
+    assert fetch_linked_issues(Gh(), "o/r", [1, 2], 3, max_issues=0) == []
+    assert fetch_linked_issues(Gh(), "o/r", [1, 2], 3, total_chars=0) == []

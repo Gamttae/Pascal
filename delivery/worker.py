@@ -2605,6 +2605,56 @@ class DeliveryWorker:
                 remote_reviews = self.github.list_reviews(
                     claim.repo, claim.number, claim.installation_id
                 )
+            except PageBoundExceeded as exc:
+                # #2255: a review-list bound overflow is permanent for
+                # this PR. Block before the model call: _deliver would
+                # hit the same bound and discard the billed review.
+                reason = f"review history exceeds supported size bound: {exc}"[:2000]
+                marker = f"<!-- pascal:{claim.job_id} -->"
+                try:
+                    try:
+                        self.store.save_review_result(
+                            claim.job_id,
+                            marker,
+                            {
+                                "repo": claim.repo,
+                                "number": claim.number,
+                                "head_sha": claim.head_sha,
+                                "prompt_version": resolved_version,
+                                "summary": "",
+                                "comments": [],
+                                "rejected_comments": [],
+                                "outcome": "blocked",
+                            },
+                            state="blocked",
+                            reason=reason,
+                        )
+                    except (SpendSettlementConflict, KeyError) as save_conflict:
+                        try:
+                            self.store.block_review_result(claim.job_id, marker, reason)
+                        except KeyError:
+                            raise save_conflict
+                except (SpendSettlementConflict, KeyError) as conflict:
+                    logger.warning(
+                        "pagination-bound block conflict for %s: %s",
+                        claim.job_id,
+                        conflict,
+                    )
+                    failure = f"{reason} (block conflict: {conflict})"
+                    if not self._finish(claim, now=now, state="failed"):
+                        return {"job_id": claim.job_id, "status": "lease_lost"}
+                    return {
+                        "job_id": claim.job_id,
+                        "status": _BOUND_CONFLICT_STATUS,
+                        "reason": failure,
+                    }
+                if not self._finish(claim, now=now, state="blocked"):
+                    return {"job_id": claim.job_id, "status": "lease_lost"}
+                return {
+                    "job_id": claim.job_id,
+                    "status": "blocked",
+                    "reason": reason,
+                }
             except Exception as exc:  # noqa: BLE001 — best-effort preflight
                 logger.debug(
                     "pre-review LGTM marker check skipped (%s)", type(exc).__name__

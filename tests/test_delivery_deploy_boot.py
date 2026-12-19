@@ -98,12 +98,12 @@ def test_dockerfile_runs_nonroot_with_deps_split():
         "COPY scripts/ scripts/",
     ):
         assert needed in dockerfile
-    assert (
-        "--chown=pascal"
-        not in dockerfile.split("RUN mkdir -p data")[0].split("# Copy only")[1]
-        if "# Copy only" in dockerfile
-        else True
-    )
+    # #1558: the marker must be present (a reworded comment must fail,
+    # not flip the guard to unconditional True), then check the whole
+    # pre-data segment unconditionally.
+    assert "# Copy only" in dockerfile
+    pre_data = dockerfile.split("RUN mkdir -p data")[0]
+    assert "--chown=pascal" not in pre_data.split("# Copy only", 1)[1]
     assert "chown pascal:pascal data" in dockerfile
     lines = [line.strip() for line in dockerfile.splitlines()]
     assert "USER pascal" in lines

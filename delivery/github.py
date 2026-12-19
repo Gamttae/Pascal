@@ -587,12 +587,16 @@ class GitHubApp:
                 if not isinstance(patch, str) or not patch.strip():
 
                     def _count(key, _f=f):
+                        # #1575: absent counts mean a legitimately
+                        # patchless entry (binary/rename/mode-only);
+                        # a present but malformed count (float/str/
+                        # bool/negative) must fail closed as counted.
+                        if key not in _f:
+                            return 0
                         v = _f.get(key)
-                        return (
-                            v
-                            if isinstance(v, int) and not isinstance(v, bool) and v > 0
-                            else 0
-                        )
+                        if isinstance(v, int) and not isinstance(v, bool) and v == 0:
+                            return 0
+                        return 1
 
                     if _count("additions") + _count(
                         "deletions"
@@ -680,12 +684,15 @@ class GitHubApp:
                 # the diff-media fallback below fill it (#1874);
                 # legitimately patchless zero-count entries map to "".
                 def _count(key, _f=f):
+                    # #1575: absent counts mean a legitimately patchless
+                    # entry; a present but malformed count (float/str/
+                    # bool/negative) must fail closed as counted.
+                    if key not in _f:
+                        return 0
                     v = _f.get(key)
-                    return (
-                        v
-                        if isinstance(v, int) and not isinstance(v, bool) and v > 0
-                        else 0
-                    )
+                    if isinstance(v, int) and not isinstance(v, bool) and v == 0:
+                        return 0
+                    return 1
 
                 if _count("additions") + _count("deletions") > 0:
                     projected["patch_omitted"] = True

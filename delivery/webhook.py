@@ -13,7 +13,7 @@ from collections.abc import Mapping
 
 from engine.prompt import PROMPT_VERSION
 
-from .store import DeliveryConflict, DeliveryStore
+from .store import RESERVED_DELIVERY_PREFIXES, DeliveryConflict, DeliveryStore
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +228,12 @@ def handle_webhook(
         # store's dedupe key, dropping distinct signed deliveries.
         logger.warning("webhook delivery=%s missing x-github-delivery", delivery_id)
         return _response(400, "missing_delivery_id")
+    if delivery_id.startswith(RESERVED_DELIVERY_PREFIXES):
+        # #2234: X-GitHub-Delivery is caller-controlled and not covered
+        # by the body HMAC; internal reconcile:/command:/takeover: ids
+        # must never be impersonated from outside.
+        logger.warning("webhook %s rejected: invalid_delivery_id", delivery_id)
+        return _response(400, "invalid_delivery_id")
 
     try:
         payload = json.loads(body)

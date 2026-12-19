@@ -1042,6 +1042,23 @@ def test_list_reviews_normalizes_nonstring_bodies():
     assert all(isinstance(r["body"], str) for r in out)
 
 
+def test_gitlab_webhook_rejects_reserved_delivery_prefixes_2234(tmp_path):
+    """Regression #2234: X-Gitlab-Event-UUID is caller-controlled; it
+    must not impersonate internal reconcile:/command:/takeover: ids."""
+    store = DeliveryStore(tmp_path / "s.sqlite3")
+    body = json.dumps(_mr_payload()).encode()
+    for prefix in ("reconcile:", "command:", "takeover:"):
+        headers = {
+            "X-Gitlab-Token": "secret",
+            "X-Gitlab-Event-UUID": prefix + "spoofed",
+        }
+        assert handle_gitlab_webhook(headers, body, "secret", store) == (
+            400,
+            {"status": "invalid_delivery_id"},
+        )
+    assert store.claim_next(worker_id="w") is None
+
+
 def test_gitlab_webhook_unsupported_kind_no_uuid_is_ignored(tmp_path):
     """Regression #806: GitLab checked X-Gitlab-Event-UUID before the
     object_kind ignore, so an unsupported event without the UUID

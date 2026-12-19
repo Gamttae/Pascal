@@ -171,3 +171,41 @@ def test_main_rejects_args_before_live_redelivery_1554(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         main(["--help"])
     assert exc.value.code == 0
+
+
+def test_main_returns_1_when_every_resend_post_fails_2461(
+    monkeypatch, capsys, tmp_path
+):
+    """Regression #2461: main returned 0 when listing succeeded even if
+    every redelivery POST failed, hiding total cron failure; it now
+    reports the failure count and returns 1 while still attempting all."""
+    key = tmp_path / "key.pem"
+    key.write_bytes(b"fake-key")
+    app = FakeApp(
+        [
+            {"id": 2, "guid": "b", "status": "failed"},
+            {"id": 1, "guid": "a", "status": "failed"},
+        ],
+        fail_posts={"1", "2"},
+    )
+    monkeypatch.setenv("GITHUB_APP_ID", "12345")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY_PATH", str(key))
+    monkeypatch.setattr(redeliver_module, "load_dotenv", lambda: None)
+    monkeypatch.setattr(redeliver_module, "GitHubApp", lambda **kwargs: app)
+    assert main() == 1
+    captured = capsys.readouterr()
+    assert app.posted == ["1", "2"]
+    assert "resend 0" in captured.out
+    assert "2 resend request(s) failed" in captured.err
+
+
+def test_main_returns_0_when_all_resends_succeed_2461(monkeypatch, capsys, tmp_path):
+    key = tmp_path / "key.pem"
+    key.write_bytes(b"fake-key")
+    app = FakeApp([{"id": 1, "guid": "a", "status": "failed"}])
+    monkeypatch.setenv("GITHUB_APP_ID", "12345")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY_PATH", str(key))
+    monkeypatch.setattr(redeliver_module, "load_dotenv", lambda: None)
+    monkeypatch.setattr(redeliver_module, "GitHubApp", lambda **kwargs: app)
+    assert main() == 0
+    assert "resend 1" in capsys.readouterr().out

@@ -130,6 +130,32 @@ def test_env_int_fallbacks(monkeypatch):
     assert cache._env_positive_int("X_TEST_CACHE_INT", 7) == 42
 
 
+@pytest.mark.parametrize("raw", ["1_0", "+5", " 5 ", "٥", "5_000", "-5", "5.0"])
+def test_env_positive_int_rejects_int_spellings_1270(monkeypatch, raw):
+    """Regression #1270: Python int() spellings must not be reinterpreted."""
+    monkeypatch.setenv("X_TEST_CACHE_INT", raw)
+    assert cache._env_positive_int("X_TEST_CACHE_INT", 7) == 7
+
+
+@pytest.mark.parametrize("raw", ["999999999999999999", "9" * 5000])
+def test_env_positive_int_rejects_absurd_magnitudes_1270(monkeypatch, raw):
+    monkeypatch.setenv("REVIEW_CACHE_MAX_FILES", raw)
+    assert cache.max_cache_files() == 1000
+    monkeypatch.setenv("REVIEW_CACHE_MAX_AGE_DAYS", raw)
+    assert cache.max_cache_age_s() == 30 * 86400
+
+
+def test_env_positive_int_ordinary_values_1270(monkeypatch):
+    monkeypatch.setenv("REVIEW_CACHE_MAX_FILES", "1000")
+    monkeypatch.setenv("REVIEW_CACHE_MAX_AGE_DAYS", "30")
+    assert cache.max_cache_files() == 1000
+    assert cache.max_cache_age_s() == 30 * 86400
+    monkeypatch.delenv("REVIEW_CACHE_MAX_FILES")
+    monkeypatch.delenv("REVIEW_CACHE_MAX_AGE_DAYS")
+    assert cache.max_cache_files() == 1000
+    assert cache.max_cache_age_s() == 30 * 86400
+
+
 def test_cache_dir_expands_tilde(tmp_path, monkeypatch):
     """Regression #583: REVIEW_CACHE_DIR=~/... created a literal ./~/
     cache in the cwd instead of expanding to HOME."""

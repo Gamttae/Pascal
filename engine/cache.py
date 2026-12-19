@@ -35,12 +35,26 @@ _UNUSABLE_CACHE_DESTINATION = (
 )
 
 
-def _env_positive_int(name: str, default: int) -> int:
+_MAX_CACHE_FILES = 10_000_000
+_MAX_CACHE_AGE_DAYS = 36500
+
+
+def _env_positive_int(name: str, default: int, maximum: int | None = None) -> int:
+    raw = os.environ.get(name, "")
+    # #1270: plain ASCII decimal digits only (no underscores, "+",
+    # whitespace or Unicode digits) and a sane magnitude ceiling, so
+    # the enforced value matches what an operator sees in .env.
+    if not raw or not raw.isascii() or not raw.isdecimal():
+        return default
     try:
-        value = int(os.environ.get(name, ""))
+        value = int(raw)
     except ValueError:
         return default
-    return value if value > 0 else default
+    if value <= 0:
+        return default
+    if maximum is not None and value > maximum:
+        return default
+    return value
 
 
 # Configurable like the delivery DB path (REVIEW_DELIVERY_DB): deployments
@@ -58,11 +72,14 @@ def cache_dir() -> Path:
 
 
 def max_cache_files() -> int:
-    return _env_positive_int("REVIEW_CACHE_MAX_FILES", 1000)
+    return _env_positive_int("REVIEW_CACHE_MAX_FILES", 1000, maximum=_MAX_CACHE_FILES)
 
 
 def max_cache_age_s() -> int:
-    return _env_positive_int("REVIEW_CACHE_MAX_AGE_DAYS", 30) * 86400
+    return (
+        _env_positive_int("REVIEW_CACHE_MAX_AGE_DAYS", 30, maximum=_MAX_CACHE_AGE_DAYS)
+        * 86400
+    )
 
 
 def _is_cache_owned_name(name: str) -> bool:

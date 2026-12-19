@@ -3165,6 +3165,11 @@ def test_dead_letter_reaps_a_provably_nothing_reservation(tmp_path):
     store.set_review_budget(job.job_id, "0.50")
     assert store.reserve_attempt(job.job_id, "poison", "0.10") is True
     with sqlite3.connect(store.path) as conn:
+        # #2271: only a positive not-sent proof justifies a zero settle.
+        conn.execute(
+            "UPDATE spend_attempts SET details_json = ? WHERE attempt_id = 'poison'",
+            ('{"not_sent_proof": "test"}',),
+        )
         conn.execute(
             "UPDATE review_jobs SET state = 'failed', attempt_count = 5 "
             "WHERE job_id = ?",
@@ -3209,6 +3214,94 @@ def test_dead_letter_keeps_a_possibly_billed_reservation(tmp_path):
         )
         == 0
     )
+
+
+def test_dead_letter_reap_does_not_zero_settle_unproven_reservation_2271(tmp_path):
+    """Regression #2271: a crash-after-dispatch reservation has only a
+    request_fingerprint (no generation_id/response_content) and may have
+    been billed; reap must not settle it at zero. It stays reserved for
+    the aged reservation-bound sweep."""
+    import sqlite3
+    import time as _time
+
+    from delivery.store import DeadLetter
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    store.set_review_budget(job.job_id, "0.50")
+    assert (
+        store.reserve_attempt(job.job_id, "maybe", "0.10", request_fingerprint="e" * 64)
+        is True
+    )
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE review_jobs SET state = 'failed', attempt_count = 5 "
+            "WHERE job_id = ?",
+            (job.job_id,),
+        )
+        conn.execute(
+            "UPDATE spend_attempts SET created_at = ? WHERE job_id = ?",
+            (_time.time() - 7200, job.job_id),
+        )
+        conn.commit()
+    dead = DeadLetter(job.job_id, "owner/repo", 17, "a" * 40, 3)
+    assert store.dead_letter_settlement(dead, reap=True) == 0
+    with sqlite3.connect(store.path) as conn:
+        assert conn.execute(
+            "SELECT state, actual_usd FROM spend_attempts WHERE attempt_id = 'maybe'"
+        ).fetchone() == ("reserved", None)
+
+
+def test_dead_letter_settlement_is_atomic_against_resurrection_2271(tmp_path):
+    """Regression #2271: dead_letter_settlement lacked BEGIN IMMEDIATE, so
+    a concurrent resurrection could slip between its failed-state check
+    and the zero settle. Holding the write lock while resurrecting must
+    make the call wait, re-check, and leave the reservation untouched."""
+    import sqlite3
+    import threading
+    import time as _time
+
+    from delivery.store import DeadLetter
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    store.set_review_budget(job.job_id, "0.50")
+    assert store.reserve_attempt(job.job_id, "poison", "0.10") is True
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE spend_attempts SET details_json = ? WHERE attempt_id = 'poison'",
+            ('{"not_sent_proof": "test"}',),
+        )
+        conn.execute(
+            "UPDATE review_jobs SET state = 'failed', attempt_count = 5 "
+            "WHERE job_id = ?",
+            (job.job_id,),
+        )
+        conn.commit()
+
+    dead = DeadLetter(job.job_id, "owner/repo", 17, "a" * 40, 3)
+    holder = store._connect()
+    holder.execute("BEGIN IMMEDIATE")
+    result = []
+    try:
+        thread = threading.Thread(
+            target=lambda: result.append(store.dead_letter_settlement(dead, reap=True))
+        )
+        thread.start()
+        _time.sleep(0.2)
+        assert thread.is_alive(), "settlement did not wait for the write lock"
+        holder.execute(
+            "UPDATE review_jobs SET state = 'queued' WHERE job_id = ?", (job.job_id,)
+        )
+        holder.commit()
+    finally:
+        holder.close()
+    thread.join(timeout=5)
+    assert result == [0], result
+    with sqlite3.connect(store.path) as conn:
+        assert conn.execute(
+            "SELECT state, actual_usd FROM spend_attempts WHERE attempt_id = 'poison'"
+        ).fetchone() == ("reserved", None)
 
 
 class StatusGitHub(FakeGitHub):

@@ -239,6 +239,12 @@ def run_check(
                 stream.close()
         for reader in readers:
             reader.join(timeout=2)
+    else:
+        # #1492: readers reached EOF; close the parent-side pipes so the
+        # ordinary path does not leave two file objects for GC.
+        for stream in (proc.stdout, proc.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
     if timed_out:
         return ExecutionResult(
             tuple(argv),

@@ -2621,6 +2621,45 @@ def test_worker_heartbeat_upserts_latest_and_validates(tmp_path):
         store.record_worker_heartbeat("worker-1", now=float("nan"))
 
 
+def test_worker_liveness_skips_corrupt_and_non_finite_rows_1389(tmp_path):
+    """Regression #1389: non-numeric last_seen crashed worker_liveness
+    with raw ValueError, and inf read alive-forever with invalid JSON.
+    Only finite numeric values count; none valid -> dead."""
+    path = tmp_path / "delivery.sqlite3"
+    store = DeliveryStore(path)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO worker_heartbeats (worker_id, last_seen) VALUES ('bad', 'garbage')"
+    )
+    conn.commit()
+    assert store.worker_liveness(now=1000.0) == {
+        "worker_alive": False,
+        "worker_last_seen_at": None,
+        "worker_last_seen_age_s": None,
+    }
+    conn.execute(
+        "INSERT INTO worker_heartbeats (worker_id, last_seen) VALUES ('inf', ?)",
+        (float("inf"),),
+    )
+    conn.commit()
+    assert store.worker_liveness(now=1000.0)["worker_alive"] is False
+    # A valid numeric row still wins over the junk rows.
+    store.record_worker_heartbeat("ok", now=990.0)
+    live = store.worker_liveness(now=1000.0)
+    assert live == {
+        "worker_alive": True,
+        "worker_last_seen_at": 990.0,
+        "worker_last_seen_age_s": 10.0,
+    }
+    # NaN and numeric-looking text are also ignored.
+    conn.execute(
+        "INSERT INTO worker_heartbeats (worker_id, last_seen) VALUES ('nan', 'nan')"
+    )
+    conn.commit()
+    assert store.worker_liveness(now=1000.0)["worker_last_seen_at"] == 990.0
+    conn.close()
+
+
 def test_worker_heartbeat_never_regresses_795(tmp_path):
     """Regression #795: a stale tick arriving late must not overwrite a
     fresher heartbeat."""

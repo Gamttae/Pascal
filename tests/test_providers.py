@@ -2454,3 +2454,28 @@ def test_estimate_prompt_tokens_parts_count_utf8_bytes_2401():
     assert (
         providers.estimate_prompt_tokens([{"role": "user", "content": parts}]) == 3010
     )
+
+
+def test_serialized_prompt_bound_counts_raw_utf8_not_escaped_ascii_2479():
+    """Regression #2479: ensure_ascii=True priced CJK/emoji at 6-12
+    escaped ASCII bytes each, over-reserving direct routes 6x and
+    refusing an ordinary 180k-char CJK prompt as over the context."""
+    messages = [{"role": "user", "content": "中" * 200_000}]
+    bound = providers._serialized_prompt_bound(messages, "test-route")
+    # Raw UTF-8 is 3 bytes/char (600k), not the 6-byte \uXXXX escape
+    # (1.2M) that over-reserved 2x and refused the prompt outright.
+    assert 600_000 <= bound < 605_000
+    bounds = providers.openai_cost_bounds(
+        "https://api.openai.com/v1", "gpt-6-luna", messages
+    )
+    assert bounds.max_prompt_tokens == bound
+    # The 180k-char CJK prompt from the report used to be refused at 6x.
+    smaller = providers.openai_cost_bounds(
+        "https://api.openai.com/v1",
+        "gpt-6-luna",
+        [{"role": "user", "content": "中" * 180_000}],
+    )
+    assert smaller.max_prompt_tokens < 545_000
+    # Lone surrogates are handled instead of crashing the bound.
+    surrogate = [{"role": "user", "content": "a\ud800b"}]
+    assert providers._serialized_prompt_bound(surrogate, "test-route") > 0

@@ -303,6 +303,18 @@ _NOT_HANDED_ON_REASONS = frozenset(
         # a fresh review would hit the same bound.
         "diff exceeds supported size bound",
         "review history exceeds supported size bound",
+        # #2249: persisted sibling reasons for the terminal blocked
+        # rows below. Resuming a blocked row returns the stored reason,
+        # which must classify the same as the live return value —
+        # otherwise resuming an already-blocked head spawns a takeover
+        # that re-bills work that already ended.
+        "corrupt stored review result",
+        "stored review result is not an object",
+        "stored review result comments malformed",
+        "stored review result rejected_comments malformed",
+        "required spend attestation unavailable",
+        "live posting disabled on recovery",
+        "stored blocked result has no reason",
     }
 )
 # Worker-level terminal result for the permanent pagination-bound
@@ -3459,7 +3471,14 @@ class DeliveryWorker:
                     "status": "blocked",
                     "reason": stored_reason,
                 }
-            return {"job_id": claim.job_id, "status": "blocked"}
+            # #2249: save_review_result(state="blocked") leaves reason
+            # NULL; resuming such a row must not hand the head on as a
+            # takeover (the block already ended the work for the head).
+            return {
+                "job_id": claim.job_id,
+                "status": "blocked",
+                "reason": "stored blocked result has no reason",
+            }
         if state == "ready" and self.dry_run:
             self.store.block_review_result(
                 claim.job_id, prior["marker"], "live posting disabled on recovery"

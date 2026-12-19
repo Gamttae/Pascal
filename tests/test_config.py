@@ -129,6 +129,47 @@ def test_load_dotenv_undecodable_file_is_noop_with_warning(
     assert "could not read .env" in caplog.text
 
 
+def test_load_dotenv_bad_line_keeps_later_keys_727(tmp_path, monkeypatch, caplog):
+    """Regression #727: one non-UTF-8 line must not drop later keys."""
+    import logging
+
+    for var in ("X727_A", "X727_BAD", "X727_B"):
+        monkeypatch.delenv(var, raising=False)
+    target = tmp_path / "mixed.env"
+    target.write_bytes(b"X727_A=ok\nX727_BAD=\xff\nX727_B=also_ok\n")
+    with caplog.at_level(logging.WARNING, logger="engine.config"):
+        load_dotenv(target)  # must not raise
+    assert os.environ["X727_A"] == "ok"
+    assert "X727_BAD" not in os.environ
+    assert os.environ["X727_B"] == "also_ok"
+    assert "could not read .env" in caplog.text
+
+
+def test_load_dotenv_nul_value_keeps_later_keys_727(tmp_path, monkeypatch):
+    """Regression #727: a NUL in a value must skip that line, not raise
+    ValueError from putenv and lose every later key."""
+    for var in ("X727_N1", "X727_NUL", "X727_N2"):
+        monkeypatch.delenv(var, raising=False)
+    target = tmp_path / "nul.env"
+    target.write_bytes(b"X727_N1=ok\nX727_NUL=va\x00l\nX727_N2=also_ok\n")
+    load_dotenv(target)  # must not raise
+    assert os.environ["X727_N1"] == "ok"
+    assert "X727_NUL" not in os.environ
+    assert os.environ["X727_N2"] == "also_ok"
+
+
+def test_load_dotenv_cr_only_line_endings_727(tmp_path, monkeypatch):
+    """#727 review: CR-only (.env) files must split into lines like the
+    universal-newline read did, not collapse into a single first key."""
+    for var in ("X727_CRA", "X727_CRB"):
+        monkeypatch.delenv(var, raising=False)
+    target = tmp_path / "cr.env"
+    target.write_bytes(b"X727_CRA=one\rX727_CRB=two\r")
+    load_dotenv(target)
+    assert os.environ["X727_CRA"] == "one"
+    assert os.environ["X727_CRB"] == "two"
+
+
 def test_load_dotenv_missing_file_is_noop(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REVIEW_BASE_URL", raising=False)

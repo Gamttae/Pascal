@@ -632,24 +632,33 @@ def load_dotenv(path: str | Path = ".env", *, install_dir: bool = False) -> None
     # warning, matching the missing-file/directory posture above;
     # real vars still take precedence and unset keys fall through.
     try:
-        text = p.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
-        # UnicodeDecodeError is a ValueError, not OSError: a latin-1 /
-        # UTF-16 / stray-byte .env must no-op like the unreadable case
-        # rather than crash-loop every entrypoint (#1935).
+        raw_bytes = p.read_bytes()
+    except OSError:
+        # An existing-but-unreadable .env (chmod 000, ACL-denied, EIO)
+        # must not escape as a raw PermissionError/OSError: every caller
+        # invokes load_dotenv unguarded at startup, so one unreadable
+        # file would traceback every entrypoint (#1693).
         logging.getLogger(__name__).warning(
             "could not read .env at %s; starting without it", p
         )
         return
-    # utf-8-sig strips a leading BOM (#345) that plain utf-8 leaves on
-    # the first key, where .strip() cannot remove it (U+FEFF is not
-    # whitespace): a BOM'd first line was silently stored under a
-    # "\ufeffKEY" name nothing reads. No-BOM files decode identically.
-    # Split ONLY on "\n" (#1814): str.splitlines() also breaks on
-    # \x0b/\x0c/\x85/\u2028/\u2029, truncating values that contain
-    # them and turning suffixes into separate env keys. A trailing
-    # "\r" (CRLF) is stripped with the line below.
-    for raw in text.split("\n"):
+    # Decode one line at a time (#727): a single non-UTF-8 byte must not
+    # abort every key after it (or crash-loop startup like #1935). Lines
+    # are split on bytes at "\n" (#1814: str.splitlines() also breaks on
+    # \x0b/\x0c/\x85/\u2028/\u2029, truncating values and turning suffixes
+    # into separate env keys). Translate CRLF and classic-Mac CR-only
+    # endings to "\n" first, matching the universal-newline read this
+    # replaced (#727 review). utf-8-sig strips a leading BOM (#345) from
+    # the first line.
+    normalized = raw_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    for lineno, raw_line in enumerate(normalized.split(b"\n"), start=1):
+        try:
+            raw = raw_line.decode("utf-8-sig" if lineno == 1 else "utf-8")
+        except UnicodeDecodeError:
+            logging.getLogger(__name__).warning(
+                "could not read .env line %d at %s; skipping it", lineno, p
+            )
+            continue
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -668,6 +677,14 @@ def load_dotenv(path: str | Path = ".env", *, install_dir: bool = False) -> None
         # REVIEW_VERIFY_EXEC_CMD="pytest -k 'slow'" -> unbalanced.
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
+        if "\x00" in key or "\x00" in value:
+            # os.environ cannot hold NUL (#727): skip the corrupt line
+            # instead of letting putenv raise ValueError and lose every
+            # later key.
+            logging.getLogger(__name__).warning(
+                "could not read .env line %d at %s; skipping it", lineno, p
+            )
+            continue
         os.environ.setdefault(key, value)
 
 

@@ -303,7 +303,10 @@ def parse_findings_v7(text: str, pr: dict) -> list[dict]:
             parts = [part[:-1] if part.endswith("\r") else part for part in parts]
         return "\n".join(parts)
 
-    source_text = _lf_only("\n".join(source_blobs))
+    # #1506: validate against each blob individually, never the joined
+    # text — a quote stitching two blobs across the synthetic "\n" seam
+    # is verbatim in no supplied diff/context.
+    normalized_blobs = [_lf_only(blob) for blob in source_blobs]
 
     valid = []
     for d in data:
@@ -313,7 +316,8 @@ def parse_findings_v7(text: str, pr: dict) -> list[dict]:
         # v7 requires evidence_quote to be present and verbatim in source
         if not isinstance(ev, str) or not ev.strip():
             continue  # discard - v7 requires it
-        if _lf_only(ev) not in source_text:
+        normalized_ev = _lf_only(ev)
+        if not any(normalized_ev in blob for blob in normalized_blobs):
             continue  # discard - must be verbatim in supplied source
         valid.append(d)
     return valid

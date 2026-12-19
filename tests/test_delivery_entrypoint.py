@@ -791,3 +791,70 @@ def test_entrypoint_probes_ipv6_loopback_bind(_boot_env):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_entrypoint_sigterm_during_reap_preserves_child_failure_code(tmp_path):
+    """Regression #1505: a SIGTERM to the entrypoint while _reap was
+    draining a TERM-ignoring sibling hit _shutdown (unconditional exit 0),
+    masking the already-committed child failure exit 42, dropping the
+    diagnostic and abandoning KILL escalation. The trap now defers to the
+    in-progress teardown."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake_curl = bindir / "curl"
+    fake_curl.write_text("#!/bin/sh\nexit 0\n")
+    fake_curl.chmod(0o755)
+    termfile = tmp_path / "worker-term"
+    worker_pidfile = tmp_path / "worker-pid"
+    fake_python = bindir / "python"
+    fake_python.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        "  delivery.server) sleep 1; exit 42 ;;\n"
+        "  delivery.worker)\n"
+        f'    echo $$ > "{worker_pidfile}"\n'
+        f"    trap 'echo term >> \"{termfile}\"' TERM\n"
+        "    while :; do sleep 0.1; done ;;\n"
+        "esac\n"
+    )
+    fake_python.chmod(0o755)
+    env = dict(os.environ)
+    env["PYTHON"] = str(fake_python)
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    env["GITHUB_WEBHOOK_PORT"] = str(_free_port())
+    env["TERM_GRACE_S"] = "1"
+
+    proc = subprocess.Popen(
+        ["sh", str(ENTRYPOINT)],
+        cwd=REPO_ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        # Wait until _reap has TERMed the sibling: the entrypoint is then
+        # inside the grace window.
+        assert _wait_until(
+            lambda: termfile.exists() and termfile.read_text().strip() != "",
+            timeout_s=15,
+        ), "entrypoint never started reaping the sibling"
+        proc.send_signal(signal.SIGTERM)
+        try:
+            rc = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("entrypoint hung after SIGTERM during reap") from None
+        assert rc == 42, f"expected failure exit 42, got {rc}"
+        err = proc.stderr.read()
+        assert "webhook server exited mid-run (exit 42)" in err
+        worker_pid = int(worker_pidfile.read_text().strip())
+        assert _wait_until(lambda: not _pid_alive(worker_pid), timeout_s=5), (
+            "worker survived: KILL escalation abandoned"
+        )
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait(timeout=5)

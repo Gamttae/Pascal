@@ -676,6 +676,69 @@ def test_reconcile_ignores_tmp_orphans(tmp_path, monkeypatch):
     assert (d / "orphan.tmp").exists()
 
 
+def test_record_failure_removes_tmp_file_787(tmp_path, monkeypatch):
+    """Regression #787: a failed _record must not leak <key>.tmp."""
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "data" / "batch"
+    d.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("disk"))
+    )
+    with pytest.raises(OSError):
+        batch._record(KEY, "b-fail")
+    assert list(d.glob("*.tmp")) == []
+
+
+def test_reconcile_sweeps_aged_tmp_orphans_787(tmp_path, monkeypatch):
+    """Regression #787: reconcile sweeps aged *.tmp orphans but leaves
+    fresh ones for a possible concurrent writer."""
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "data" / "batch"
+    d.mkdir(parents=True, exist_ok=True)
+    aged = d / "aged.tmp"
+    fresh = d / "fresh.tmp"
+    aged.write_text("{}")
+    fresh.write_text("{}")
+    old = batch.time.time() - batch.TMP_ORPHAN_AGE_S - 10
+    os.utime(aged, (old, old))
+    fake = _install(monkeypatch, [])
+    assert batch.reconcile(OR, "k") == []
+    assert fake.calls == []
+    assert not aged.exists()
+    assert fresh.exists()
+
+
+def test_reconcile_keeps_aged_tmp_file_still_locked_by_writer_787(
+    tmp_path, monkeypatch
+):
+    """Regression #787 review: an aged temp file whose writer still holds
+    the exclusive lock must not be swept, even after a long pause."""
+    import fcntl
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "data" / "batch"
+    d.mkdir(parents=True, exist_ok=True)
+    active = d / "active.tmp"
+    orphan = d / "orphan.tmp"
+    active.write_text("{}")
+    orphan.write_text("{}")
+    old = batch.time.time() - batch.TMP_ORPHAN_AGE_S - 10
+    os.utime(active, (old, old))
+    os.utime(orphan, (old, old))
+    with active.open("r+") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        fake = _install(monkeypatch, [])
+        assert batch.reconcile(OR, "k") == []
+        assert fake.calls == []
+        assert active.exists()
+        assert not orphan.exists()
+
+
 def test_reconcile_drops_claim_whose_answer_is_already_cached(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _claim_file(tmp_path, KEY, "b-done")

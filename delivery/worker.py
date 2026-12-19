@@ -3741,7 +3741,7 @@ class DeliveryWorker:
             # adapters raise it both pre-send (validation) and
             # post-send (malformed response id), and only the
             # worker cannot tell which — that stays uncertain.)
-            if exc.code in (400, 401, 404, 422):
+            if exc.code in (400, 401, 403, 404, 422):
                 reason = f"GitHub rejected review POST (HTTP {exc.code})"
                 logger.warning(
                     "GitHub review POST rejected definitively (HTTP %s); blocking",

@@ -6049,7 +6049,7 @@ def test_worker_skip_and_always_review_labels_match_case_insensitively(
     assert result2 is not None and result2["status"] == "dry_run"
 
 
-@pytest.mark.parametrize("code", [400, 401, 404, 422])
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 422])
 def test_definite_validation_rejection_blocks_immediately(tmp_path, monkeypatch, code):
     """Regression #603 (+ #698): a definite 4xx rejection of the
     review POST (400/422 validation; 401/404 — the API definitively

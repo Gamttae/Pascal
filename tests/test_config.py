@@ -2036,3 +2036,28 @@ def test_settings_str_and_bool_fields_are_typed_and_stripped_1472(
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     kilo = Settings.from_env(model="muse-ember-1.1:free")
     assert kilo.api_key == ""
+
+
+def test_parse_category_thresholds_duplicate_keys_take_higher_value(
+    monkeypatch, caplog
+):
+    """Regression #2514: exact duplicate JSON keys must take the higher
+    threshold rather than json.loads's last-wins default."""
+    import logging
+
+    from engine.config import _parse_category_thresholds
+
+    monkeypatch.setenv("REVIEW_CATEGORY_THRESHOLDS", '{"style": 0.5, "style": 0.3}')
+    assert _parse_category_thresholds() == {"style": 0.5}
+
+    monkeypatch.setenv("REVIEW_CATEGORY_THRESHOLDS", '{"style": 0.3, "style": 0.5}')
+    assert _parse_category_thresholds() == {"style": 0.5}
+
+    with caplog.at_level(logging.WARNING, logger="engine.config"):
+        monkeypatch.setenv(
+            "REVIEW_CATEGORY_THRESHOLDS", '{"style": 0.5, "style": "bad"}'
+        )
+        assert _parse_category_thresholds() == {"style": 0.5}
+
+    monkeypatch.setenv("REVIEW_CATEGORY_THRESHOLDS", '{"style": {"nested": 0.5}}')
+    assert _parse_category_thresholds() is None

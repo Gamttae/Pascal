@@ -2822,11 +2822,11 @@ class DeliveryStore:
         now: float | None = None,
         lease_seconds: float = 1800.0,
     ) -> bool:
-        current = time.time() if now is None else _to_float(now)
+        requested_now = None if now is None else _to_float(now)
         if (
             isinstance(lease_seconds, bool)
             or not isinstance(lease_seconds, (int, float))
-            or not _is_finite(current)
+            or (requested_now is not None and not _is_finite(requested_now))
             or not _is_finite(lease_seconds)
             or lease_seconds <= 0
         ):
@@ -2839,6 +2839,12 @@ class DeliveryStore:
         if not isinstance(job_id, str) or not isinstance(lease_token, str):
             return False
         with closing(self._connect()) as conn:
+            # #794: take the write lock, then sample the clock inside the
+            # transaction (when not pinned by a caller-supplied now). If the
+            # lock wait outlasted the lease, the old pre-lock `now` would
+            # commit an already-expired lease_until and still return True.
+            conn.execute("BEGIN IMMEDIATE")
+            current = time.time() if requested_now is None else requested_now
             cursor = conn.execute(
                 "UPDATE review_jobs SET updated_at = ?, lease_until = ? "
                 "WHERE job_id = ? AND state = 'processing' AND lease_token = ? "

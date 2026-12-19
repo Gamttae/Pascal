@@ -4381,6 +4381,40 @@ def test_unhashable_enum_params_and_decimal_lease_take_value_error(tmp_path):
     assert store.renew_lease(job.job_id, "tok", now=100.0, lease_seconds=60.0) is False
 
 
+def test_renew_lease_after_lock_wait_refuses_expired_lease_794(tmp_path):
+    """Regression #794: now must be sampled inside the write transaction;
+    a lock wait past the lease expiry must not commit an expired lease
+    and report True."""
+    import sqlite3
+    import threading
+    import time
+
+    path = tmp_path / "delivery.sqlite3"
+    store = DeliveryStore(path)
+    job = _enqueue(store, number=794, head_sha="e" * 40, delivery_id="delivery-794")
+    claim = store.claim_next(worker_id="w", now=time.time(), lease_seconds=0.4)
+    assert claim is not None and claim.job_id == job.job_id
+
+    renewer = DeliveryStore(path)
+    lock = sqlite3.connect(path)
+    lock.execute("BEGIN IMMEDIATE")
+    result = {}
+
+    def renew():
+        result["ok"] = renewer.renew_lease(
+            job.job_id, claim.lease_token, lease_seconds=0.3
+        )
+
+    thread = threading.Thread(target=renew)
+    thread.start()
+    time.sleep(1.0)
+    lock.rollback()
+    lock.close()
+    thread.join(timeout=5)
+
+    assert result.get("ok") is False
+
+
 def test_normalize_detail_keys_shared_tuple_dag_is_linear():
     """#1249: tuple arm had no memo, so shared tuples expanded 2**depth
     under BEGIN IMMEDIATE; cyclic list->tuple->list must stay a cycle."""

@@ -428,6 +428,13 @@ def _blank_unterminated_fences(text: str) -> str:
     return "".join(pieces)
 
 
+# HTML comments (#1418): PR templates carry boilerplate like
+# `<!-- Closes #123 -->` that GitHub does not render; it must not fetch
+# or inject that issue into the review prompt. Closed comments only, so
+# a stray opener in prose does not swallow the rest of the body.
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
 def _strip_code_constructs(text: str) -> str:
     """Blank out Markdown code spans/blocks before keyword matching.
 
@@ -438,6 +445,7 @@ def _strip_code_constructs(text: str) -> str:
     degrades to scanning the (partially) stripped text — never raises.
     """
     try:
+        text = _HTML_COMMENT_RE.sub(" ", text)
         text = _blank_fenced_blocks(text)
         # Indented blocks next (before unterminated-fence blanking, so
         # a fence run inside an indented block cannot swallow following

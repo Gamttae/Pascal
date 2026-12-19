@@ -14,6 +14,7 @@ import http.client
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -693,10 +694,35 @@ def test_entrypoint_huge_term_grace_falls_back_to_default(tmp_path, grace):
     #1617: '9999' is 4 digits, so it passes the case statement's length
     arm (?????* handles >=5 chars) and actually reaches the magnitude
     clamp; without it, deleting the clamp kept these tests green.
-    All must fall back to the 10s default: teardown of a TERM-ignoring
-    sibling still completes in bounded time with the grace intact
-    (elapsed >= the server's 2s delay, < the 10s default + margin),
-    and no 'integer expression expected' leaks to stderr."""
+    All must fall back to the 10s default, and no 'integer expression
+    expected' leaks to stderr.
+
+    #1317: the old version proved the fallback by waiting the real 10s
+    grace twice (~26s of suite). Instead, a patched copy of the
+    entrypoint records each _reap grace iteration to a file (same
+    source-patching style as the spawn-window race test above): the
+    fallback yields exactly 10 recorded iterations almost instantly
+    (zeroed -> 0; unclamped huge -> far more and the test times out)."""
+    real_sleep = shutil.which("sleep") or "/bin/sleep"
+    sleep_log = tmp_path / "reap-sleeps.log"
+    source = ENTRYPOINT.read_text()
+    loop = "        sleep 1\n        _i=$((_i + 1))"
+    assert source.count(loop) == 1, "expected the _reap grace loop exactly once"
+    source = source.replace(
+        loop, f"        echo 1 >> {shlex.quote(str(sleep_log))}\n        _i=$((_i + 1))"
+    )
+    # Supervisor poll uses a short real sleep (server exits once the
+    # worker signals READY); the health wait is not reached (curl ok).
+    sup = "    else\n        sleep 1\n        continue"
+    assert source.count(sup) == 1
+    source = source.replace(
+        sup, f"    else\n        {shlex.quote(real_sleep)} 0.05\n        continue"
+    )
+    patched = tmp_path / "entrypoint.sh"
+    patched.write_text(source)
+    patched.chmod(0o755)
+
+    ready = tmp_path / "worker-ready"
     bindir = tmp_path / "bin"
     bindir.mkdir()
     fake_curl = bindir / "curl"
@@ -706,8 +732,17 @@ def test_entrypoint_huge_term_grace_falls_back_to_default(tmp_path, grace):
     fake_python.write_text(
         "#!/bin/sh\n"
         'case "$2" in\n'
-        "  delivery.server) sleep 2; exit 42 ;;\n"
-        "  delivery.worker) trap '' TERM; while :; do sleep 1; done ;;\n"
+        "  delivery.server)\n"
+        "    _i=0\n"
+        f'    while [ ! -f {shlex.quote(str(ready))} ] && [ "$_i" -lt 500 ]; do\n'
+        f"      {shlex.quote(real_sleep)} 0.01\n"
+        "      _i=$((_i + 1))\n"
+        "    done\n"
+        "    exit 42 ;;\n"
+        "  delivery.worker)\n"
+        "    trap '' TERM\n"
+        f"    : > {shlex.quote(str(ready))}\n"
+        f"    exec {shlex.quote(real_sleep)} 100 ;;\n"
         "esac\n"
     )
     fake_python.chmod(0o755)
@@ -718,7 +753,7 @@ def test_entrypoint_huge_term_grace_falls_back_to_default(tmp_path, grace):
     env["TERM_GRACE_S"] = grace
 
     proc = subprocess.Popen(
-        ["sh", str(ENTRYPOINT)],
+        ["sh", str(patched)],
         cwd=REPO_ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -727,23 +762,18 @@ def test_entrypoint_huge_term_grace_falls_back_to_default(tmp_path, grace):
         start_new_session=True,
     )
     try:
-        started = time.time()
         try:
-            rc = proc.wait(timeout=25)
+            rc = proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             raise AssertionError(
                 "entrypoint hung in sibling teardown with huge TERM_GRACE_S"
             ) from None
-        elapsed = time.time() - started
         assert rc == 42, f"expected server's 42, got {rc}"
-        # Grace fell back to the 10s default: the TERM-ignoring worker
-        # can only exit via KILL after the grace, and the server's 2s
-        # delay must have elapsed first. A zeroed grace (overflow arm)
-        # would finish in ~2s; an unbounded grace would still be running.
-        # Lower bound must exceed the server's own 2s delay, else a
-        # zeroed grace still passes (#1615, mutation-verified).
-        assert elapsed >= 10, f"teardown finished in {elapsed:.1f}s, before the grace"
-        assert elapsed < 20, f"teardown took {elapsed:.1f}s (grace not bounded)"
+        sleeps = sleep_log.read_text().split()
+        assert sleeps == ["1"] * 10, (
+            "grace fell back to the wrong value: expected the 10s default "
+            f"(10 grace iterations), recorded {len(sleeps)}"
+        )
         err = proc.stderr.read()
         assert "integer expression expected" not in err
     finally:

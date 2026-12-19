@@ -1722,6 +1722,10 @@ class DeliveryWorker:
                     "reason": "spend attempt unsettled",
                 }
             logger.warning("review job %s awaiting spend reconciliation", claim.job_id)
+            # #2250: a recoverable deferral must follow the #1219 retry
+            # backoff (like the generic retry_later arm), not hold the
+            # full lease for lease_seconds (default 30 minutes).
+            self._retry_shorten_pending = True
             return {"job_id": claim.job_id, "status": "retry_later"}
         except (
             BudgetExceeded,

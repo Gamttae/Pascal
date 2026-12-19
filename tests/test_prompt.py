@@ -214,6 +214,17 @@ def test_every_builder_enforces_total_caps():
         assert ctx_lines <= MAX_CONTEXT_LINES, build
 
 
+def test_patch_splitting_does_not_split_unicode_line_boundaries_1584():
+    """Regression #1584: _truncate/_compute_caps used splitlines(), so
+    a deleted line containing U+2028 was torn and '+evil' emitted as
+    an added payload line / counted as extra cap lines."""
+    patch = " ctx1\n-old\u2028+evil\n+real\n ctx2"
+    assert _truncate(patch, max_lines=4) == patch
+    truncated = _truncate(patch, max_lines=3)
+    assert "\n+evil" not in truncated
+    assert _compute_caps([{"path": "a.py", "patch": patch}]) == [4]
+
+
 def test_long_patch_truncated():
     patch = "\n".join(f"+line {i}" for i in range(900))
     msgs = build_messages("t", "b", [{"path": "big.py", "patch": patch}])

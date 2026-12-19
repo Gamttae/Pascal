@@ -52,6 +52,19 @@ def test_changed_right_lines_reads_combined_hunks():
     assert changed_right_lines(patch3) == {1}
 
 
+def test_changed_right_lines_does_not_split_unicode_line_boundaries_1584():
+    """Regression #1584: splitlines() tore a deleted line containing
+    U+2028/VT/FF/NEL/U+2029/FS into a fake added '+evil' line, shifting
+    every later line number and letting a context-line finding pass."""
+    for sep in ("\u2028", "\u2029", "\x0b", "\x0c", "\x85", "\x1c"):
+        patch = f"@@ -1,3 +1,3 @@\n ctx1\n-old{sep}+evil\n+real\n ctx2\n"
+        assert changed_right_lines(patch) == {2}, repr(sep)
+        kept, rejected = filter_added_line_comments(
+            [_c(path="src/a.py", line=3)], [{"path": "src/a.py", "patch": patch}]
+        )
+        assert kept == [] and rejected[0]["reason"] == "line_not_added", repr(sep)
+
+
 def test_changed_right_lines_rejects_three_parent_combined_hunks():
     """#449 review: the body accounting reads exactly two prefix
     columns, so headers with !=2 parent ranges must fail closed

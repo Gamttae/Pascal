@@ -92,6 +92,19 @@ def _hunk_start(match) -> int | None:
         return None
 
 
+def _lf_lines(text: str) -> list[str]:
+    """Split on LF only (#1584): str.splitlines() also breaks on
+    Unicode line boundaries (U+2028/U+2029, VT, FF, NEL, FS/GS/RS)
+    that can appear inside a diff line's content, tearing a deleted
+    line into a fake added one."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def changed_right_lines(patch: str | None) -> set[int]:
     """Return new-side added lines from a unified diff patch.
 
@@ -104,7 +117,7 @@ def changed_right_lines(patch: str | None) -> set[int]:
     added: set[int] = set()
     right_line: int | None = None
     combined = False
-    for line in patch.splitlines():
+    for line in _lf_lines(patch):
         if line.startswith("@@@"):
             match = _COMBINED_HUNK.match(line)
             right_line = _hunk_start(match) if match else None

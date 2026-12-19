@@ -483,3 +483,29 @@ def test_run_check_decodes_child_output_as_utf8_under_ascii_locale_1484(tmp_path
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "caf\\xe9-\\xfc"
+
+
+def test_run_check_rejects_invalid_workspace_shape_and_absolutises_home_1437(
+    tmp_path, monkeypatch
+):
+    """Regression #1437: workspace=None silently ran in the worker cwd;
+    int escaped the never-raises contract; bytes corrupted HOME/cwd;
+    a relative Path made HOME resolve inside the child's cwd. All must
+    be clean error results and HOME/cwd must be the resolved workspace."""
+    import sys
+    from pathlib import Path
+
+    py = sys.executable
+    for bad in (None, 123, b"/tmp"):
+        result = run_check([py, "-c", "print('ran')"], workspace=bad)
+        assert result.returncode is None, bad
+        assert "workspace" in (result.error or ""), bad
+    (tmp_path / "ws").mkdir()
+    monkeypatch.chdir(tmp_path)
+    result = run_check(
+        [py, "-c", "import os;print(os.getcwd());print(os.environ['HOME'])"],
+        workspace=Path("ws"),
+    )
+    assert result.error is None and result.returncode == 0
+    lines = result.stdout_tail.strip().splitlines()
+    assert lines == [str((tmp_path / "ws").resolve())] * 2, lines

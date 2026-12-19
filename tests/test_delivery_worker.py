@@ -3170,35 +3170,55 @@ def test_worker_hands_a_provably_not_sent_block_on_to_a_takeover(tmp_path, monke
         ).fetchall()
     assert len(takeover) == 1 and takeover[0][1:3] == ("queued", 0)
     assert takeover[0][0] != job.job_id
-    # The head has a released attempt, so its takeover is ramped (the
-    # reservation can still be priced as an orphan while it ages) ...
+    # The head's only attempt was released as provably not sent, so
+    # nothing can still be billed: the takeover is claimable at once
+    # (#2224), not held for the full ramp.
     with sqlite3.connect(store.path) as conn:
         ramp_origin = conn.execute(
             "SELECT received_at FROM review_jobs WHERE job_id = ?",
             (takeover[0][0],),
         ).fetchone()[0]
-    assert ramp_origin is not None
-    assert (
-        store.claim_next(
-            worker_id="next",
-            now=time.time(),
-            takeover_not_before=ramp_origin - 1,
-        )
-        is None
-    )
-    # ... and once that interval is over the takeover is what runs.
-    with sqlite3.connect(store.path) as conn:
-        conn.execute(
-            "UPDATE review_jobs SET received_at = received_at - 1800 WHERE job_id = ?",
-            (takeover[0][0],),
-        )
-        conn.commit()
+    assert ramp_origin == 0.0
     claimed = store.claim_next(
         worker_id="next",
-        now=time.time(),
-        takeover_not_before=ramp_origin - 1,
+        now=time.time() + 1,
+        takeover_not_before=time.time(),
     )
     assert claimed is not None and claimed.job_id == takeover[0][0]
+
+
+def test_worker_ramps_takeover_while_a_reservation_may_still_be_billed(tmp_path):
+    """Regression #2224: only a still-reserved attempt needs the ramp;
+    a provably-not-sent attempt does not."""
+    import sqlite3
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    store.set_review_budget(job.job_id, "1.00")
+    assert store.reserve_attempt(job.job_id, "held", "0.10")
+    claim = store.claim_next(worker_id="test")
+    assert claim is not None
+    leftover = store.head_leftover(claim.repo, claim.number, claim.head_sha)
+    assert leftover is not None and leftover["has_reserved"] is True
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="1.00",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    now = time.time()
+    worker._launch_after_leash(
+        claim, now, {"status": "blocked", "reason": "transport hiccup"}
+    )
+    with sqlite3.connect(store.path) as conn:
+        takeover_received = conn.execute(
+            "SELECT received_at FROM review_jobs WHERE job_id != ?",
+            (claim.job_id,),
+        ).fetchone()
+    assert takeover_received is not None
+    assert takeover_received[0] == now
 
 
 def test_worker_posts_failure_status_for_dead_lettered_poison_job(

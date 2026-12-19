@@ -788,6 +788,10 @@ class DeliveryWorker:
         self._handle_lock: threading.Lock | None = None
         self._handle_expired = False
         self._handle_claim: JobClaim | None = None
+        # Serializes renewal-thread writes with the retry-backoff shorten
+        # so a timed-out join cannot let an in-flight renewal overwrite it
+        # (#2228).
+        self._lease_write_lock = threading.Lock()
 
     @staticmethod
     def _validate_budget(budget_usd) -> Decimal:
@@ -933,11 +937,13 @@ class DeliveryWorker:
             renewal.join(timeout=1)
         if self._retry_shorten_pending:
             self._retry_shorten_pending = False
-            # #2228: shorten only after the renewal thread has stopped,
-            # so an in-flight renewal cannot overwrite the retry backoff
-            # back to the full lease.
+            # #2228: serialize with the renewal thread's write. A stuck
+            # renewal may outlive join(timeout=1), so wait for its lock
+            # before shortening; the renewal rechecks stop under this
+            # lock and cannot start another update afterwards.
             if isinstance(result, dict) and result.get("status") == "retry_later":
-                self._shorten_lease(claim, current)
+                with self._lease_write_lock:
+                    self._shorten_lease(claim, current)
         if isinstance(result, dict) and result.get("status") == "blocked":
             reason = result.get("reason")
             detail = reason if isinstance(reason, str) and reason else "unknown"
@@ -1504,11 +1510,14 @@ class DeliveryWorker:
                 )
                 return
             try:
-                renewed = self.store.renew_lease(
-                    claim.job_id,
-                    claim.lease_token,
-                    lease_seconds=self.lease_seconds,
-                )
+                with self._lease_write_lock:
+                    if stop.is_set():
+                        return
+                    renewed = self.store.renew_lease(
+                        claim.job_id,
+                        claim.lease_token,
+                        lease_seconds=self.lease_seconds,
+                    )
             except Exception as exc:  # noqa: BLE001 — retry next tick
                 # Retry on the next heartbeat slice, not a full
                 # interval later (#979): two transient failures must

@@ -1473,21 +1473,19 @@ def test_create_review_uses_real_old_path_for_renamed_file():
             ("merge_requests/7/discussions", discussion),
             ("merge_requests/7/notes", note),
             (
-                "merge_requests/7/changes",
-                {
-                    "changes": [
-                        {
-                            "old_path": "old.py",
-                            "new_path": "new.py",
-                            "diff": "@@ -1 +1 @@\n-a\n+b",
-                        },
-                        {
-                            "old_path": "same.py",
-                            "new_path": "same.py",
-                            "diff": "@@ -1 +1 @@\n-a\n+b",
-                        },
-                    ],
-                },
+                "merge_requests/7/diffs",
+                [
+                    {
+                        "old_path": "old.py",
+                        "new_path": "new.py",
+                        "diff": "@@ -1 +1 @@\n-a\n+b",
+                    },
+                    {
+                        "old_path": "same.py",
+                        "new_path": "same.py",
+                        "diff": "@@ -1 +1 @@\n-a\n+b",
+                    },
+                ],
             ),
             ("merge_requests/7", mr),
         ]
@@ -1508,11 +1506,70 @@ def test_create_review_uses_real_old_path_for_renamed_file():
     assert seen[1]["position"]["old_path"] == "same.py"
     assert seen[1]["position"]["new_path"] == "same.py"
     urls = [r.full_url for r in client._opener.requests]
-    assert any(u.endswith("/merge_requests/7/changes") for u in urls)
+    assert any("/merge_requests/7/diffs" in u for u in urls)
+    assert not any(u.endswith("/merge_requests/7/changes") for u in urls)
     # changes lookup runs before the MR record (fresh diff_refs validation)
-    changes_idx = next(i for i, u in enumerate(urls) if u.endswith("/changes"))
+    changes_idx = next(i for i, u in enumerate(urls) if "/diffs" in u)
     mr_idx = next(i for i, u in enumerate(urls) if u.endswith("/merge_requests/7"))
     assert changes_idx < mr_idx
+
+
+def test_create_review_paginates_diffs_for_rename_old_path_2235():
+    """Regression #2235: create_review used the deprecated unpaginated
+    /changes endpoint, so a large MR's rename mapping silently vanished
+    when that single response overflowed. It now pages /diffs and maps
+    a renamed path found on page 2."""
+    from urllib.parse import parse_qs, urlsplit
+
+    seen = []
+
+    def discussion(request):
+        seen.append(json.loads(request.data))
+        return {"id": "disc-1"}
+
+    def note(request):
+        return {"id": 5}
+
+    def diffs(request):
+        page = int(parse_qs(urlsplit(request.full_url).query)["page"][0])
+        if page == 1:
+            return [
+                {
+                    "old_path": f"filler{i}.py",
+                    "new_path": f"filler{i}.py",
+                    "diff": "@@ -1 +1 @@\n-a\n+b",
+                }
+                for i in range(100)
+            ]
+        return [
+            {
+                "old_path": "old.py",
+                "new_path": "new.py",
+                "diff": "@@ -1 +1 @@\n-a\n+b",
+            }
+        ]
+
+    client = _client(
+        [
+            ("merge_requests/7/discussions", discussion),
+            ("merge_requests/7/notes", note),
+            ("merge_requests/7/diffs", diffs),
+            ("merge_requests/7", MR),
+        ]
+    )
+    client.create_review(
+        "g/p",
+        7,
+        1,
+        commit_id="a" * 40,
+        body="summary",
+        comments=[{"path": "new.py", "line": 1, "body": "renamed", "side": "RIGHT"}],
+    )
+    assert seen[0]["position"]["old_path"] == "old.py"
+    assert seen[0]["position"]["new_path"] == "new.py"
+    urls = [r.full_url for r in client._opener.requests]
+    assert sum("/merge_requests/7/diffs" in u for u in urls) == 2
+    assert not any("/changes" in u for u in urls)
 
 
 def test_create_review_changes_lookup_failure_falls_back_to_same_path():
@@ -1531,7 +1588,7 @@ def test_create_review_changes_lookup_failure_falls_back_to_same_path():
         [
             ("merge_requests/7/discussions", discussion),
             ("merge_requests/7/notes", note),
-            ("merge_requests/7/changes", RuntimeError("500 changes lookup failed")),
+            ("merge_requests/7/diffs", RuntimeError("500 diffs lookup failed")),
             ("merge_requests/7", MR),
         ]
     )

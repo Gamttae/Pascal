@@ -139,24 +139,23 @@ class GitLabClient:
         return result
 
     def _get_mr_changes(self, repo: str, number: int) -> list:
-        """Fetch the MR's file changes for rename lookups (#214).
+        """Fetch the MR's file diffs for rename lookups (#214, #2235).
 
-        The single-MR endpoint does not include a ``changes`` list; the
-        ``/changes`` sub-resource does. Missing/non-list payloads yield an
-        empty list so positions fall back to ``old_path == new_path``.
+        Uses the paginated ``/diffs`` endpoint (the unpaginated
+        ``/changes`` endpoint is deprecated since GitLab 15.7 and its
+        single response can exceed the 16 MiB cap on large MRs,
+        silently dropping every rename mapping). Missing/non-list
+        payloads and lookup failures yield an empty list so positions
+        fall back to ``old_path == new_path``.
         """
         self._validate_number(number)
         try:
-            result = self._api_json(
-                "GET",
-                f"/projects/{self._project_path(repo)}/merge_requests/{number}/changes",
+            return self._paged_dicts(
+                f"/projects/{self._project_path(repo)}/merge_requests/{number}/diffs",
+                {},
             )
         except Exception:  # noqa: BLE001 — auxiliary lookup: fall back to new_path
             return []
-        if not isinstance(result, dict):
-            return []
-        changes = result.get("changes")
-        return changes if isinstance(changes, list) else []
 
     # ── DeliveryClient protocol ────────────────────────────────────────
 

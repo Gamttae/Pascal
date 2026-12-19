@@ -209,3 +209,35 @@ def test_main_returns_0_when_all_resends_succeed_2461(monkeypatch, capsys, tmp_p
     monkeypatch.setattr(redeliver_module, "GitHubApp", lambda **kwargs: app)
     assert main() == 0
     assert "resend 1" in capsys.readouterr().out
+
+
+def test_redeliver_skips_wrong_typed_rows_and_traversal_ids_1433():
+    """Regression #1433: an unhashable guid crashed the set build before
+    transport, and string/traversal ids were interpolated raw into the
+    POST path. Only positive int ids with non-empty str guids may post."""
+    app = FakeApp(
+        [
+            {"id": 1, "guid": ["x"], "status": "OK"},
+            {"id": 2, "guid": ["x"], "status": "FAIL"},
+            {"id": 3, "guid": {"a": 1}, "status": "FAIL"},
+            {"id": "1/../../app/installations", "guid": "trav", "status": "FAIL"},
+            {"id": 1.5, "guid": "flt", "status": "FAIL"},
+            {"id": True, "guid": "bool", "status": "FAIL"},
+            {"id": 0, "guid": "zero", "status": "FAIL"},
+            {"id": -4, "guid": "neg", "status": "FAIL"},
+            {"id": 7, "guid": "ok", "status": "FAIL"},
+        ]
+    )
+    assert redeliver_failed(app) == 1
+    assert app.posted == ["7"]
+    # An OK row with a malformed id still marks its guid done (#1433
+    # Pascal review): a later FAIL row for that guid is not redelivered.
+    dup_app = FakeApp(
+        [
+            {"id": "abc", "guid": "g-done", "status": "OK"},
+            {"id": 9, "guid": "g-done", "status": "FAIL"},
+            {"id": 10, "guid": "g-fail", "status": "FAIL"},
+        ]
+    )
+    assert redeliver_failed(dup_app) == 1
+    assert dup_app.posted == ["10"]

@@ -248,10 +248,18 @@ def test_mobile_nav_links_stay_visible_at_small_widths() -> None:
     block = re.sub(r"/\*.*?\*/", "", mobile.group(1), flags=re.S)
     assert "display:none" not in block.replace(" ", "")
     # The header must be allowed to wrap so links + brand coexist.
-    assert "header.top{display:flex" in html and "flex-wrap:wrap" in html
-    # The three section links live in the Primary nav.
+    # Scope wrap to the header.top rule itself — other rules also use
+    # flex-wrap:wrap and satisfied the old global substring check (#1548).
+    header_rule = re.search(r"header\.top\{([^}]*)\}", html)
+    assert header_rule is not None
+    assert "display:flex" in header_rule.group(1).replace(" ", "")
+    assert "flex-wrap:wrap" in header_rule.group(1).replace(" ", "")
+    # The three section links live in the Primary nav and their anchor
+    # targets must actually exist in the page (#1548).
     for anchor in ('href="#why"', 'href="#how"', 'href="#start"'):
         assert anchor in html
+    for target in ('id="why"', 'id="how"', 'id="start"', 'id="top"'):
+        assert target in html
 
 
 def test_copy_fallback_failure_shows_failure_label() -> None:

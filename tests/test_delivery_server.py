@@ -37,7 +37,9 @@ def _request():
 
 def _serve(store, secret, **kwargs):
     server = create_server(store=store, secret=secret, port=0, **kwargs)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     return server, thread
 
@@ -494,7 +496,9 @@ def test_shutdown_drains_inflight_handler_bounded(monkeypatch):
                 finished.set()
 
     server = server_module._DeliveryHTTPServer(("127.0.0.1", 0), SlowHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     try:
         with socket.create_connection(("127.0.0.1", server.server_port)) as sock:
@@ -1294,7 +1298,9 @@ def test_create_server_binds_ipv6_loopback(tmp_path):
     server = create_server(store=store, secret="test-secret", host="::1", port=0)
     try:
         assert server.address_family == _socket.AF_INET6
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
         thread.start()
         try:
             conn = http.client.HTTPConnection(

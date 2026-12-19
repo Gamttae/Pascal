@@ -534,10 +534,22 @@ def to_comment(d: dict) -> Comment | None:
             return None
         if isinstance(raw_line, float) and raw_line != line:
             return None
-    try:
-        confidence = float(raw_confidence or 0.0)
-    except (TypeError, ValueError, OverflowError):
-        return None
+    if isinstance(raw_confidence, str):
+        # #1269: accept only strict ASCII JSON-number spellings for
+        # model-supplied confidence strings; float() also accepts
+        # underscores, leading "+", surrounding whitespace and
+        # non-ASCII digits ("١" -> 1.0), manufacturing certainty.
+        if not _STRICT_FLOAT_RE.fullmatch(raw_confidence):
+            return None
+        try:
+            confidence = float(raw_confidence)
+        except ValueError:
+            return None
+    else:
+        try:
+            confidence = float(raw_confidence or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            return None
     if not math.isfinite(confidence):
         return None
     # Normalize case/padding before validation (#155): the model

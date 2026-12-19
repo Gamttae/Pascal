@@ -4878,19 +4878,22 @@ def test_claim_lease_not_born_expired_after_slow_drain(tmp_path, monkeypatch):
     seen = {}
 
     def fake_run(claim, current):
-        seen["claim"] = claim
+        # #2455: sample the lease assertion at the moment the claim is
+        # handed off, not after the finish path's SQLite writes — the
+        # 0.2s lease could expire during those writes on a loaded CI
+        # runner even though the claim was born with ~0.2s left.
+        seen["lease_future"] = claim.lease_until > _time.time()
         return {"status": "dry_run"}
 
     monkeypatch.setattr(worker, "_run_claimed", fake_run)
     result = worker.run_once(worker_id="test")  # now=None -> fresh sample
     assert result is not None
-    claim = seen["claim"]
     # Lease (0.2s) is SHORTER than the drain (0.6s): with tick-start
     # sampling the claim would be born expired (lease_until ~tick+0.2,
-    # already past by the time the drain ends ~tick+0.6). Sampling
-    # after the drain keeps lease_until in the future. This fails on
-    # the pre-fix code and passes after the fix (#980).
-    assert claim.lease_until > _time.time()
+    # already past by the time the drain ends ~tick+0.6) and
+    # seen["lease_future"] would be False. Sampling after the drain
+    # keeps lease_until in the future at handoff (#980).
+    assert seen["lease_future"] is True
 
 
 def test_worker_renews_lease_during_long_review(tmp_path, monkeypatch):

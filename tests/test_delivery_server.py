@@ -1632,3 +1632,55 @@ def test_server_sanitizes_unverified_delivery_header_in_handler_error_log(
             assert "\x00" not in m
     finally:
         server.server_close()
+
+
+def _raw_request_1510(port, data):
+    with socket.create_connection(("127.0.0.1", port)) as sock:
+        sock.sendall(data)
+        sock.shutdown(socket.SHUT_WR)
+        response = b""
+        while chunk := sock.recv(4096):
+            response += chunk
+    return response.partition(b"\r\n\r\n")
+
+
+def test_post_transfer_encoding_with_content_length_rejected_1510(tmp_path):
+    """Regression #1510: TE + CL together was processed (CL wins);
+    RFC 7230 §3.3.3 requires 400 + close on both POST routes."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    env_path = tmp_path / ".env"
+    env_path.write_text("REVIEW_MODEL=model-a\n")
+    server, _thread = _serve(
+        store, SECRET, settings=_dashboard_settings(), env_path=env_path
+    )
+    try:
+        payload = json.dumps({"model": "model-b"}).encode()
+        raw = (
+            "POST /api/backup-model HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            f"X-Pascal-Secret: {SECRET}\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            "Content-Type: application/json\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode() + payload
+        head, _, body = _raw_request_1510(server.server_port, raw)
+        assert b" 400 " in head, head
+        assert json.loads(body) == {"status": "ambiguous_framing"}
+        assert env_path.read_text() == "REVIEW_MODEL=model-a\n"
+
+        headers, wbody = _request()
+        lines = [
+            "POST /github/webhook HTTP/1.1",
+            "Host: 127.0.0.1",
+            "Transfer-Encoding: chunked",
+            f"Content-Length: {len(wbody)}",
+            "Connection: close",
+        ] + [f"{k}: {v}" for k, v in headers.items()]
+        raw = ("\r\n".join(lines) + "\r\n\r\n").encode() + wbody
+        head, _, body = _raw_request_1510(server.server_port, raw)
+        assert b" 400 " in head, head
+        assert json.loads(body) == {"status": "ambiguous_framing"}
+        assert store.recent_jobs(limit=5) == []
+    finally:
+        server.server_close()

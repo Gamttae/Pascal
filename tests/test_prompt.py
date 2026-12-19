@@ -1931,3 +1931,15 @@ def test_checklist_and_expert_system_prompts_scope_update_diff():
             "content"
         ]
     )
+
+
+def test_build_payload_files_non_iterable_container_returns_empty():
+    """Regression #1395: a truthy non-iterable files container (e.g.
+    JSONL {"files": 123}) raised TypeError instead of degrading to []."""
+    from engine.prompt import build_payload_files
+
+    for bad in (123, True, 1.5, {"a": 1}, object()):
+        assert build_payload_files(bad) == []
+    assert build_payload_files(None) == []
+    # Strings are iterable but not a file list; treat like the siblings.
+    assert build_payload_files("abc") == []

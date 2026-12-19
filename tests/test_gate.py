@@ -894,3 +894,13 @@ def test_path_skipped_rejects_bare_string_globs():
 
     assert path_skipped({"filename": "readme.md"}, ("*.txt",)) is False
     assert path_skipped({"filename": "a.py"}, ("*.py",)) is True
+
+
+def test_hunk_headers_reject_unicode_decimal_digits_1524():
+    """Regression #1524: Python \\d matches Arabic-Indic digits and int()
+    parses them, authorizing lines a git patch never named. Hunk headers
+    must accept ASCII digits only."""
+    assert changed_right_lines("@@ -١ +٢ @@\n+added") == set()
+    assert changed_right_lines("@@@ -١,1 -١,1 +٢,1 @@@\n++added") == set()
+    assert changed_right_lines("@@ -1 +2 @@\n+added") == {2}
+    assert changed_right_lines("@@@ -1,1 -1,1 +2,1 @@@\n++added") == {2}

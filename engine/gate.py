@@ -65,7 +65,7 @@ def path_skipped(file, globs) -> bool:
     return path is not None and any(fnmatch.fnmatch(path, g) for g in globs)
 
 
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")
 # Combined (diff --cc) header: one -start,count per parent, then the
 # new side — `@@@ -1,2 -1,2 +1,3 @@@`. Body lines carry TWO prefix
 # chars, one per parent, each comparing the result against that
@@ -78,7 +78,9 @@ _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 # (octopus) hunks would carry wider prefixes the two-column body
 # logic cannot read, so they fail closed (right_line=None skips
 # the hunk) instead of mis-numbering later additions.
-_COMBINED_HUNK = re.compile(r"^@@@ -\d+(?:,\d+)? -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@@")
+_COMBINED_HUNK = re.compile(
+    r"^@@@ -[0-9]+(?:,[0-9]+)? -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@@"
+)
 
 
 def _hunk_start(match) -> int | None:

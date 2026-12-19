@@ -1007,6 +1007,35 @@ def test_list_directory_returns_only_plain_file_names(tmp_path, monkeypatch):
         app.list_directory("o/r", ".pascal/rules", "not-a-sha", 3)
 
 
+def test_github_contents_404_returns_missing_values_742(tmp_path, monkeypatch):
+    """Regression #742: GitHub get_file_contents/list_directory must
+    return None/[] on 404 like GitLab, not propagate HTTPError."""
+    import urllib.error
+
+    path, _ = _key_file(tmp_path)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+
+    def fake_404(*a, **k):
+        raise urllib.error.HTTPError(
+            "https://api.github.com/x", 404, "Not Found", {}, None
+        )
+
+    monkeypatch.setattr(app, "_api_json", fake_404)
+    assert app.get_file_contents("o/r", "missing.py", "a" * 40, 3) is None
+    assert app.list_directory("o/r", "missing-dir", "a" * 40, 3) == []
+
+    def fake_500(*a, **k):
+        raise urllib.error.HTTPError(
+            "https://api.github.com/x", 500, "Server Error", {}, None
+        )
+
+    monkeypatch.setattr(app, "_api_json", fake_500)
+    with pytest.raises(urllib.error.HTTPError):
+        app.get_file_contents("o/r", "a.py", "a" * 40, 3)
+    with pytest.raises(urllib.error.HTTPError):
+        app.list_directory("o/r", "dir", "a" * 40, 3)
+
+
 def test_create_status_posts_to_statuses_api_with_truncated_description(
     tmp_path, monkeypatch
 ):

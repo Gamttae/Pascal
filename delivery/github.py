@@ -8,6 +8,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -730,8 +731,10 @@ class GitHubApp:
         """Fetch one file's text at a pinned ref for review source context.
 
         Returns None when the content is unusable for the prompt (not a
-        plain file, binary, oversized, or undecodable). Transport errors
-        propagate; the caller treats context as best-effort.
+        plain file, binary, oversized, or undecodable) or missing (404),
+        matching the platform contract and the GitLab adapter (#742).
+        Other transport errors propagate; the caller treats context as
+        best-effort.
         """
         if (
             not isinstance(path, str)
@@ -744,13 +747,18 @@ class GitHubApp:
             r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", ref
         ):
             raise ValueError("contents ref must be a 40- or 64-character hex SHA")
-        result = self._api_json(
-            "GET",
-            f"{self._repo_path(repo)}/contents/{quote(path, safe='')}"
-            + "?"
-            + urlencode({"ref": ref}),
-            installation_id,
-        )
+        try:
+            result = self._api_json(
+                "GET",
+                f"{self._repo_path(repo)}/contents/{quote(path, safe='')}"
+                + "?"
+                + urlencode({"ref": ref}),
+                installation_id,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
         if not isinstance(result, dict) or result.get("type") != "file":
             return None
         size = result.get("size")
@@ -785,9 +793,10 @@ class GitHubApp:
     ) -> list[str]:
         """List file names directly under a directory at a pinned ref.
 
-        Returns [] for a non-directory response; transport errors (e.g. a
-        missing directory's 404) propagate so the caller can treat the
-        listing as best-effort. Entry names are validated to be plain
+        Returns [] for a non-directory response or a missing directory
+        (404), matching the platform contract and the GitLab adapter
+        (#742); other transport errors propagate so the caller can treat
+        the listing as best-effort. Entry names are validated to be plain
         file names — never paths — since callers join them under ``path``.
         """
         if (
@@ -801,13 +810,18 @@ class GitHubApp:
             r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", ref
         ):
             raise ValueError("contents ref must be a 40- or 64-character hex SHA")
-        result = self._api_json(
-            "GET",
-            f"{self._repo_path(repo)}/contents/{quote(path, safe='')}"
-            + "?"
-            + urlencode({"ref": ref}),
-            installation_id,
-        )
+        try:
+            result = self._api_json(
+                "GET",
+                f"{self._repo_path(repo)}/contents/{quote(path, safe='')}"
+                + "?"
+                + urlencode({"ref": ref}),
+                installation_id,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         if not isinstance(result, list):
             return []
         return [

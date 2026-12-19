@@ -347,6 +347,22 @@ def test_settings_reject_unknown_pass_mode_and_prompt_version(tmp_path, monkeypa
         Settings.from_env()
 
 
+def test_settings_whitespace_pass_mode_and_prompt_version_default_731(
+    tmp_path, monkeypatch
+):
+    """Regression #731: whitespace-only pass-mode/prompt-version env values
+    must default like empty strings instead of aborting startup."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    monkeypatch.setenv("REVIEW_PASS_MODE", "   ")
+    monkeypatch.setenv("REVIEW_PROMPT_VERSION", " \t ")
+    settings = Settings.from_env()
+
+    assert settings.pass_mode == "single"
+    assert settings.prompt_version == "v6"
+
+
 @pytest.mark.parametrize("field", ["pass_mode", "prompt_version"])
 def test_settings_bad_mode_repr_cannot_escape_named_error(tmp_path, monkeypatch, field):
     """Regression #1949: formatting pass_mode/prompt_version with !r

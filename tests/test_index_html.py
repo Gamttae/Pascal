@@ -89,6 +89,7 @@ __SCRIPT__
 listeners['click']({ currentTarget: button });
 setTimeout(() => {
   console.log(JSON.stringify({ text: button.textContent, selectedValue: global.__selectedValue || null, appended: !!global.__appended, removed: !!global.__removed }));
+  process.exit(0);
 }, 10);
 """
     out = _run_node(probe.replace("__SCRIPT__", script))
@@ -122,6 +123,7 @@ __SCRIPT__
 listeners['click']({ currentTarget: button });
 setTimeout(() => {
   console.log(JSON.stringify({ text: button.textContent, copied: global.__copied || null }));
+  process.exit(0);
 }, 10);
 """
     out = _run_node(probe.replace("__SCRIPT__", script))
@@ -189,6 +191,7 @@ setTimeout(() => {
         label: button.textContent,
       },
     }));
+    process.exit(0);
   }, 10);
 }, 10);
 """
@@ -227,6 +230,7 @@ __SCRIPT__
 listeners['click']({ currentTarget: button });
 setTimeout(() => {
   console.log(JSON.stringify({ text: button.textContent, appended: !!global.__appended, rangeOnCode: (__selection.range || {}).node === code }));
+  process.exit(0);
 }, 10);
 """
     out = _run_node(probe.replace("__SCRIPT__", script))
@@ -287,6 +291,7 @@ let clickThrew = null;
 try { listeners['click']({ currentTarget: button }); } catch (e) { clickThrew = String(e); }
 setTimeout(() => {
   console.log(JSON.stringify({ text: button.textContent, threw: clickThrew }));
+  process.exit(0);
 }, 10);
 """
     out = _run_node(probe.replace("__SCRIPT__", script))
@@ -321,6 +326,7 @@ let clickThrew = null;
 try { listeners['click']({ currentTarget: button }); } catch (e) { clickThrew = String(e); }
 setTimeout(() => {
   console.log(JSON.stringify({ text: button.textContent, threw: clickThrew, taValue: __ta.value }));
+  process.exit(0);
 }, 10);
 """
     out = _run_node(probe.replace("__SCRIPT__", script))

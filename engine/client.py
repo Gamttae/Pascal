@@ -515,6 +515,19 @@ def _call_route(
             client.close()
 
 
+def _record_token_count(value) -> int | None:
+    """A generation-record token count as an int, or None (#1465).
+
+    The record is parsed with parse_float=Decimal so cost math stays
+    exact; a float-typed count (100.0) or any other non-int is not a
+    trustworthy count and becomes None instead of poisoning the stored
+    JSON spend details.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def _spend_details(
     stats: dict,
     *,
@@ -531,9 +544,18 @@ def _spend_details(
     cost_basis: str = GENERATION_RECORD_COST_BASIS,
 ) -> dict:
     actual_model = stats.get("model")
+    if not isinstance(actual_model, str):
+        actual_model = None
     actual_provider = stats.get("provider_name")
-    prompt_tokens = stats.get("tokens_prompt")
-    completion_tokens = stats.get("tokens_completion")
+    if not isinstance(actual_provider, str):
+        actual_provider = None
+    # #1465: the generation record parses JSON floats as Decimal, so a
+    # float-typed token count (100.0) was persisted raw and made
+    # settle_attempt's JSON dump fail, wedging the reservation. Only a
+    # real non-negative int is a token count; anything else degrades to
+    # None (attestation_valid=False).
+    prompt_tokens = _record_token_count(stats.get("tokens_prompt"))
+    completion_tokens = _record_token_count(stats.get("tokens_completion"))
     # OpenRouter's generation record reports the served model's
     # canonical (dated) slug — or the tier variant that ran (a ``:free``
     # route reports ``<dated-snapshot>:free``) — not the requested
@@ -545,13 +567,9 @@ def _spend_details(
         actual_model in accepted_names
         and isinstance(actual_provider, str)
         and actual_provider.casefold() == slug.casefold()
-        and isinstance(prompt_tokens, int)
-        and not isinstance(prompt_tokens, bool)
-        and prompt_tokens >= 0
+        and prompt_tokens is not None
         and prompt_tokens <= max_prompt_tokens
-        and isinstance(completion_tokens, int)
-        and not isinstance(completion_tokens, bool)
-        and completion_tokens >= 0
+        and completion_tokens is not None
         and completion_tokens <= max_completion_tokens
     )
     return {

@@ -336,3 +336,18 @@ def test_cache_key_seed_has_no_field_boundary_collisions():
     assert cache.cache_key("m", "v1", None, msgs, route="", pin="") == cache.cache_key(
         "m", "v1", None, msgs
     )
+
+
+def test_cache_key_rejects_non_string_dict_keys_1520():
+    """Regression #1520: JSON seed coercion made int/bool/None/float/NaN
+    dict keys collide with their string spellings. Non-string keys must
+    raise UnkeyableMessages (fail closed) instead of fabricating a key."""
+    from engine.cache import UnkeyableMessages
+
+    for key in (1, True, None, 1.0, float("nan"), float("inf")):
+        with pytest.raises(UnkeyableMessages):
+            cache.cache_key("m", "p", None, [{key: "x"}])
+    # Control: string keys still key normally and distinctly.
+    a = cache.cache_key("m", "p", None, [{"1": "x"}])
+    b = cache.cache_key("m", "p", None, [{"2": "x"}])
+    assert a != b

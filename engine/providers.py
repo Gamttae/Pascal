@@ -1485,10 +1485,17 @@ def openrouter_inline_spend_facts(response: object, base_url: str) -> dict:
     facts: dict = {}
 
     usage = getattr(response, "usage", None)
-    raw_cost = getattr(usage, "cost", None) if usage is not None else None
-    if raw_cost is None and isinstance(usage, dict):
-        raw_cost = usage.get("cost")
-    if not isinstance(raw_cost, bool) and isinstance(raw_cost, (int, float, str)):
+
+    def _usage_field(name: str):
+        # #283: usage may be an object or a plain dict; read both.
+        if isinstance(usage, dict):
+            return usage.get(name)
+        return getattr(usage, name, None) if usage is not None else None
+
+    raw_cost = _usage_field("cost")
+    if not isinstance(raw_cost, bool) and isinstance(
+        raw_cost, (int, float, str, Decimal)
+    ):
         try:
             amount = Decimal(str(raw_cost))
         except (InvalidOperation, TypeError, ValueError):
@@ -1533,10 +1540,8 @@ def openrouter_inline_spend_facts(response: object, base_url: str) -> dict:
                 if selected is not None:
                     facts["selected_model"] = selected
 
-    prompt_tokens = getattr(usage, "prompt_tokens", None) if usage is not None else None
-    completion_tokens = (
-        getattr(usage, "completion_tokens", None) if usage is not None else None
-    )
+    prompt_tokens = _usage_field("prompt_tokens")
+    completion_tokens = _usage_field("completion_tokens")
     if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool):
         facts["inline_prompt_tokens"] = prompt_tokens
     if isinstance(completion_tokens, int) and not isinstance(completion_tokens, bool):

@@ -2801,3 +2801,53 @@ def test_is_openrouter_rejects_non_official_url_components_1408(base_url, expect
     """Regression #1408: port, userinfo, query and fragment conjuncts
     must be pinned; dropping them accepted non-official URLs as official."""
     assert providers.is_openrouter(base_url) is expected
+
+
+def test_inline_spend_facts_accepts_decimal_cost_and_dict_usage_283():
+    """Regression #283: inline spend facts dropped Decimal usage.cost and
+    read token fields via getattr only (missing dict-shaped usage), which
+    overstated spend and falsely refused valid reviews."""
+    import types as _types
+    from decimal import Decimal
+
+    response = _types.SimpleNamespace(
+        usage=_types.SimpleNamespace(
+            cost=Decimal("0.01"), prompt_tokens=5, completion_tokens=6
+        ),
+        provider="ProviderX",
+        openrouter_metadata=None,
+    )
+    facts = providers.openrouter_inline_spend_facts(
+        response, "https://openrouter.ai/api/v1"
+    )
+    assert facts["total_cost"] == Decimal("0.01")
+    assert facts["inline_prompt_tokens"] == 5
+    assert facts["inline_completion_tokens"] == 6
+
+    response = _types.SimpleNamespace(
+        usage={"cost": 0.01, "prompt_tokens": 7, "completion_tokens": 8},
+        provider="ProviderX",
+        openrouter_metadata=None,
+    )
+    facts = providers.openrouter_inline_spend_facts(
+        response, "https://openrouter.ai/api/v1"
+    )
+    assert facts["total_cost"] == Decimal("0.01")
+    assert facts["inline_prompt_tokens"] == 7
+    assert facts["inline_completion_tokens"] == 8
+
+
+def test_inline_spend_facts_still_rejects_bad_costs_283():
+    import types as _types
+    from decimal import Decimal
+
+    for bad in (True, Decimal("-0.01"), Decimal("NaN"), Decimal("Infinity")):
+        response = _types.SimpleNamespace(
+            usage={"cost": bad, "prompt_tokens": 1, "completion_tokens": 2},
+            provider="ProviderX",
+            openrouter_metadata=None,
+        )
+        facts = providers.openrouter_inline_spend_facts(
+            response, "https://openrouter.ai/api/v1"
+        )
+        assert "total_cost" not in facts, bad

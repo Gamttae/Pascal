@@ -337,6 +337,30 @@ def test_bot_login_mention_queues_on_real_payload_shape(tmp_path, monkeypatch):
     assert len(store.pending_commands()) == 2
 
 
+def test_long_pascal_argument_is_truncated_and_queued_782(tmp_path):
+    """Regression #782: a long @pascal explain argument must be truncated
+    to the store's 50-char cap and queued (202), not passed through to
+    record_command where the cap raises and the webhook 400s, silently
+    losing the command. Mutation-verified: deleting the [:50] slice makes
+    handle_webhook return 400 invalid_payload with nothing pending."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    long_arg = "x" * 70
+    headers, raw = _request(
+        _comment_payload(body=f"@pascal explain {long_arg}"),
+        event="issue_comment",
+        delivery="delivery-long-arg",
+    )
+    assert handle_webhook(headers, raw, SECRET, store) == (
+        202,
+        {"status": "command_queued"},
+    )
+    pending = store.pending_commands()
+    assert len(pending) == 1
+    assert pending[0]["command"] == "explain"
+    assert pending[0]["argument"] == "x" * 50
+    assert len(pending[0]["argument"]) == 50
+
+
 def test_review_comment_explain_command_carries_argument(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     payload = _comment_payload(body="@pascal explain 2")

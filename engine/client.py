@@ -1617,6 +1617,12 @@ def _recover_budgeted_response(
             continue
         if not isinstance(details, dict):
             continue
+        # #687: an invalid/unattested settlement can never be reused;
+        # skip it before route matching so its (possibly stale) route or
+        # fingerprint cannot block reuse of an older valid matching answer.
+        content = details.get("response_content")
+        if details.get("attestation_valid") is not True or not isinstance(content, str):
+            continue
         requested_model = details.get("requested_model")
         requested_provider = details.get("requested_provider")
         base_url = details.get("base_url")
@@ -1691,13 +1697,6 @@ def _recover_budgeted_response(
             # same job budget: keep scanning for one that matches the
             # current request, and if none does return None so chat()
             # reserves and sends a fresh attempt (#2265).
-            continue
-        content = details.get("response_content")
-        if details.get("attestation_valid") is not True or not isinstance(content, str):
-            # Older settlements may predate the attestation/content
-            # fields; they cannot be reused, but must not turn a
-            # different (valid, attested) settlement into a hard
-            # failure — keep scanning / let a fresh attempt be reserved.
             continue
         return content
     return None

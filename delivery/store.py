@@ -3078,6 +3078,50 @@ class DeliveryStore:
         finally:
             conn.close()
 
+    @staticmethod
+    def _experiment_cap_id(conn: sqlite3.Connection, experiment_id: str | None):
+        """The shared spend cap bound to a benchmark experiment, if any (#182)."""
+        if experiment_id is None:
+            return None
+        try:
+            row = conn.execute(
+                "SELECT spend_cap_id FROM benchmark_spend_experiment_caps "
+                "WHERE experiment_id = ?",
+                (experiment_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return row[0] if row is not None else None
+
+    @staticmethod
+    def _cap_attempt_rows(conn: sqlite3.Connection, cap_id: str):
+        """Spend attempts governed by a shared cap (#182).
+
+        Includes jobs bound directly through review_spend_caps and jobs
+        bound only through a benchmark experiment mapped to the cap. A job
+        carrying both bindings to the same cap is counted once.
+        """
+        rows = conn.execute(
+            "SELECT a.state, a.reserved_usd, a.actual_usd "
+            "FROM spend_attempts a JOIN review_spend_caps j "
+            "ON j.job_id = a.job_id WHERE j.cap_id = ?",
+            (cap_id,),
+        ).fetchall()
+        try:
+            extra = conn.execute(
+                "SELECT a.state, a.reserved_usd, a.actual_usd "
+                "FROM spend_attempts a "
+                "JOIN review_budgets r ON r.job_id = a.job_id "
+                "JOIN benchmark_spend_experiment_caps b "
+                "ON b.experiment_id = r.benchmark_experiment_id "
+                "WHERE b.spend_cap_id = ? AND r.job_id NOT IN "
+                "(SELECT job_id FROM review_spend_caps WHERE cap_id = ?)",
+                (cap_id, cap_id),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            extra = []
+        return rows + extra
+
     def set_review_budget(
         self,
         job_id: str,
@@ -3319,20 +3363,34 @@ class DeliveryStore:
                 raise BudgetExceeded(
                     "attempt reservation exceeds remaining review budget"
                 )
-            cap = conn.execute(
+            caps = []
+            direct_cap = conn.execute(
                 "SELECT c.cap_id, c.limit_usd, c.status FROM review_spend_caps j "
                 "JOIN spend_caps c ON c.cap_id = j.cap_id WHERE j.job_id = ?",
                 (job_id,),
             ).fetchone()
-            if cap is not None:
+            if direct_cap is not None:
+                caps.append(direct_cap)
+            # #182: an experiment-only binding is governed by the
+            # experiment's shared spend cap too, even without a direct
+            # review_spend_caps row.
+            experiment_cap_id = self._experiment_cap_id(conn, budget[1])
+            if experiment_cap_id is not None and (
+                direct_cap is None or direct_cap[0] != experiment_cap_id
+            ):
+                experiment_cap = conn.execute(
+                    "SELECT cap_id, limit_usd, status FROM spend_caps WHERE cap_id = ?",
+                    (experiment_cap_id,),
+                ).fetchone()
+                if experiment_cap is None:
+                    raise BudgetExceeded(
+                        "benchmark experiment shared spend cap is missing"
+                    )
+                caps.append(experiment_cap)
+            for cap in caps:
                 if cap[2] != "open":
                     raise BudgetExceeded("shared spend cap is closed")
-                cap_rows = conn.execute(
-                    "SELECT a.state, a.reserved_usd, a.actual_usd "
-                    "FROM spend_attempts a JOIN review_spend_caps j "
-                    "ON j.job_id = a.job_id WHERE j.cap_id = ?",
-                    (cap[0],),
-                ).fetchall()
+                cap_rows = self._cap_attempt_rows(conn, cap[0])
                 if any(state == "breach" for state, _, _ in cap_rows):
                     raise BudgetExceeded("shared spend cap has a settled overrun")
                 cap_used = sum(
@@ -3497,19 +3555,25 @@ class DeliveryStore:
             raise KeyError("spend job does not exist")
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT j.repo, j.number, j.head_sha, j.prompt_version, c.cap_id "
-                "FROM review_jobs j LEFT JOIN review_spend_caps c "
-                "ON c.job_id = j.job_id WHERE j.job_id = ?",
+                "SELECT j.repo, j.number, j.head_sha, j.prompt_version, c.cap_id, "
+                "r.benchmark_experiment_id FROM review_jobs j "
+                "LEFT JOIN review_spend_caps c ON c.job_id = j.job_id "
+                "LEFT JOIN review_budgets r ON r.job_id = j.job_id "
+                "WHERE j.job_id = ?",
                 (job_id,),
             ).fetchone()
-        if row is None:
-            raise KeyError("spend job does not exist")
+            if row is None:
+                raise KeyError("spend job does not exist")
+            spend_cap_id = row[4]
+            if spend_cap_id is None:
+                # #182: experiment-bound jobs report their effective cap.
+                spend_cap_id = self._experiment_cap_id(conn, row[5])
         return {
             "repo": row[0],
             "number": row[1],
             "head_sha": row[2],
             "prompt_version": row[3],
-            "spend_cap_id": row[4],
+            "spend_cap_id": spend_cap_id,
         }
 
     def spend_attempts(self, job_id: str) -> list[dict]:
@@ -3653,12 +3717,7 @@ class DeliveryStore:
             ).fetchone()
             if cap is None:
                 raise KeyError(f"unknown shared spend cap {cap_id!r}")
-            rows = conn.execute(
-                "SELECT a.state, a.reserved_usd, a.actual_usd "
-                "FROM spend_attempts a JOIN review_spend_caps j "
-                "ON j.job_id = a.job_id WHERE j.cap_id = ?",
-                (cap_id,),
-            ).fetchall()
+            rows = self._cap_attempt_rows(conn, cap_id)
         finally:
             conn.close()
         charged = sum(

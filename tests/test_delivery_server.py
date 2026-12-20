@@ -813,11 +813,11 @@ def test_access_log_includes_request_line_and_splits_error_path(tmp_path):
     try:
         # Accepted request (404): log must carry the request line.
         _get(server, "/no-such-path")
-        # HEAD has no do_HEAD -> send_error(501) path.
+        # PUT has no do_PUT -> send_error(501) path.
         import http.client as _hc
 
         conn = _hc.HTTPConnection("127.0.0.1", server.server_port)
-        conn.request("HEAD", "/healthz")
+        conn.request("PUT", "/healthz", body=b"x")
         resp = conn.getresponse()
         resp.read()
         conn.close()
@@ -831,9 +831,9 @@ def test_access_log_includes_request_line_and_splits_error_path(tmp_path):
     assert "501" in joined, records
     # Reason text must not sit in the status slot on its own line.
     assert not any(
-        r.strip() == "webhook HTTP Unsupported method ('HEAD')" for r in records
+        r.strip() == "webhook HTTP Unsupported method ('PUT')" for r in records
     ), records
-    assert "HEAD /healthz" in joined, records
+    assert "PUT /healthz" in joined, records
 
 
 def test_history_limit_is_clamped_to_bounds(tmp_path):
@@ -1712,5 +1712,37 @@ def test_dashboard_authorized_non_latin1_header_returns_false_1410(tmp_path):
         assert handler_cls._authorized(good) is True
         missing = types.SimpleNamespace(headers={})
         assert handler_cls._authorized(missing) is False
+    finally:
+        server.server_close()
+
+
+def test_head_healthz_returns_200_headers_without_body(tmp_path):
+    """Regression #418: HEAD /healthz must answer 200 (headers only)
+    so external HEAD health monitors see a healthy server."""
+    import http.client as _hc
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    server, _thread = _serve(store, SECRET)
+    try:
+        conn = _hc.HTTPConnection("127.0.0.1", server.server_port)
+        conn.request("HEAD", "/healthz")
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        assert resp.status == 200
+        assert body == b""
+        assert resp.getheader("Content-Type") == "application/json"
+        assert int(resp.getheader("Content-Length")) == len(b'{"status":"ok"}')
+        assert resp.getheader("X-Content-Type-Options") == "nosniff"
+
+        get_resp, get_body = _get(server, "/healthz")
+        assert get_resp.status == 200 and json.loads(get_body) == {"status": "ok"}
+
+        conn = _hc.HTTPConnection("127.0.0.1", server.server_port)
+        conn.request("HEAD", "/no-such-path")
+        other = conn.getresponse()
+        other_body = other.read()
+        conn.close()
+        assert other.status == 404 and other_body == b""
     finally:
         server.server_close()

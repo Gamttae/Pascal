@@ -550,6 +550,11 @@ CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_received
     ON webhook_deliveries(received_at);
 CREATE INDEX IF NOT EXISTS idx_review_jobs_claim
     ON review_jobs(state, lease_until, created_at);
+-- #773: the queued candidate is claimed oldest-first without temp-sorting
+-- the whole backlog; this covering-order index turns ORDER BY created_at,
+-- job_id LIMIT 1 into one ordered seek. IF NOT EXISTS migrates old DBs.
+CREATE INDEX IF NOT EXISTS idx_review_jobs_queued_order
+    ON review_jobs(state, created_at, job_id);
 -- known_repos() aggregates MAX(updated_at) per (repo, installation_id)
 -- every sweep (#1793): a covering index lets that GROUP BY stream
 -- without scanning the whole ledger or building a temp B-tree.
@@ -651,6 +656,52 @@ CREATE TABLE IF NOT EXISTS worker_heartbeats (
     last_seen REAL NOT NULL
 );
 """
+
+
+_CLAIM_COLS = (
+    "job_id, repo, number, head_sha, installation_id, "
+    "prompt_version, pass_mode, attempt_count, allow_draft, created_at"
+)
+_CLAIM_RAMP_FILTER = (
+    " AND (received_at IS NULL OR received_at <= ? "
+    "OR job_id IN (SELECT value FROM json_each(?)))"
+)
+
+
+def _claim_queued_sql(ignore_takeover_ramp: bool) -> str:
+    """Oldest queued candidate query (#773).
+
+    Per-branch LIMIT 1 keeps the queued scan a single ordered index seek
+    (idx_review_jobs_queued_order) instead of temp-sorting the entire
+    backlog under BEGIN IMMEDIATE; claim_next compares this candidate
+    with the expired-processing candidate to preserve global oldest-first.
+    """
+    sql = f"SELECT {_CLAIM_COLS} FROM review_jobs WHERE state = 'queued'"
+    if not ignore_takeover_ramp:
+        sql += _CLAIM_RAMP_FILTER
+    return sql + " ORDER BY created_at, job_id LIMIT 1"
+
+
+def _claim_expired_sql(ignore_takeover_ramp: bool) -> str:
+    """Oldest expired-processing candidate query (#773)."""
+    sql = (
+        f"SELECT {_CLAIM_COLS} FROM review_jobs "
+        "WHERE state = 'processing' AND lease_until <= ?"
+    )
+    if not ignore_takeover_ramp:
+        sql += _CLAIM_RAMP_FILTER
+    return sql + " ORDER BY created_at, job_id LIMIT 1"
+
+
+def _older_claim_row(queued_row, expired_row):
+    """Pick the oldest candidate by (created_at, job_id) (#773)."""
+    if queued_row is None:
+        return expired_row
+    if expired_row is None:
+        return queued_row
+    if (expired_row[9], expired_row[0]) < (queued_row[9], queued_row[0]):
+        return expired_row
+    return queued_row
 
 
 def _set_wal_mode(conn: sqlite3.Connection, *, timeout_s: float = 10.0) -> None:
@@ -2732,34 +2783,30 @@ class DeliveryStore:
         try:
             conn.execute("BEGIN IMMEDIATE")
             while True:
+                # #773: fetch one candidate per branch (queued via the
+                # ordered index, expired-processing via the lease index)
+                # and pick the older in Python. The single OR query used
+                # to temp-sort the entire queued backlog on every claim
+                # (43ms @100k queued) while holding BEGIN IMMEDIATE.
                 if ignore_takeover_ramp:
-                    row = conn.execute(
-                        "SELECT job_id, repo, number, head_sha, installation_id, "
-                        "prompt_version, pass_mode, attempt_count, allow_draft "
-                        "FROM review_jobs WHERE state = 'queued' OR "
-                        "(state = 'processing' AND lease_until <= ?) "
-                        "ORDER BY created_at, job_id LIMIT 1",
-                        (current,),
+                    queued_row = conn.execute(_claim_queued_sql(True)).fetchone()
+                    expired_row = conn.execute(
+                        _claim_expired_sql(True), (current,)
                     ).fetchone()
                 else:
-                    row = conn.execute(
-                        "SELECT job_id, repo, number, head_sha, installation_id, "
-                        "prompt_version, pass_mode, attempt_count, allow_draft "
-                        "FROM review_jobs WHERE (state = 'queued' OR "
-                        "(state = 'processing' AND lease_until <= ?)) "
-                        "AND (received_at IS NULL OR received_at <= ? "
-                        "OR job_id IN (SELECT value FROM json_each(?))) "
-                        "ORDER BY created_at, job_id LIMIT 1",
-                        (
-                            current,
-                            current
-                            if takeover_not_before is None
-                            else takeover_not_before,
-                            # The head's own takeover rows never wait
-                            # for their ramp.
-                            json.dumps(sorted(ignore_takeover_ramp_rows or [])),
-                        ),
+                    ramp_cutoff = (
+                        current if takeover_not_before is None else takeover_not_before
+                    )
+                    # The head's own takeover rows never wait for their ramp.
+                    ramp_rows = json.dumps(sorted(ignore_takeover_ramp_rows or []))
+                    queued_row = conn.execute(
+                        _claim_queued_sql(False), (ramp_cutoff, ramp_rows)
                     ).fetchone()
+                    expired_row = conn.execute(
+                        _claim_expired_sql(False),
+                        (current, ramp_cutoff, ramp_rows),
+                    ).fetchone()
+                row = _older_claim_row(queued_row, expired_row)
                 if row is None:
                     conn.commit()
                     return None

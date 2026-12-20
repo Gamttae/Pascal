@@ -1864,6 +1864,24 @@ def test_local_route_cost_bounds_cover_docker_hostnames():
         assert bounds.price_policy_id == "local-free-local-model"
 
 
+def test_local_free_bound_requires_the_local_provider_conjunct_829():
+    """Regression #829: the $0 local-free bound is for the ``local``
+    provider only. A different provider pointed at a localhost / docker-host
+    URL must not be priced at $0 (that would reserve nothing and never
+    charge the spend cap). Mutation-verified: deleting ``provider ==
+    "local" and`` from direct_cost_bounds makes this test fail."""
+    messages = [{"role": "user", "content": "hi"}]
+    for provider in ("hatch", "nvidia", "nous", "explicit"):
+        for base_url in (
+            "http://localhost:8080/v1",
+            "http://localhost:11434/v1",
+            "http://host.docker.internal:8080/v1",
+            "http://host.docker.internal:11434/v1",
+        ):
+            with pytest.raises(providers.UnpriceableRoute):
+                providers.direct_cost_bounds(provider, base_url, "model-a", messages)
+
+
 def test_serialized_prompt_bound_refuses_deeply_nested_messages():
     """Regression #1044: deeply nested messages raise UnpriceableRoute,
     never leak RecursionError out of any pricing caller."""

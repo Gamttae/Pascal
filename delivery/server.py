@@ -816,7 +816,10 @@ def create_server(
                 return
             try:
                 payload = json.loads(body)
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                # #272: ValueError covers JSONDecodeError and the
+                # >4300-digit int limit; RecursionError covers deep
+                # nesting — both must answer 400, not drop the socket.
                 self._send(400, {"status": "invalid_json"})
                 return
             model = payload.get("model") if isinstance(payload, dict) else None

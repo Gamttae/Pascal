@@ -4727,7 +4727,10 @@ class DeliveryStore:
                 "updated_at = excluded.updated_at, "
                 "finding_key = excluded.finding_key, "
                 "path = excluded.path, "
-                "finding_title = excluded.finding_title",
+                "finding_title = excluded.finding_title "
+                # #796: a stale poll arriving late must not overwrite a
+                # fresher count/updated_at row.
+                "WHERE excluded.updated_at >= comment_feedback.updated_at",
                 (
                     repo,
                     number,

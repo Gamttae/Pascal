@@ -361,6 +361,44 @@ def test_feedback_upserts_reaction_counts(tmp_path):
         )
 
 
+def test_feedback_stale_poll_does_not_overwrite_fresher_count_796(tmp_path):
+    """Regression #796: two concurrent polls ("comment_feedback" upsert)
+    were last-writer-wins on updated_at — a stale poll arriving late
+    overwrote a fresher reaction_count. A write older than the stored
+    updated_at must be ignored; equal/newer writes still apply."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+
+    def record(count, now):
+        store.record_feedback(
+            repo="owner/repo",
+            number=17,
+            comment_id=9,
+            sentiment="positive",
+            reaction_count=count,
+            finding_key="key-a",
+            path="src/a.py",
+            finding_title="Bug",
+            now=now,
+        )
+
+    record(9, 200.0)
+    record(5, 100.0)  # stale poll arrives last: ignored
+    with sqlite3.connect(tmp_path / "delivery.sqlite3") as conn:
+        row = conn.execute(
+            "SELECT reaction_count, updated_at, finding_title FROM comment_feedback"
+        ).fetchone()
+    assert row == (9, 200.0, "Bug")
+
+    # A newer or same-timestamp poll still updates in place.
+    record(11, 200.0)
+    record(12, 201.0)
+    with sqlite3.connect(tmp_path / "delivery.sqlite3") as conn:
+        row = conn.execute(
+            "SELECT reaction_count, updated_at FROM comment_feedback"
+        ).fetchone()
+    assert row == (12, 201.0)
+
+
 def test_feedback_memory_aggregates_by_finding_key(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
 

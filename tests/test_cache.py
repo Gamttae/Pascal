@@ -188,6 +188,27 @@ def test_write_prune_never_evicts_just_written_entry(tmp_path, monkeypatch):
     assert cache.read("newkey") == "hello"
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [[1, 2], {"content": 123}, {"content": None}, {"content": ["x"]}],
+)
+def test_read_rejects_non_dict_payload_and_non_string_content_777(
+    tmp_path, monkeypatch, payload
+):
+    """Regression #777: a cache file holding a JSON list (or other non-dict)
+    must read as a miss, not crash chat() with AttributeError; and a dict
+    whose content is not a string (123, null, list) must also miss rather
+    than return a non-str from the str-returning reader. Mutation-verified:
+    deleting either the isinstance(payload, dict) or the isinstance(content,
+    str) guard returns the bad value and fails."""
+    import json as _json
+
+    monkeypatch.setenv("REVIEW_CACHE_DIR", str(tmp_path))
+    key = "a" * 40
+    (tmp_path / f"{key}.json").write_text(_json.dumps(payload))
+    assert cache.read(key) is None
+
+
 def test_read_directory_entry_is_a_miss(tmp_path, monkeypatch):
     """#180: an entry path that is a directory (or otherwise unreadable)
     is a cache miss instead of raising out of read()."""

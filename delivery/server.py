@@ -320,9 +320,12 @@ def _set_env_model(env_path: str | Path, model: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write("".join(out))
             fh.flush()
+            # #818: chmod BEFORE the file fsync so the preserved mode is
+            # durable with the data; a chmod after fsync is metadata the
+            # directory fsync does not cover.
+            if existing_mode is not None:
+                os.chmod(tmp, existing_mode)
             os.fsync(fh.fileno())
-        if existing_mode is not None:
-            os.chmod(tmp, existing_mode)
         os.replace(tmp, target)
         # fsync the parent directory so the rename itself is durable
         # (#754), mirroring engine/cache.py's flush+fsync-before-replace.

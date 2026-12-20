@@ -791,6 +791,46 @@ def test_set_env_model_fsyncs_file_before_replace_and_dir_after(tmp_path, monkey
     assert events == ["fsync:file", "replace", "fsync:dir"], events
 
 
+def test_set_env_model_chmod_precedes_file_fsync_818(tmp_path, monkeypatch):
+    """Regression #818: the preserved-mode chmod ran after the temp
+    file's fsync, so a crash could lose the mode (directory fsync only
+    persists the rename). chmod must land before the file fsync so the
+    mode is durable with the data."""
+    import delivery.server as server_module
+
+    events = []
+    real_fsync = server_module.os.fsync
+    real_chmod = server_module.os.chmod
+    real_replace = server_module.os.replace
+
+    def recording_fsync(fd):
+        import stat as _stat
+
+        kind = "dir" if _stat.S_ISDIR(server_module.os.fstat(fd).st_mode) else "file"
+        events.append(f"fsync:{kind}")
+        return real_fsync(fd)
+
+    def recording_chmod(path, mode, *args, **kwargs):
+        events.append(f"chmod:{oct(mode)}")
+        return real_chmod(path, mode, *args, **kwargs)
+
+    def recording_replace(src, dst):
+        events.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(server_module.os, "fsync", recording_fsync)
+    monkeypatch.setattr(server_module.os, "chmod", recording_chmod)
+    monkeypatch.setattr(server_module.os, "replace", recording_replace)
+    env_path = tmp_path / ".env"
+    env_path.write_text("OTHER=keep\nREVIEW_MODEL=model-a\n")
+    env_path.chmod(0o640)
+    events.clear()
+    server_module._set_env_model(env_path, "model-b")
+    assert env_path.read_text() == "OTHER=keep\nREVIEW_MODEL=model-b\n"
+    assert events == ["chmod:0o640", "fsync:file", "replace", "fsync:dir"], events
+    assert env_path.stat().st_mode & 0o777 == 0o640
+
+
 def test_access_log_includes_request_line_and_splits_error_path(tmp_path):
     """Regression #753: log_message kept only args[1] (the status),
     discarding the request line, and send_error's reason text landed

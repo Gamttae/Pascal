@@ -2712,6 +2712,50 @@ def test_worker_skips_review_when_every_path_is_skipped(tmp_path, monkeypatch):
     assert result is not None and result["status"] == "skipped"
 
 
+def test_worker_skips_patchless_binary_only_pr_in_per_file_mode_185(
+    tmp_path, monkeypatch
+):
+    """Regression #185: a PR whose files are all legitimately patchless
+    (binary/rename/mode-only, patch "") has nothing to review. In per_file
+    mode review_pr would return [] with zero RPCs and _attestation would
+    block the job as attestation unavailable; it must skip like the
+    empty-files case instead."""
+
+    class _BinaryGitHub(FakeGitHub):
+        def list_pull_files(self, repo, number, installation_id, skip_globs=()):
+            return [
+                {
+                    "filename": "assets/logo.png",
+                    "patch": "",
+                    "additions": 0,
+                    "deletions": 0,
+                },
+                {
+                    "filename": "docs/old.md",
+                    "patch": "",
+                    "additions": 0,
+                    "deletions": 0,
+                },
+            ]
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+
+    def fail_review(pr, settings, *, budget):
+        raise AssertionError("patch-less PR must not call the model")
+
+    monkeypatch.setattr("delivery.worker.review_pr", fail_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, _BinaryGitHub()),
+        _settings(pass_mode="per_file"),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "skipped"
+
+
 def _stall_review(seconds=600.0):
     """A review that never returns inside the test's leash."""
 

@@ -2905,6 +2905,20 @@ class DeliveryWorker:
             if not self._finish(claim, now=now, state="blocked"):
                 return {"job_id": claim.job_id, "status": "lease_lost"}
             return {"job_id": claim.job_id, "status": "blocked", "reason": reason}
+        # #185: every remaining file is legitimately patchless (binary,
+        # rename or mode-only change — patch normalized to "" by the
+        # adapters, not patch_omitted above). Split modes batch only
+        # patch-bearing files and would return [] with zero RPCs, which
+        # _attestation then reports as "attestation unavailable" and
+        # blocks forever. There is nothing the reviewer can read, so
+        # skip like the empty-files case.
+        if not any(
+            isinstance(f, dict) and isinstance(f.get("patch"), str) and f.get("patch")
+            for f in files
+        ):
+            if not self._finish(claim, now=now, state="complete"):
+                return {"job_id": claim.job_id, "status": "lease_lost"}
+            return {"job_id": claim.job_id, "status": "skipped"}
         # #1815: the verifier prompt requires supplied source context
         # to CONFIRM a finding (and REFUTE when it is missing), so
         # verification needs repo context even when the review-side

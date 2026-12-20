@@ -3287,20 +3287,81 @@ def test_legacy_review_jobs_rebuild_keeps_positive_real_number(tmp_path):
     assert num == 5.5
 
 
-def test_read_only_store_rejects_every_write(tmp_path):
-    """A store opened with read_only=True raises ValueError on every
-    mutating method instead of leaking a raw sqlite OperationalError."""
+@pytest.mark.parametrize(
+    "method",
+    [
+        "enqueue_review",
+        "claim_next",
+        "renew_lease",
+        "finish",
+        "register_spend_cap",
+        "register_benchmark_experiment",
+        "close_spend_cap",
+        "set_review_budget",
+        "reserve_attempt",
+        "settle_attempt",
+        "record_attempt_response",
+        "release_attempt",
+        "save_review_result",
+        "save_posted_review_result",
+        "begin_review_post",
+        "rearm_review_post",
+        "block_review_result",
+        "mark_review_posted",
+        "record_command",
+        "claim_command",
+        "renew_command_claim",
+        "release_command",
+        "mark_command_processed",
+        "prune_retention",
+        "record_feedback",
+        "record_worker_heartbeat",
+    ],
+)
+def test_read_only_store_rejects_every_write(tmp_path, method):
+    """Regression #814: a store opened with read_only=True raises
+    ValueError on EVERY mutating method instead of leaking a raw sqlite
+    OperationalError. The guard must run before argument validation, so
+    dummy arguments still hit the read-only refusal."""
     path = tmp_path / "delivery.sqlite3"
     DeliveryStore(path)
     store = DeliveryStore(path, read_only=True)
-    with pytest.raises(ValueError):
-        _enqueue(store)
-    with pytest.raises(ValueError):
-        store.claim_next(worker_id="worker-1")
-    with pytest.raises(ValueError):
-        store.begin_review_post("job-1", "marker-1")
-    with pytest.raises(ValueError):
-        store.record_command(
+    calls = {
+        "enqueue_review": lambda: _enqueue(store),
+        "claim_next": lambda: store.claim_next(worker_id="worker-1"),
+        "renew_lease": lambda: store.renew_lease("job-1", "tok"),
+        "finish": lambda: store.finish("job-1", "tok"),
+        "register_spend_cap": lambda: store.register_spend_cap("cap-1", "1.00"),
+        "register_benchmark_experiment": lambda: store.register_benchmark_experiment(
+            "exp-1", "a" * 64
+        ),
+        "close_spend_cap": lambda: store.close_spend_cap("cap-1"),
+        "set_review_budget": lambda: store.set_review_budget("job-1", "1.00"),
+        "reserve_attempt": lambda: store.reserve_attempt("job-1", "att-1", "0.01"),
+        "settle_attempt": lambda: store.settle_attempt(
+            "job-1", "att-1", "0.01", details={}
+        ),
+        "record_attempt_response": lambda: store.record_attempt_response(
+            "job-1", "att-1", {"a": 1}
+        ),
+        "release_attempt": lambda: store.release_attempt(
+            "job-1", "att-1", proof="not sent"
+        ),
+        "save_review_result": lambda: store.save_review_result(
+            "job-1", "marker-1", {"summary": "", "comments": []}
+        ),
+        "save_posted_review_result": lambda: store.save_posted_review_result(
+            "job-1", "marker-1", {"summary": "", "comments": []}, 55
+        ),
+        "begin_review_post": lambda: store.begin_review_post("job-1", "marker-1"),
+        "rearm_review_post": lambda: store.rearm_review_post(
+            "job-1", "marker-1", "tok", retry_after_s=1
+        ),
+        "block_review_result": lambda: store.block_review_result(
+            "job-1", "marker-1", "reason"
+        ),
+        "mark_review_posted": lambda: store.mark_review_posted("job-1", "marker-1", 55),
+        "record_command": lambda: store.record_command(
             repo="owner/repo",
             number=17,
             installation_id=3,
@@ -3308,19 +3369,25 @@ def test_read_only_store_rejects_every_write(tmp_path):
             argument="2",
             actor="alice",
             source_comment_id=42,
-        )
-    with pytest.raises(ValueError):
-        store.prune_retention(max_age_seconds=3600)
-    with pytest.raises(ValueError):
-        store.record_feedback(
+        ),
+        "claim_command": lambda: store.claim_command("cmd-1", "tok"),
+        "renew_command_claim": lambda: store.renew_command_claim("cmd-1", "tok"),
+        "release_command": lambda: store.release_command("cmd-1", "tok"),
+        "mark_command_processed": lambda: store.mark_command_processed(
+            "cmd-1", claim_token="tok"
+        ),
+        "prune_retention": lambda: store.prune_retention(max_age_seconds=3600),
+        "record_feedback": lambda: store.record_feedback(
             repo="owner/repo",
             number=17,
             comment_id=1,
             sentiment="positive",
             reaction_count=1,
-        )
-    with pytest.raises(ValueError):
-        store.record_worker_heartbeat("worker-1")
+        ),
+        "record_worker_heartbeat": lambda: store.record_worker_heartbeat("worker-1"),
+    }
+    with pytest.raises(ValueError, match="store is read-only"):
+        calls[method]()
 
 
 @pytest.mark.parametrize(

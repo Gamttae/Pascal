@@ -2857,6 +2857,7 @@ class DeliveryStore:
         now: float | None = None,
         lease_seconds: float = 1800.0,
     ) -> bool:
+        self._ensure_writable()
         requested_now = None if now is None else _to_float(now)
         if (
             isinstance(lease_seconds, bool)
@@ -2899,6 +2900,7 @@ class DeliveryStore:
         state: str = "complete",
     ) -> bool:
         """Finish only if the caller still owns a live lease."""
+        self._ensure_writable()
         if state not in {"complete", "blocked", "failed"}:
             raise ValueError("terminal state must be complete, blocked, or failed")
         current = time.time() if now is None else _to_float(now)
@@ -2920,6 +2922,7 @@ class DeliveryStore:
 
     def register_spend_cap(self, cap_id: str, limit_usd) -> bool:
         """Register one immutable shared spend ceiling for multiple reviews."""
+        self._ensure_writable()
         if not isinstance(cap_id, str) or not cap_id.strip() or len(cap_id) > 128:
             raise ValueError(
                 "spend cap id must be a non-empty string of at most 128 chars"
@@ -2967,6 +2970,7 @@ class DeliveryStore:
         optional shared spend cap may be bound exactly once. Returns
         True when the experiment is newly registered.
         """
+        self._ensure_writable()
         if (
             not isinstance(experiment_id, str)
             or not experiment_id.strip()
@@ -3043,6 +3047,7 @@ class DeliveryStore:
 
     def close_spend_cap(self, cap_id: str) -> bool:
         """Stop new reservations under a shared cap without releasing anything."""
+        self._ensure_writable()
         if not isinstance(cap_id, str) or not cap_id.strip() or len(cap_id) > 128:
             raise ValueError(
                 "spend cap id must be a non-empty string of at most 128 chars"
@@ -3082,6 +3087,7 @@ class DeliveryStore:
         benchmark_experiment_id: str | None = None,
     ) -> bool:
         """Set an immutable review ceiling and optionally bind it to a shared cap."""
+        self._ensure_writable()
         limit = _money(limit_usd)
         if not isinstance(job_id, str):
             raise KeyError(f"unknown review job {bounded_repr(job_id)}")
@@ -3204,6 +3210,7 @@ class DeliveryStore:
         request_fingerprint: str | None = None,
     ) -> bool:
         """Durably reserve a bounded RPC charge before the transport is called."""
+        self._ensure_writable()
         if not isinstance(attempt_id, str) or not attempt_id or len(attempt_id) > 128:
             raise ValueError("attempt_id is required")
         if request_fingerprint is not None:
@@ -3380,6 +3387,7 @@ class DeliveryStore:
         details: dict,
     ) -> bool:
         """Atomically persist charge/attestation and release unused reservation."""
+        self._ensure_writable()
         actual = _money(actual_usd, allow_zero=True)
         if not isinstance(details, dict):
             raise ValueError("settlement details must be a JSON object")
@@ -3447,6 +3455,7 @@ class DeliveryStore:
         details: dict,
     ) -> bool:
         """Write response identity before cost lookup so a crash is recoverable."""
+        self._ensure_writable()
         if not isinstance(details, dict) or not details:
             raise ValueError("response identity must be a non-empty JSON object")
         if not isinstance(job_id, str) or not isinstance(attempt_id, str):
@@ -3554,6 +3563,7 @@ class DeliveryStore:
 
     def release_attempt(self, job_id: str, attempt_id: str, *, proof: str) -> bool:
         """Release only after a transport-level proof the request was not sent."""
+        self._ensure_writable()
         if not isinstance(proof, str) or not proof.strip():
             raise ValueError("proof is required before releasing a spend reservation")
         if not isinstance(job_id, str) or not isinstance(attempt_id, str):
@@ -3694,6 +3704,7 @@ class DeliveryStore:
         reason: str | None = None,
     ) -> bool:
         """Persist an immutable review result before dry-run or any GitHub POST."""
+        self._ensure_writable()
         if not isinstance(marker, str) or not marker or len(marker) > 256:
             raise ValueError("review marker is required")
         if not isinstance(result, dict):
@@ -3764,6 +3775,7 @@ class DeliveryStore:
         and leaves NO half-written ``ready`` row behind for the caller's
         normal review path to trip over.
         """
+        self._ensure_writable()
         if (
             isinstance(review_id, bool)
             or not isinstance(review_id, int)
@@ -3883,6 +3895,7 @@ class DeliveryStore:
         retry_after_s: float,
     ) -> bool:
         """Re-arm a POST only after a definite rejection and defer its lease."""
+        self._ensure_writable()
         if not isinstance(marker, str) or not marker:
             raise ValueError("review marker is required")
         if not isinstance(lease_token, str) or not lease_token:
@@ -3950,6 +3963,7 @@ class DeliveryStore:
         the block is idempotent only when it passes the exact same string;
         any difference is a conflict (see #1803 review).
         """
+        self._ensure_writable()
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
             raise ValueError("blocking reason is required")
         if not isinstance(job_id, str):
@@ -3992,6 +4006,7 @@ class DeliveryStore:
             conn.close()
 
     def mark_review_posted(self, job_id: str, marker: str, review_id: int) -> bool:
+        self._ensure_writable()
         if (
             isinstance(review_id, bool)
             or not isinstance(review_id, int)
@@ -4181,6 +4196,7 @@ class DeliveryStore:
         self, command_id: str, claim_token: str, *, now: float | None = None
     ) -> bool:
         """Atomically claim one pending command for this worker attempt."""
+        self._ensure_writable()
         if not isinstance(claim_token, str) or not claim_token:
             raise ValueError("command claim token is required")
         if not isinstance(command_id, str):
@@ -4213,6 +4229,7 @@ class DeliveryStore:
         Returns False when the claim is no longer ours (lost, released,
         or already processed) — the caller stops renewing.
         """
+        self._ensure_writable()
         if not isinstance(claim_token, str) or not claim_token:
             raise ValueError("command claim token is required")
         if not isinstance(command_id, str):
@@ -4234,6 +4251,7 @@ class DeliveryStore:
 
     def release_command(self, command_id: str, claim_token: str) -> bool:
         """Release a failed attempt's claim so the next drain retries it."""
+        self._ensure_writable()
         if not isinstance(command_id, str) or not isinstance(claim_token, str):
             return False
         with closing(self._connect()) as conn:
@@ -4252,6 +4270,7 @@ class DeliveryStore:
         claim_token: str | None = None,
         now: float | None = None,
     ) -> bool:
+        self._ensure_writable()
         if not isinstance(command_id, str) or (
             claim_token is not None and not isinstance(claim_token, str)
         ):

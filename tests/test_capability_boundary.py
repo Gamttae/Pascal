@@ -1018,6 +1018,8 @@ def test_security_md_lists_redelivery_post():
     for endpoint in sorted(redeliver_posts):
         assert endpoint in flat
     assert "scripts/redeliver.py" in flat
+
+
 def test_ci_test_job_pins_node_for_index_html_probes_1559():
     """Regression #1559: seven copy-script probes in test_index_html.py
     shell out to `node` and skip wholesale when it is missing. The CI

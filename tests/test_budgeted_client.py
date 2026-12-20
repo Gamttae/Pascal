@@ -3778,6 +3778,52 @@ def test_budgeted_settle_breach_propagates_as_breach_not_retryable(
     assert [a["state"] for a in attempts] == ["breach"]
 
 
+def test_chat_route_fallback_does_not_swallow_spend_breach_668(tmp_path, monkeypatch):
+    """Regression #668: a SpendBreachError from one route fell into
+    chat()'s generic next-route handler, reclassifying the terminal
+    breach and trying another route (second billed spend). It must
+    propagate immediately."""
+    monkeypatch.chdir(tmp_path)
+    r1 = Route(
+        provider="one",
+        base_url="https://one.example/v1",
+        models=("m1",),
+        api_key="k",
+    )
+    r2 = Route(
+        provider="two",
+        base_url="https://two.example/v1",
+        models=("m2",),
+        api_key="k",
+    )
+    settings = Settings(
+        base_url=r1.base_url,
+        api_key="k",
+        model="m1",
+        min_confidence=0.5,
+        allow_nits=False,
+        routes=(r1, r2),
+    )
+    monkeypatch.setattr(
+        client_mod,
+        "_resolve_target",
+        lambda route, messages, budget: (route.models[0], "slug", None),
+    )
+    monkeypatch.setattr(client_mod, "_pin_slug", lambda *a, **k: "")
+    calls = []
+
+    def fake_call_route(route, *args, **kwargs):
+        calls.append(route.provider)
+        if route.provider == "one":
+            raise SpendBreachError("settlement committed a breach")
+        return "SHOULD NOT RUN"
+
+    monkeypatch.setattr(client_mod, "_call_route", fake_call_route)
+    with pytest.raises(SpendBreachError):
+        client_mod.chat([{"role": "user", "content": "hi"}], settings, "v16")
+    assert calls == ["one"]
+
+
 @pytest.mark.parametrize("status", [400, 401, 403])
 def test_budgeted_definitive_4xx_releases_reservation_and_falls_through(
     tmp_path, monkeypatch, status

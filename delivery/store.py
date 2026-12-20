@@ -4934,7 +4934,17 @@ class DeliveryStore:
             ).fetchall()
         clusters: dict[tuple[str, str, str], dict] = {}
         severity_rank = {"blocker": 0, "major": 1, "minor": 2, "nit": 3}
-        for repo_name, job_id, created_at, result_json in rows:
+        for repo_name, job_id, raw_created_at, result_json in rows:
+            # #1387: normalize per-row created_at before comparing —
+            # a legacy/corrupt TEXT (or non-finite) timestamp crashed
+            # the >= comparison with raw TypeError and leaked a text
+            # last_seen. Unusable timestamps count as epoch 0.
+            try:
+                created_at = float(raw_created_at)
+            except (TypeError, ValueError, OverflowError):
+                created_at = 0.0
+            if not _is_finite(created_at):
+                created_at = 0.0
             result = _loads_result_json(result_json)
             if not isinstance(result, dict):
                 continue

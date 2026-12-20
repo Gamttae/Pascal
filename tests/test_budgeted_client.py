@@ -322,6 +322,66 @@ def test_budgeted_chat_refuses_a_response_with_no_generation_id(
     assert store.spend_state(job.job_id)["reserved_usd"] == "0.001200"
 
 
+def test_budgeted_content_parts_are_normalized_to_text_279(tmp_path, monkeypatch):
+    """Regression #279: content-parts must be joined to a string before
+    journalling/settlement; a list response_content broke the cache/reviewer
+    contract."""
+    response = _openrouter_inline_response()
+    response.choices[0].message.content = [{"type": "text", "text": "[]"}]
+    store, job, budget, settings, sent = _openrouter_harness(
+        monkeypatch,
+        tmp_path,
+        generation_stats=_unavailable_generation_record,
+        response=response,
+    )
+
+    assert (
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v5", budget=budget
+        )
+        == "[]"
+    )
+    attempt = store.spend_attempts(job.job_id)[-1]
+    assert attempt["state"] == "settled"
+    assert attempt["details"]["response_content"] == "[]"
+    assert attempt["details"]["attestation_valid"] is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [{"type": "text", "text": 123}],
+        ["plain string part"],
+        {"type": "text", "text": "[]"},
+        123,
+    ],
+)
+def test_budgeted_non_text_content_settles_at_bound_279(tmp_path, monkeypatch, bad):
+    """Regression #279: a non-text message shape is a provider error and
+    settles at the reservation bound with an invalid attestation, never
+    journalled as a non-str response_content."""
+    response = _openrouter_inline_response()
+    response.choices[0].message.content = bad
+    store, job, budget, settings, sent = _openrouter_harness(
+        monkeypatch,
+        tmp_path,
+        generation_stats=_unavailable_generation_record,
+        response=response,
+    )
+
+    with pytest.raises(SpendAttemptUnsettled, match="reservation bound"):
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v5", budget=budget
+        )
+    attempt = store.spend_attempts(job.job_id)[-1]
+    assert attempt["state"] == "settled"
+    assert attempt["details"]["attestation_valid"] is False
+    assert isinstance(attempt["details"].get("response_content"), str) or (
+        "response_content" not in attempt["details"]
+    )
+    assert store.spend_state(job.job_id)["reserved_usd"] == "0"
+
+
 def test_recovery_refuses_a_record_that_disagrees_with_the_journalled_response(
     tmp_path, monkeypatch
 ):

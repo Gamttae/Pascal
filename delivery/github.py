@@ -211,6 +211,11 @@ class GitHubApp:
         if self._token_wait_hook is not None:
             self._token_wait_hook(installation_id)
         with install_lock:
+            # #797: the outer `now` was sampled before possibly waiting
+            # behind a leader's fetch. Refresh it for the inner cache
+            # recheck so a token that has entered its final skew window
+            # during the wait is not handed out.
+            now = time.time()
             waited = False
             with self._lock:
                 cached = self._tokens.get(installation_id)
@@ -279,6 +284,9 @@ class GitHubApp:
             expiry = expiry_dt.timestamp()
         except (ValueError, OverflowError) as exc:
             raise ValueError("GitHub returned an invalid token expiry") from exc
+        # #797: refresh the clock after the HTTP fetch so a slow fetch
+        # cannot cache a token that is already inside the skew window.
+        now = time.time()
         # #1628: the local clock is not authoritative for a token GitHub
         # just issued. After a forward wall-clock step, `now` can be past
         # GitHub's own expiry while GitHub still honors the token; raising

@@ -374,6 +374,120 @@ def test_installation_token_concurrent_same_id_fetches_once(tmp_path, monkeypatc
     assert len(calls) == 1
 
 
+def test_installation_token_follower_rechecks_with_fresh_now_797(tmp_path, monkeypatch):
+    """Regression #797: a follower sampled `now` before waiting on the
+    per-installation lock and reused it for the inner cache recheck, so a
+    leader fetch that advanced the wall clock could hand it a token inside
+    the final skew window. The inner recheck must refresh time.time()."""
+    import threading
+
+    path, _ = _key_file(tmp_path)
+    base = 1_800_000_000
+    clock = {"now": base}
+    follower_thread = [None]
+    follower_calls = [0]
+
+    def fake_time():
+        if (
+            follower_thread[0] is not None
+            and threading.current_thread() is follower_thread[0]
+        ):
+            follower_calls[0] += 1
+            if follower_calls[0] >= 2:
+                return base + 20
+            return base
+        return clock["now"]
+
+    monkeypatch.setattr(github.time, "time", fake_time)
+    calls = []
+    started = threading.Event()
+    release = threading.Event()
+    follower_queued = threading.Event()
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            calls.append(1)
+            if len(calls) == 1:
+                started.set()
+                assert release.wait(timeout=10)
+                # Token has 75s of true life at base, but by the time
+                # the follower rechecks the clock is base+20 (55s < 60s skew).
+                expiry = (
+                    datetime.fromtimestamp(base + 75, tz=timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+                return _Response({"token": "tok-leader", "expires_at": expiry})
+            expiry = (
+                datetime.fromtimestamp(base + 3600, tz=timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+            return _Response({"token": "tok-fresh", "expires_at": expiry})
+
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    app._opener = FakeOpener()
+
+    def hook(_iid):
+        if (
+            follower_thread[0] is not None
+            and threading.current_thread() is follower_thread[0]
+        ):
+            follower_queued.set()
+
+    app._token_wait_hook = hook
+    results = {}
+
+    leader = threading.Thread(
+        target=lambda: results.__setitem__(1, app.installation_token(7))
+    )
+    leader.start()
+    assert started.wait(timeout=5)
+
+    def follower():
+        follower_thread[0] = threading.current_thread()
+        results[2] = app.installation_token(7)
+
+    follower_t = threading.Thread(target=follower)
+    follower_t.start()
+    assert follower_queued.wait(timeout=5)
+    release.set()
+    leader.join(timeout=5)
+    follower_t.join(timeout=5)
+
+    assert results == {1: "tok-leader", 2: "tok-fresh"}, results
+    assert len(calls) == 2
+
+
+def test_installation_token_post_fetch_guard_uses_fresh_now_797(tmp_path, monkeypatch):
+    """Regression #797: the cacheability guard ran with the `now` sampled
+    before the HTTP fetch, so a slow fetch could cache a token already
+    inside the final skew window. Refresh now after the fetch."""
+    path, _ = _key_file(tmp_path)
+    base = 1_800_000_000
+    clock = {"now": base}
+    monkeypatch.setattr(github.time, "time", lambda: clock["now"])
+    calls = []
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            calls.append(1)
+            expiry = (
+                datetime.fromtimestamp(base + 75, tz=timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+            # Slow fetch advances the wall clock 20s; only 55s remain.
+            clock["now"] = base + 20
+            return _Response({"token": "tok-slow", "expires_at": expiry})
+
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    app._opener = FakeOpener()
+    assert app.installation_token(7) == "tok-slow"
+    assert 7 not in app._tokens
+    assert len(calls) == 1
+
+
 def test_installation_token_registries_stay_bounded(tmp_path, monkeypatch):
     """Regression #111: lock/token registries clear on overflow."""
     path, _ = _key_file(tmp_path)

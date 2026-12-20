@@ -859,12 +859,15 @@ def create_server(
             return False
 
         def do_POST(self) -> None:
-            if self.path == "/api/backup-model":
+            # #277: ignore any query string like do_GET does; proxies may
+            # append parameters and the raw self.path comparison 404ed.
+            path = urlparse(self.path).path
+            if path == "/api/backup-model":
                 if self._reject_ambiguous_framing():
                     return
                 self._handle_backup_model()
                 return
-            if self.path != WEBHOOK_PATH:
+            if path != WEBHOOK_PATH:
                 self._send(404, {"status": "not_found"})
                 return
             if self._reject_ambiguous_framing():

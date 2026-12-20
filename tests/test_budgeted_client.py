@@ -3701,6 +3701,112 @@ def test_budgeted_openai_recovers_journaled_usage_without_resending(
     assert len(sends) == 1
 
 
+@pytest.mark.parametrize(
+    "provider,base_url,model,served_model",
+    [
+        ("local", "http://localhost:3000/v1", "auto", "served-local-model"),
+        (
+            "nous",
+            "https://inference-api.nousresearch.com/v1",
+            "stepfun/step-5-preview:free",
+            "stepfun/step-5-preview:free",
+        ),
+    ],
+)
+def test_budgeted_direct_non_openai_recovers_journaled_usage_without_resending(
+    tmp_path, monkeypatch, provider, base_url, model, served_model
+):
+    """Regression #166: crash recovery stranded reserved direct
+    non-OpenAI attempts (local/NVIDIA/Nous) forever because only the
+    OpenAI single-mode branch could reconcile a journalled usage
+    identity. Generalize recovery through direct_cost_bounds."""
+    monkeypatch.chdir(tmp_path)
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id=f"direct-recovery-{provider}",
+        payload_sha256="e" * 64,
+        repo="owner/repo",
+        number=8,
+        head_sha="f" * 40,
+        installation_id=1,
+        prompt_version="v16",
+    )
+    store.set_review_budget(job.job_id, "0.10")
+    budget = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=1024)
+    route = Route(
+        provider=provider,
+        base_url=base_url,
+        api_key="test-key",
+        models=(model,),
+    )
+    settings = Settings(
+        base_url=route.base_url,
+        api_key=route.api_key,
+        model=route.model,
+        min_confidence=0.5,
+        allow_nits=False,
+        reasoning="medium",
+        routes=(route,),
+        max_blended_rate=10.0,
+    )
+    sends = []
+
+    class FakeHTTPClient:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False
+
+    class FakeCompletion:
+        def create(self, **kwargs):
+            sends.append(kwargs)
+            return types.SimpleNamespace(
+                id="chatcmpl-direct-recovery",
+                model=served_model,
+                choices=[
+                    types.SimpleNamespace(
+                        message=types.SimpleNamespace(content="[]"),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=types.SimpleNamespace(prompt_tokens=100, completion_tokens=50),
+            )
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = types.SimpleNamespace(completions=FakeCompletion())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(openai, "DefaultHttpxClient", FakeHTTPClient)
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    real_settle = ReviewBudget.settle
+
+    class SimulatedCrash(BaseException):
+        pass
+
+    def crash_after_journal(self, *args, **kwargs):
+        raise SimulatedCrash
+
+    monkeypatch.setattr(ReviewBudget, "settle", crash_after_journal)
+    with pytest.raises(SimulatedCrash):
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v16", budget=budget
+        )
+    assert store.spend_attempts(job.job_id)[0]["state"] == "reserved"
+
+    monkeypatch.setattr(ReviewBudget, "settle", real_settle)
+    assert (
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v16", budget=budget
+        )
+        == "[]"
+    )
+    assert len(sends) == 1
+    attempt = store.spend_attempts(job.job_id)[0]
+    assert attempt["state"] == "settled"
+    assert attempt["details"]["attestation_valid"] is True
+
+
 def test_budgeted_settle_breach_propagates_as_breach_not_retryable(
     tmp_path, monkeypatch
 ):

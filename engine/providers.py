@@ -676,11 +676,18 @@ def blended_rate(pricing: dict) -> float | None:
     would silently win the min().
     """
     try:
-        p = float(pricing["prompt"])
-        c = float(pricing["completion"])
+        raw_prompt = pricing["prompt"]
+        raw_completion = pricing["completion"]
+        # #177: JSON booleans are ints; float(True) == 1.0 would mint a
+        # fake $1/Mtok price. Negative prices would flow through check_rate
+        # and win cheapest selection. Both are unusable pricing.
+        if isinstance(raw_prompt, bool) or isinstance(raw_completion, bool):
+            return None
+        p = float(raw_prompt)
+        c = float(raw_completion)
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    if not (math.isfinite(p) and math.isfinite(c)):
+    if not (math.isfinite(p) and math.isfinite(c)) or p < 0 or c < 0:
         return None
     factor = _discount_factor(pricing)
     if factor is None:

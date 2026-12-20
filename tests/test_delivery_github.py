@@ -2187,3 +2187,14 @@ def test_github_app_directory_key_path_raises_valueerror_1500(tmp_path):
     key_dir.mkdir()
     with pytest.raises(ValueError, match="private key file could not be read"):
         GitHubApp(app_id="12345", private_key_path=key_dir)
+
+
+def test_single_no_redirect_handler_definition_1456():
+    """Regression #1456: _NoRedirectHandler was duplicated in delivery.github
+    and engine.providers (and imported by gitlab through delivery.github).
+    Both modules and gitlab must share the engine copy."""
+    from engine import providers
+    from delivery import github, gitlab
+
+    assert github._NoRedirectHandler is providers._NoRedirectHandler
+    assert gitlab._NoRedirectHandler is providers._NoRedirectHandler

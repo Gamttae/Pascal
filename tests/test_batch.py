@@ -482,7 +482,10 @@ def test_unresolved_claim_never_resubmits(tmp_path, monkeypatch):
     assert p.read_text()  # claim untouched
 
 
-@pytest.mark.parametrize("status", [400, 404, 422, 429])
+# 401/403 (#343) are equally definitive: the auth check rejects the
+# request before any batch is created, so keeping the null-id claim
+# permanently poisons batch eligibility for that key.
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422, 429])
 def test_definitive_rejection_clears_claim_for_one_retry(tmp_path, monkeypatch, status):
     monkeypatch.chdir(tmp_path)
     fake = _install(

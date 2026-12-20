@@ -26,8 +26,8 @@ Never two submissions for one review request — the hard invariant:
   answers it; the orphaned batch, if any, was one tiny inference). The
   error message names the claim file so an operator who knows the POST
   failed can delete it deliberately.
-- Definitive synchronous rejections (400/404/422 — nothing was
-  persisted) clear the claim and allow a later resubmit; ambiguous
+- Definitive synchronous rejections (400/401/403/404/422/429 — nothing
+  was created) clear the claim and allow a later resubmit; ambiguous
   failures (transport errors, 5xx) keep it. A batch whose inference
   failed (per-request error, failed/cancelled/expired status) also
   clears — it produced no answer, so a retry is not a repeat. A batch
@@ -498,11 +498,14 @@ def call(
             status, body = _http("POST", base_url, api_key, "/batches", payload)
         except Exception as e:  # noqa: BLE001 — ambiguous fate: claim kept
             raise BatchError(f"batch submit failed ambiguously: {e}") from e
-        if status in (400, 404, 422, 429):
+        if status in (400, 401, 403, 404, 422, 429):
             # Definitive synchronous rejection — nothing was persisted.
             # 429 belongs here too (#2219): the rate limiter refused the
             # submit before any batch existed, so keeping the null-id claim
             # would poison the key forever for no uncertainty to protect.
+            # 401/403 (#343) likewise reject before any batch is created
+            # (auth-before-handler); a bad/rotated-key window must not
+            # permanently burn batch eligibility for every key it touched.
             _clear(custom_id)
             raise BatchError(
                 f"batch submit rejected (HTTP {status}): {json.dumps(body)[:200]}"

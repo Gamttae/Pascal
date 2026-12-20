@@ -360,6 +360,8 @@ When a PR title/body references an issue (`Closes #123`, `Fixes #1, #2`, `Refs #
 
 👍/👎 reactions on posted findings are recorded per finding (path + title) and aggregated per repo: findings reviewers repeatedly confirm or refute (≥3 reactions) re-enter later prompts as a capped feedback-memory window (`confirmed-useful` / `often-refuted`). Memory is prompt calibration only — it never changes model routing, budgets, or the precision gate. On re-review (each push), prior findings that no longer appear in the new review are listed as "Addressed in <sha>" in the review body, so fixed findings get a visible close-out signal (full GraphQL thread resolution is a follow-on).
 
+**Reaction feedback is untrusted, adversarial input.** GitHub's aggregate reaction counts include every account able to react — on a public repo that includes the PR author and any sockpuppet accounts — and the finding title is model-generated. A motivated actor can therefore plant reactions on one PR to steer the prompt memory on later PRs (prompt-integrity/calibration poisoning). Treat feedback memory strictly as best-effort calibration, never as a trusted or security-relevant signal; public-repo operators who consider this surface unacceptable should restrict Pascal to trusted/private repos (the polling is best-effort and never required for a review to run).
+
 ### Local CLI (pre-push review)
 
 Review a git diff before opening a PR — same engine/gate as the worker, against your env-configured model (local models included):

@@ -978,8 +978,29 @@ def test_local_model_pin_resolves_to_local_route(tmp_path, monkeypatch):
     assert s.base_url == "http://localhost:11434/v1"
     assert s.api_key == "local-key"
     assert s.routes[0].provider == "local"
-    # No cloud key is set, so only the keyless Kilo route trails local.
-    assert [r.provider for r in s.routes] == ["local", "kilo"]
+    # #815: an explicit non-Hermes pin resolves ONLY to the local route —
+    # no cloud/keyless tail may silently take over if local fails.
+    assert [r.provider for r in s.routes] == ["local"]
+
+
+def test_pinned_local_model_refuses_cloud_fallbacks_815(tmp_path, monkeypatch):
+    """Regression #815: with LOCAL_API_KEY and cloud keys all present, a
+    typo'd/non-Hermes REVIEW_MODEL resolved to (local, *keyed), so a
+    local 404 fell through and billed a cloud provider. An explicit
+    non-Hermes pin must resolve to the local route alone."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOCAL_API_KEY", "local-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv-key")
+    monkeypatch.setenv("REVIEW_MODEL", "z-ai/glm-5.3-flas")
+
+    s = Settings.from_env()
+
+    assert [r.provider for r in s.routes] == ["local"], s.routes
+    assert s.routes[0].model == "z-ai/glm-5.3-flas"
+    assert s.model == "z-ai/glm-5.3-flas"
+    assert s.api_key == "local-key"
 
 
 def test_local_auto_model_uses_local_default_base_url(tmp_path, monkeypatch):

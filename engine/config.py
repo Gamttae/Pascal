@@ -541,9 +541,12 @@ def _resolve_routes(
             # models, which are deliberately outside the Hermes set.
             # LOCAL_API_KEY + REVIEW_MODEL=auto (or any local model id)
             # selects that route; without the key the pin still refuses.
+            # #815: an explicit non-Hermes pin resolves to local ALONE —
+            # appending cloud routes let a local 404 (e.g. a typo'd
+            # model) silently fall through and bill a cloud provider.
             local = _local_route(model)
             if local is not None:
-                return (local, *keyed)
+                return (local,)
             all_models = [m for s in ROUTES for m in _models_of(s)]
             raise ValueError(
                 f"REVIEW_MODEL={bounded_repr(model)} is not in the Hermes model set "

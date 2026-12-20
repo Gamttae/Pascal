@@ -564,8 +564,22 @@ def call(
             # #2113: only clear the claim when the answer was actually
             # persisted — a silently skipped write (unusable cache dir)
             # must keep the claim so the next call adopts this batch
-            # instead of billing a second one.
-            if cache.write(custom_id, content):
+            # instead of billing a second one. #670: a transient cache
+            # OSError must not escape into route fallthrough (a second
+            # billed call for an already-paid answer) — log, keep the
+            # claim for reconcile, and still return the extracted answer.
+            try:
+                written = cache.write(custom_id, content)
+            except OSError as e:
+                logger.warning(
+                    "batch %s answered %s but the response cache write failed "
+                    "(%s) — claim kept; reconcile will retry",
+                    batch_id,
+                    custom_id,
+                    e,
+                )
+                return content
+            if written:
                 _clear(custom_id)
             else:
                 logger.warning(
@@ -656,7 +670,20 @@ def reconcile(base_url: str, api_key: str) -> list[str]:
             continue
         # #2113: a skipped cache write means the answer was NOT filed —
         # keep the claim (and out of `filed`) so the next pass retries.
-        if not cache.write(key, content):
+        # #670: a cache OSError here must keep this claim and let the
+        # rest of the pass continue instead of aborting every later claim.
+        try:
+            written = cache.write(key, content)
+        except OSError as e:
+            logger.warning(
+                "batch %s answered %s but the response cache write failed "
+                "(%s) — claim kept",
+                batch_id,
+                key,
+                e,
+            )
+            continue
+        if not written:
             logger.warning(
                 "batch %s answered %s but the response cache write was "
                 "skipped — claim kept",

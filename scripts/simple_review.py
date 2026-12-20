@@ -13,22 +13,33 @@ from scripts.review import _cli_settings
 def _load_pr(path: Path) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"PR file not found: {path}")
+    text = path.read_text()
+
+    def _parse(raw: str) -> dict:
+        try:
+            pr = json.loads(raw)
+        except RecursionError as exc:
+            raise ValueError(
+                f"PR file {path} exceeds maximum JSON nesting depth"
+            ) from exc
+        # Valid JSON that is not an object (a JSONL array export, a bare
+        # number) reaches review_pr's pr.get() and tracebacks there; fail
+        # here instead so the CLI reports it like any other bad file (#730).
+        if not isinstance(pr, dict):
+            raise ValueError("PR file must be a JSON object")
+        return pr
+
+    # #467: pretty-printed JSON is a valid PR file; try the whole document
+    # before falling back to the first non-empty line of a JSONL export.
+    try:
+        return _parse(text)
+    except json.JSONDecodeError:
+        pass
     # JSONL records use LF (CRLF is translated by read_text), not Unicode separators.
-    for raw in path.read_text().split("\n"):
+    for raw in text.split("\n"):
         line = raw.strip()
         if line:
-            try:
-                pr = json.loads(line)
-            except RecursionError as exc:
-                raise ValueError(
-                    f"PR file {path} exceeds maximum JSON nesting depth"
-                ) from exc
-            # Valid JSON that is not an object (a JSONL array export, a bare
-            # number) reaches review_pr's pr.get() and tracebacks there; fail
-            # here instead so the CLI reports it like any other bad file (#730).
-            if not isinstance(pr, dict):
-                raise ValueError("PR file must be a JSON object")
-            return pr
+            return _parse(line)
     raise ValueError(f"PR file {path} contains no JSON data")
 
 

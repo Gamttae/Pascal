@@ -479,6 +479,7 @@ tr:hover td{background:rgba(34,211,238,.05)}
 <section class="panel">
   <h2>Pipeline</h2>
   <div id="counts" class="counts"></div>
+  <p id="worker" class="worker"></p>
 </section>
 <section class="panel">
   <h2>Model / provider chain</h2>
@@ -543,6 +544,17 @@ tr:hover td{background:rgba(34,211,238,.05)}
         pill.className = 'count is-' + state;
         counts.appendChild(pill);
       });
+      // #674: render worker liveness in the shipped dashboard, not just
+      // in the secret-authenticated /api/status payload.
+      var workerPanel = document.getElementById('worker');
+      var age = status.worker_last_seen_age_s;
+      var ageText = age == null
+        ? ''
+        : ' (last heartbeat ' + Math.round(age) + 's ago)';
+      workerPanel.textContent = status.worker_alive
+        ? 'Worker: alive' + ageText
+        : 'Worker: dead' + (age == null ? ' (no heartbeat recorded)' : ageText);
+      workerPanel.className = 'worker ' + (status.worker_alive ? 'is-alive' : 'is-dead');
       var routes = document.getElementById('routes');
       routes.textContent = '';
       routes.appendChild(renderTable(status.routes, ['provider', 'base_url', 'models']));
@@ -753,7 +765,21 @@ def create_server(
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path == "/healthz":
-                self._send(200, {"status": "ok"})
+                # #674: the unauthenticated probe used by Docker
+                # HEALTHCHECK/entrypoint/monitors must expose worker
+                # liveness so a dead worker is visible outside the
+                # secret-protected /api/status payload. A ledger read
+                # failure must not drop the health response.
+                try:
+                    liveness = store.worker_liveness()
+                except Exception:
+                    logger.exception("/healthz liveness read failed")
+                    liveness = {
+                        "worker_alive": False,
+                        "worker_last_seen_at": None,
+                        "worker_last_seen_age_s": None,
+                    }
+                self._send(200, {"status": "ok", **liveness})
             elif parsed.path == "/":
                 self._send_html(200, DASHBOARD_HTML)
             elif parsed.path in ("/api/status", "/api/history"):

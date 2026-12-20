@@ -627,6 +627,50 @@ def test_dashboard_api_handles_non_json_error_responses(tmp_path):
         server.server_close()
 
 
+def test_healthz_surfaces_worker_liveness_674(tmp_path):
+    """Regression #674: /healthz (the unauthenticated endpoint used by
+    Docker HEALTHCHECK, entrypoint probes and monitors) omitted the
+    worker liveness signal, so a dead worker still read green. It must
+    carry the liveness fields without requiring the dashboard secret."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    server, _thread = _serve(store, SECRET)
+    try:
+        body = json.loads(_get(server, "/healthz")[1])
+        assert body["status"] == "ok"
+        assert body["worker_alive"] is False
+        assert body["worker_last_seen_age_s"] is None
+        assert body["worker_last_seen_at"] is None
+        store.record_worker_heartbeat("worker-1")
+        body = json.loads(_get(server, "/healthz")[1])
+        assert body["status"] == "ok"
+        assert body["worker_alive"] is True
+        assert body["worker_last_seen_at"] is not None
+        assert 0 <= body["worker_last_seen_age_s"] < 60
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_dashboard_html_renders_worker_liveness_674(tmp_path):
+    """Regression #674: the dashboard JS ignored the worker liveness
+    fields from /api/status, so operators could not see a dead worker
+    in the shipped HTML either. Pin the rendered panel + JS wiring."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    server, _thread = _serve(store, SECRET)
+    try:
+        _response, body = _get(server, "/")
+        html = body.decode() if isinstance(body, (bytes, bytearray)) else str(body)
+        assert 'id="worker"' in html
+        assert "status.worker_alive" in html
+        assert "status.worker_last_seen_age_s" in html
+        assert "Worker: alive" in html
+        assert "Worker: dead" in html
+        assert "is-dead" in html
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_status_surfaces_worker_liveness(tmp_path):
     """Regression #568: /api/status reports worker liveness so a dead
     worker is a first-class, alertable signal instead of silence."""
@@ -1311,7 +1355,10 @@ def test_create_server_binds_ipv6_loopback(tmp_path):
             conn.request("GET", "/healthz")
             resp = conn.getresponse()
             assert resp.status == 200
-            assert json.loads(resp.read()) == {"status": "ok"}
+            body = json.loads(resp.read())
+            # #674: /healthz now also carries worker liveness fields.
+            assert body["status"] == "ok"
+            assert body["worker_alive"] is False
             conn.close()
         finally:
             server.shutdown()

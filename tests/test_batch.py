@@ -511,6 +511,32 @@ def test_ambiguous_submit_failure_keeps_claim_forever(tmp_path, monkeypatch):
     assert len([c for c in fake.calls if c[0] == "POST"]) == 1  # never a second
 
 
+def test_batch_poll_sleep_is_capped_to_remaining_wait_242(tmp_path, monkeypatch):
+    """Regression #242: the poll loop slept a full POLL_INTERVAL_S (15s)
+    even when wait_s was smaller, overshooting the deadline and polling
+    again after expiry."""
+    monkeypatch.chdir(tmp_path)
+    clock = {"t": 0.0}
+
+    def fake_monotonic():
+        return clock["t"]
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        clock["t"] += s
+
+    sleeps = []
+    fake = _install(monkeypatch, [_submitted("b-242"), _open(), _open()])
+    monkeypatch.setattr(batch.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(batch.time, "sleep", fake_sleep)
+    monkeypatch.setattr(batch, "POLL_INTERVAL_S", 15.0)
+    with pytest.raises(batch.BatchPendingError, match="claim kept"):
+        batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=1.0)
+    assert sleeps == [1.0]
+    polls = [c for c in fake.calls if c[0] == "GET"]
+    assert len(polls) == 1  # no extra poll after the budget expired
+
+
 def test_deadline_expiry_keeps_claim(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _install(monkeypatch, [_submitted("b-3"), _open()])

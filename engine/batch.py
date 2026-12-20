@@ -578,12 +578,21 @@ def call(
         if s in _FINAL_DEAD:
             _clear(custom_id)  # no answer will ever come
             raise BatchError(f"batch {batch_id} {s}")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BatchPendingError(
+                f"batch {batch_id} still open after {wait_s}s — claim kept; "
+                f"a later reconcile files the answer when it lands"
+            )
+        # #242: never sleep past the wait budget — a small wait_s was
+        # overshot by a full POLL_INTERVAL_S (15s). Once that sleep
+        # lands at the deadline, fail without firing an extra poll.
+        time.sleep(min(POLL_INTERVAL_S, remaining))
         if time.monotonic() >= deadline:
             raise BatchPendingError(
                 f"batch {batch_id} still open after {wait_s}s — claim kept; "
                 f"a later reconcile files the answer when it lands"
             )
-        time.sleep(POLL_INTERVAL_S)
 
 
 def reconcile(base_url: str, api_key: str) -> list[str]:

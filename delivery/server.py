@@ -943,7 +943,14 @@ def create_server(
                 # nesting — both must answer 400, not drop the socket.
                 self._send(400, {"status": "invalid_json"})
                 return
-            model = payload.get("model") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                # A valid-JSON non-object body (e.g. a deep array the C
+                # decoder accepted under a raised recursion limit) is
+                # malformed input for this route, not an unknown model
+                # (#1289).
+                self._send(400, {"status": "invalid_json"})
+                return
+            model = payload.get("model")
             if settings is None:
                 self._send(503, {"status": "settings_unavailable"})
                 return

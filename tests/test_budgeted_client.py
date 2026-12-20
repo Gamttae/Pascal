@@ -177,6 +177,94 @@ def test_for_batch_and_ensemble_split_rpc_cap():
         uncapped.for_batch(0)
 
 
+def test_budgeted_route_threads_messages_into_reserve_828(tmp_path, monkeypatch):
+    """Regression #828: _call_budgeted_route must pass the actual messages
+    to provider_cost_bounds so the reserve prices the serialized prompt
+    instead of 1M-token stated capacity. Mutation-verified: dropping the
+    messages= kwarg returns to $0.59 capacity pricing and refuses this
+    $0.01-capped job before the send."""
+    monkeypatch.chdir(tmp_path)
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="delivery-828",
+        payload_sha256="a" * 64,
+        repo="owner/repo",
+        number=1,
+        head_sha="b" * 40,
+        installation_id=1,
+        prompt_version="v5",
+    )
+    store.set_review_budget(job.job_id, "0.01")
+    budget = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=100)
+    route = Route(
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="key",
+        models=("model-x",),
+        allowed_providers=("ProviderX",),
+    )
+    settings = Settings(
+        base_url=route.base_url,
+        api_key=route.api_key,
+        model=route.model,
+        min_confidence=0.5,
+        allow_nits=False,
+        routes=(route,),
+        max_blended_rate=10.0,
+    )
+    endpoint = {
+        "name": "ProviderX | model-x-20260826",
+        "provider_name": "ProviderX",
+        "status": 0,
+        "pricing": {"prompt": "0.00000059", "completion": "0.00000001"},
+        "context_length": 1_000_000,
+        "max_prompt_tokens": 1_000_000,
+        "supported_parameters": ["max_completion_tokens"],
+    }
+    client_mod.providers._catalog_cache.clear()
+    monkeypatch.setattr(
+        client_mod.providers, "fetch_endpoints", lambda *a, **kw: [endpoint]
+    )
+    seen = {"calls": 0}
+
+    class FakeCompletion:
+        def create(self, **kwargs):
+            seen["pre_send_state"] = store.spend_state(job.job_id)
+            seen["calls"] += 1
+            raise RuntimeError("stop after reserve")
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = types.SimpleNamespace(completions=FakeCompletion())
+
+        def close(self):
+            pass
+
+    fake_openai = types.ModuleType("openai")
+    fake_openai.OpenAI = FakeOpenAI
+    fake_openai.DefaultHttpxClient = lambda **kwargs: types.SimpleNamespace()
+    monkeypatch.setitem(__import__("sys").modules, "openai", fake_openai)
+    try:
+        with pytest.raises(SpendAttemptUnsettled, match="reservation retained"):
+            client_mod._call_budgeted_route(
+                route,
+                [{"role": "user", "content": "hi"}],
+                settings,
+                "model-x",
+                "ProviderX",
+                "v5",
+                budget,
+                0,
+            )
+    finally:
+        client_mod.providers._catalog_cache.clear()
+    assert seen["calls"] == 1
+    reserved = Decimal(seen["pre_send_state"]["reserved_usd"])
+    # Capacity pricing would reserve ~$0.59 and breach the $0.01 cap before
+    # the send; the serialized prompt reserve is well under a cent.
+    assert Decimal("0") < reserved < Decimal("0.01"), seen["pre_send_state"]
+
+
 def test_budgeted_chat_settles_from_the_response_when_the_record_is_not_visible(
     tmp_path, monkeypatch
 ):

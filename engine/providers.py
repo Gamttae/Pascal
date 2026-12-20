@@ -913,11 +913,15 @@ def _endpoint_candidates(
     best row at that worst rate (fastest wins — ``_speed_key``).
     """
     _check_provider_sequence(allowed_providers, "allowed_providers")
+    raw_allowed = list(allowed_providers) if allowed_providers is not None else []
     approved = None
-    if allowed_providers:
-        approved = {
-            str(p).strip().lower() for p in allowed_providers if str(p or "").strip()
-        } or None
+    if raw_allowed:
+        approved = {str(p).strip().lower() for p in raw_allowed if str(p or "").strip()}
+        if not approved:
+            # #290: a non-empty allowlist naming only blanks restricts to
+            # no provider at all — fail closed instead of becoming None
+            # (unrestricted) and selecting any upstream.
+            return []
     candidates = []
     fitting_slugs: set[str] = set()
     for e in endpoints or []:
@@ -1161,9 +1165,11 @@ def provider_cost_bounds(
     if not isinstance(provider_slug, str) or not provider_slug.strip():
         raise UnpriceableRoute("route is not pinned to one provider")
     _check_provider_sequence(allowed_providers, "allowed_providers")
-    approved = {
-        str(p).strip().lower() for p in allowed_providers if str(p or "").strip()
-    }
+    raw_allowed = list(allowed_providers) if allowed_providers is not None else []
+    approved = {str(p).strip().lower() for p in raw_allowed if str(p or "").strip()}
+    if raw_allowed and not approved:
+        # #290: blank-only allowlist names no provider — fail closed.
+        raise UnpriceableRoute("route allowlist names no providers")
     if approved and provider_slug.lower() not in approved:
         raise UnpriceableRoute("selected provider violates the route allowlist")
 

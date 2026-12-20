@@ -16,9 +16,10 @@ Known v1 limits (follow-ons, not silent gaps):
 - Reaction summaries aren't in discussion payloads (separate award
   endpoint), so feedback polling records nothing on GitLab yet.
 - `create_review` posts the marker summary note first, then
-  discussions best-effort one by one: a failed discussion never
-  loses the marker record (recovery finds it via notes), at the
-  cost of that one comment potentially missing until re-review.
+  discussions and the optional approval; a per-discussion or
+  approve failure raises out of `create_review` after the marker
+  note is posted (#412), so the worker never records a partial
+  post as complete. Recovery finds the marker note via notes.
 """
 
 from __future__ import annotations
@@ -591,6 +592,13 @@ class GitLabClient:
             or isinstance(note.get("id"), bool)
         ):
             raise ValueError("GitLab note response has no valid id")
+        # #412: GitLab posts are not atomic (marker note, then one
+        # discussion per finding, then optional approve). Attempt every
+        # piece so one bad position does not drop the later findings,
+        # but never return success when any piece failed — raise the
+        # first failure so the worker records the outcome as incomplete
+        # rather than marking the MR fully reviewed.
+        first_failure: Exception | None = None
         for payload in positions:
             try:
                 self._api_json(
@@ -598,14 +606,14 @@ class GitLabClient:
                     f"/projects/{project}/merge_requests/{number}/discussions",
                     payload,
                 )
-            except Exception as exc:  # noqa: BLE001 — best-effort per comment
+            except Exception as exc:  # noqa: BLE001 — keep posting the rest
                 logger.warning(
-                    "GitLab discussion post failed (%s); continuing",
+                    "GitLab discussion post failed (%s)",
                     type(exc).__name__,
                 )
+                if first_failure is None:
+                    first_failure = exc
         if event == "APPROVE":
-            # Best-effort: the summary note (with marker) is the record;
-            # an approve failure must not lose it.
             try:
                 self._api_json(
                     "POST",
@@ -613,6 +621,10 @@ class GitLabClient:
                 )
             except Exception as exc:  # noqa: BLE001 — note already posted
                 logger.warning("GitLab MR approve failed (%s)", type(exc).__name__)
+                if first_failure is None:
+                    first_failure = exc
+        if first_failure is not None:
+            raise first_failure
         return note["id"]
 
     def search_code(self, repo: str, query: str, installation_id: int) -> list[dict]:

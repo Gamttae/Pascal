@@ -656,8 +656,10 @@ def test_create_review_summary_only_and_request_changes_post_note():
     assert seen == [{"body": "summary only"}, {"body": "please fix"}]
 
 
-def test_create_review_discussion_failure_still_lands_marker_note():
-    """One bad discussion must not lose the review or duplicate on retry."""
+def test_create_review_discussion_failure_raises_after_marker_note_412():
+    """Regression #412: a failed discussion must not return success — the
+    marker note is still posted first so recovery can detect the partial
+    post, but the failure propagates to the worker."""
     import urllib.error as _urlerror
 
     seen = []
@@ -678,16 +680,48 @@ def test_create_review_discussion_failure_still_lands_marker_note():
             ("merge_requests/7", MR),
         ]
     )
-    review_id = client.create_review(
-        "g/p",
-        7,
-        1,
-        commit_id="a" * 40,
-        body="summary",
-        comments=[{"path": "src/a.py", "line": 3, "body": "x", "side": "RIGHT"}],
+    with pytest.raises(_urlerror.HTTPError):
+        client.create_review(
+            "g/p",
+            7,
+            1,
+            commit_id="a" * 40,
+            body="summary",
+            comments=[{"path": "src/a.py", "line": 3, "body": "x", "side": "RIGHT"}],
+        )
+    assert seen == ["note", "discussion"]  # marker first, failure propagated
+
+
+def test_create_review_approve_failure_propagates_412():
+    """Regression #412: a failed approve must not be swallowed as success."""
+    seen = []
+
+    def failing_approve(request):
+        seen.append("approve")
+        raise RuntimeError("approve refused")
+
+    def note(request):
+        seen.append("note")
+        return {"id": 56}
+
+    client = _client(
+        [
+            ("merge_requests/7/approve", failing_approve),
+            ("merge_requests/7/notes", note),
+            ("merge_requests/7", MR),
+        ]
     )
-    assert review_id == 55
-    assert seen == ["note", "discussion"]  # marker first, failure tolerated
+    with pytest.raises(RuntimeError, match="approve refused"):
+        client.create_review(
+            "g/p",
+            7,
+            1,
+            commit_id="a" * 40,
+            body="summary",
+            comments=[],
+            event="APPROVE",
+        )
+    assert seen == ["note", "approve"]
 
 
 def test_create_status_maps_failure_and_truncates():

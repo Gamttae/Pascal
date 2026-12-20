@@ -2637,3 +2637,36 @@ def test_per_file_batch_failure_is_isolated_339(monkeypatch, caplog):
     monkeypatch.setattr(reviewer, "chat", unsettled_second)
     with pytest.raises(SpendAttemptUnsettled, match="may have been accepted"):
         reviewer.review_pr(pr, _settings(pass_mode="per_file"))
+
+
+@pytest.mark.parametrize(
+    "suggestion",
+    ["x=1\nrm -rf important", "x=1\ry=2", "x=1\r\ny=2", "a\nb\nc"],
+)
+def test_to_comment_drops_multiline_suggestions_298(suggestion):
+    """Regression #298: suggestions are a single-added-line replacement
+    contract, but only length and ``` were rejected — internal newlines
+    passed through, then the local --fix applier silently skipped them and
+    GitHub rendered broken multi-line blocks. Drop them at the boundary."""
+    c = reviewer.to_comment(
+        {
+            "path": "a.py",
+            "line": 1,
+            "confidence": 0.9,
+            "title": "t",
+            "body": "b",
+            "suggestion": suggestion,
+        }
+    )
+    assert c is not None and c.suggestion == ""
+    # Control: a single-line suggestion (including leading indentation
+    # and surrounding newlines) is still kept.
+    ok = reviewer.to_comment(
+        {
+            "path": "a.py",
+            "line": 1,
+            "confidence": 0.9,
+            "suggestion": "\n    return x\n",
+        }
+    )
+    assert ok is not None and ok.suggestion == "    return x"

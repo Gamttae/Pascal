@@ -1523,6 +1523,28 @@ def test_format_findings_degrades_huge_int_line_and_confidence():
     assert finite.startswith("src/a.py:2 [minor/correctness] Issue")
 
 
+def test_parse_unified_diff_scales_linearly_not_quadratically_313():
+    """Regression #313: patch accumulation used `+=` per line (quadratic),
+    so a ~120k-line hunk took seconds of pure parser CPU. Accumulating
+    per-file line lists and joining once must stay fast while producing
+    byte-identical patches."""
+    import time
+
+    body = "".join(f"+line {i}\n" for i in range(120_000))
+    diff = (
+        "diff --git a/big.py b/big.py\n--- a/big.py\n+++ b/big.py\n"
+        "@@ -1 +1,120000 @@\n" + body
+    )
+    start = time.perf_counter()
+    files = cli.parse_unified_diff(diff)
+    elapsed = time.perf_counter() - start
+    assert files[0]["filename"] == "big.py"
+    assert files[0]["patch"].count("\n") == 120_001
+    assert files[0]["patch"].startswith("@@ -1 +1,120000 @@\n+line 0\n")
+    assert files[0]["patch"].endswith("+line 119999\n")
+    assert elapsed < 2.0, f"quadratic accumulation suspected: {elapsed:.2f}s"
+
+
 def test_parse_unified_diff_headerless_filename_containing_space_b():
     """Regression #207: header-less binary entry whose path contains
     ' b/' must keep the full path, not split at the first marker."""

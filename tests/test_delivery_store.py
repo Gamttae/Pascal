@@ -6640,6 +6640,24 @@ def test_recent_jobs_surfaces_verify_skipped_1775(tmp_path):
     assert rows[18]["verify_skipped"] is False
 
 
+def test_review_metrics_includes_breach_charges_263(tmp_path):
+    """Regression #263: a breach settlement commits a real charge before
+    raising BudgetExceeded, but review_metrics only counted settled rows
+    and understated cost exactly when an overrun occurred."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store, delivery_id="d-263", digest="e" * 64)
+    store.set_review_budget(job.job_id, "0.50")
+    assert store.reserve_attempt(job.job_id, "attempt-1", "0.05") is True
+    with pytest.raises(BudgetExceeded):
+        store.settle_attempt(job.job_id, "attempt-1", "0.07", details={"model": "m"})
+    assert store.spend_state(job.job_id)["charged_usd"] == "0.07"
+
+    metrics = store.review_metrics()
+    assert metrics["cost_usd_total"] == "0.07"
+    repo = next(r for r in metrics["repos"] if r["repo"] == "owner/repo")
+    assert repo["cost_usd"] == "0.07"
+
+
 def test_review_metrics_tolerates_text_and_blob_created_at_1464(tmp_path):
     """Regression #1464: TEXT/BLOB created_at row aborted the whole
     review_metrics report at fromtimestamp; it now buckets as unknown."""

@@ -4760,9 +4760,9 @@ class DeliveryStore:
     def review_metrics(self, *, since: float | None = None) -> dict:
         """Read-only delivery aggregates over the ledger (#24).
 
-        Per-repo job/review/finding counts and settled cost, global
+        Per-repo job/review/finding counts and charged cost, global
         findings-by-severity, and a per-day series (UTC) of jobs,
-        findings, and settled cost. Findings are counted from POSTED
+        findings, and charged cost. Findings are counted from POSTED
         results only (matching finding_clusters): dry-run never reached
         the git host and ready/blocked results may be superseded or
         never delivered, so counting them would mix unlike populations
@@ -4795,7 +4795,8 @@ class DeliveryStore:
             cost_rows = conn.execute(
                 "SELECT j.repo, j.created_at, a.actual_usd "
                 "FROM spend_attempts a JOIN review_jobs j ON j.job_id = a.job_id "
-                "WHERE a.state = 'settled' AND a.actual_usd IS NOT NULL "
+                "WHERE a.state IN ('settled', 'breach') "
+                "AND a.actual_usd IS NOT NULL "
                 "AND (? IS NULL OR (j.created_at >= ? AND j.created_at <= ?))",
                 (since_value, since_value, _now),
             ).fetchall()

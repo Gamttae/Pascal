@@ -139,11 +139,16 @@ def _http(
             return resp.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         try:
-            return e.code, json.loads(
-                providers.read_bounded(e, cap=_ERROR_BODY_CAP, timeout_s=_TIMEOUT_S)
-            )
-        except Exception:  # noqa: BLE001 — unreadable/oversized error body
-            return e.code, None
+            try:
+                return e.code, json.loads(
+                    providers.read_bounded(e, cap=_ERROR_BODY_CAP, timeout_s=_TIMEOUT_S)
+                )
+            except Exception:  # noqa: BLE001 — unreadable/oversized error body
+                return e.code, None
+        finally:
+            # #789: open() raised before any with-block; close the error
+            # response body so the socket is released now, not at GC.
+            e.close()
 
 
 def _batch_of(body) -> dict:

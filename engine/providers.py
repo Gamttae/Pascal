@@ -287,6 +287,9 @@ def canonical_model_slug(base_url: str, model: str, api_key: str) -> str | None:
                     # generation-record model names (#863).
                     slug = canonical.strip()
             except Exception as e:  # noqa: BLE001 — resolution is best-effort
+                # #789: close an HTTPError response body before dropping it.
+                if isinstance(e, urllib.error.HTTPError):
+                    e.close()
                 logger.warning("canonical slug lookup failed for %s (%s)", model, e)
             # Cache both outcomes: success for the full TTL, failure for
             # the short negative window (#2054). Every leader path reaches
@@ -641,6 +644,9 @@ def fetch_endpoints(base_url: str, model: str, api_key: str) -> list[dict]:
         endpoints = data.get("data", {}).get("endpoints", [])
         return endpoints if isinstance(endpoints, list) else []
     except Exception as e:  # noqa: BLE001 — any fetch failure degrades to unpinned
+        # #789: close an HTTPError response body before dropping it.
+        if isinstance(e, urllib.error.HTTPError):
+            e.close()
         logger.warning(
             "provider catalog fetch failed for %s (%s) — routing unpinned", url, e
         )
@@ -1561,6 +1567,9 @@ def get_generation_stats(
                     parse_float=Decimal,
                 )
         except urllib.error.HTTPError as exc:
+            # #789: close every error response body; code/headers stay
+            # valid on the closed HTTPError for the caller.
+            exc.close()
             if exc.code != 404:
                 raise
             last_404 = exc

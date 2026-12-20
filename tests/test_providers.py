@@ -1459,6 +1459,75 @@ def test_generation_stats_waits_within_its_budget_for_a_slow_record(monkeypatch)
     assert len(attempts) == 2
 
 
+def _raise_http_error_with_fp(fp, headers=None, code=500):
+    import email.message
+    import urllib.error
+
+    hdrs = headers if headers is not None else email.message.Message()
+
+    def raiser(request, *, timeout):
+        raise urllib.error.HTTPError(request.full_url, code, "error", hdrs, fp)
+
+    return raiser
+
+
+def test_fetch_endpoints_closes_http_error_body_789(monkeypatch):
+    """Regression #789: fetch_endpoints catches an HTTPError without
+    closing its response body, leaking the socket until GC."""
+    import io
+
+    fp = io.BytesIO(b'{"error":"boom"}')
+    monkeypatch.setattr(
+        providers, "open_no_redirect", _raise_http_error_with_fp(fp, code=500)
+    )
+    assert providers.fetch_endpoints("https://openrouter.ai/api/v1", "m/x", "k") == []
+    assert fp.closed
+
+
+def test_canonical_model_slug_closes_http_error_body_789(monkeypatch):
+    """Regression #789: canonical_model_slug catches an HTTPError without
+    closing its response body."""
+    import io
+
+    fp = io.BytesIO(b'{"error":"boom"}')
+    monkeypatch.setattr(
+        providers, "open_no_redirect", _raise_http_error_with_fp(fp, code=503)
+    )
+    assert (
+        providers.canonical_model_slug(
+            "https://openrouter.ai/api/v1", "close-789/model", "close-789-key"
+        )
+        is None
+    )
+    assert fp.closed
+
+
+def test_generation_stats_closes_http_error_body_789(monkeypatch):
+    """Regression #789: get_generation_stats retains/raises HTTPError
+    objects without closing their response bodies (404 wait loop and
+    immediate non-404 raise)."""
+    import email.message
+    import io
+    import urllib.error
+
+    for code in (404, 500):
+        headers = email.message.Message()
+        headers["X-Probe"] = "1"
+        fp = io.BytesIO(b'{"error":"boom"}')
+        monkeypatch.setattr(
+            providers,
+            "open_no_redirect",
+            _raise_http_error_with_fp(fp, headers=headers, code=code),
+        )
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            providers.get_generation_stats(
+                "https://openrouter.ai/api/v1", "secret-test", "gen-abc", wait_s=0
+            )
+        assert excinfo.value.code == code
+        assert excinfo.value.headers["X-Probe"] == "1"
+        assert fp.closed
+
+
 def test_fetch_endpoints_does_not_forward_credentials_on_redirect():
     destination_authorization = []
 

@@ -164,6 +164,39 @@ def test_http_caps_error_body_to_none(monkeypatch):
     assert body is None
 
 
+def test_http_error_response_is_closed(monkeypatch):
+    """Regression #789: HTTPError is raised by open(), so its response
+    body is never entered as a with-block. The error path must close
+    it on both the parseable-body and unreadable/oversized-body paths."""
+    import email.message
+    import io
+    import urllib.error
+
+    raised = []
+    for raw, expected in (
+        (b'{"message":"nope"}', {"message": "nope"}),
+        (b"not-json", None),
+        (b"x" * (batch._ERROR_BODY_CAP + 1), None),
+    ):
+        fp = io.BytesIO(raw)
+
+        def raise_with_body(req, timeout=None, _fp=fp):
+            err = urllib.error.HTTPError(
+                url=req.full_url,
+                code=400,
+                msg="bad request",
+                hdrs=email.message.Message(),
+                fp=_fp,
+            )
+            raised.append(err)
+            raise err
+
+        monkeypatch.setattr(batch.providers, "open_no_redirect", raise_with_body)
+        status, body = batch._http("GET", OR, "k", "/batches/b-1")
+        assert (status, body) == (400, expected)
+        assert fp.closed
+
+
 def test_http_does_not_forward_credentials_across_redirects():
     source_authorization = []
     destination_authorization = []

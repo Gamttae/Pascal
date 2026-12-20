@@ -71,8 +71,8 @@ def _completed(custom_id, content="batch-answer"):
     }
 
 
-def _claim_file(tmp_path, key, batch_id):
-    d = tmp_path / "data" / "batch"
+def _claim_file(tmp_path, key, batch_id, directory=None):
+    d = directory or (tmp_path / "data" / "batch")
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{key}.json"
     p.write_text(json.dumps({"custom_id": key, "batch_id": batch_id, "created_at": 0}))
@@ -327,7 +327,7 @@ def test_unusable_cache_destination_keeps_batch_claim(tmp_path, monkeypatch):
     out = batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30)
     assert out == "answer-1"
     assert cache.read(KEY) is None
-    claim = tmp_path / "data" / "batch" / f"{KEY}.json"
+    claim = tmp_path / "batch" / f"{KEY}.json"
     assert claim.exists()
     assert json.loads(claim.read_text())["batch_id"] == "b-1"
 
@@ -345,14 +345,14 @@ def test_reconcile_unusable_cache_keeps_claim_and_does_not_report_filed(
     """Regression #2113: a skipped cache write means the answer was not
     filed — reconcile must keep the claim and leave key out of `filed`."""
     monkeypatch.chdir(tmp_path)
-    _claim_file(tmp_path, KEY, "b-done")
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("x")
     monkeypatch.setenv("REVIEW_CACHE_DIR", str(blocker))
+    _claim_file(tmp_path, KEY, "b-done", directory=tmp_path / "batch")
     _install(monkeypatch, [_completed(KEY, "answer-1")])
     assert batch.reconcile(OR, "k") == []
     assert cache.read(KEY) is None
-    claim = tmp_path / "data" / "batch" / f"{KEY}.json"
+    claim = tmp_path / "batch" / f"{KEY}.json"
     assert claim.exists()
     assert json.loads(claim.read_text())["batch_id"] == "b-done"
 
@@ -890,6 +890,32 @@ def test_clear_failure_after_filing_keeps_answer(tmp_path, monkeypatch, caplog):
     assert out == "answer-1"
     assert cache.read(KEY) == "answer-1"
     assert KEY in caplog.text
+
+
+def test_batch_ledger_dir_follows_review_cache_dir_217(tmp_path, monkeypatch):
+    """Regression #217: the batch ledger was hardcoded to cwd-relative
+    data/batch, so with an absolute REVIEW_CACHE_DIR two workers in
+    different cwds used separate claims and could double-submit. The
+    ledger now derives from the cache dir's parent lazily (or an
+    explicit REVIEW_BATCH_DIR)."""
+    shared = tmp_path / "shared"
+    monkeypatch.setenv("REVIEW_CACHE_DIR", str(shared / "cache"))
+    assert batch.batch_dir() == shared / "batch"
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    monkeypatch.chdir(a)
+    assert batch._create_claim("key217") is True
+    monkeypatch.chdir(b)
+    assert batch._read_claim("key217") is not None
+    assert (shared / "batch" / "key217.json").exists()
+    # Explicit override wins regardless of cwd.
+    monkeypatch.setenv("REVIEW_BATCH_DIR", str(tmp_path / "custom"))
+    assert batch.batch_dir() == tmp_path / "custom"
+    # Unset both overrides still defaults to data/cache's sibling.
+    monkeypatch.delenv("REVIEW_BATCH_DIR")
+    monkeypatch.delenv("REVIEW_CACHE_DIR")
+    assert batch.batch_dir() == Path("data/batch")
 
 
 def test_create_claim_and_record_fsync_file_and_directory(tmp_path, monkeypatch):

@@ -61,7 +61,30 @@ from .config import Settings
 
 logger = logging.getLogger(__name__)
 
-LEDGER_DIR = Path("data/batch")
+_DEFAULT_LEDGER_DIR = Path("data/batch")
+# Kept as a module-level name so tests/internal callers can override it
+# directly; production resolves through batch_dir() lazily (#217).
+LEDGER_DIR = _DEFAULT_LEDGER_DIR
+
+
+def batch_dir() -> Path:
+    """The batch claim ledger directory, resolved lazily per use (#217).
+
+    Claims, the response cache, and reconcile must agree across working
+    directories: an explicit REVIEW_BATCH_DIR wins, otherwise the ledger
+    is the sibling ``batch`` of the configured review cache dir (which
+    itself defaults to cwd-relative ``data/cache`` → ``data/batch``).
+    Like cache.cache_dir(), this is resolved at each use rather than at
+    import so .env values loaded later still apply.
+    """
+    if LEDGER_DIR != _DEFAULT_LEDGER_DIR:
+        return LEDGER_DIR
+    override = (os.environ.get("REVIEW_BATCH_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return cache.cache_dir().parent / "batch"
+
+
 # Aged unique *.tmp temp files left by a crashed _record are swept by
 # reconcile (#787); fresh ones may belong to an active writer, and a
 # unique mkstemp name is never reopened by a later writer (#787 review).
@@ -167,7 +190,7 @@ def _status_of(status: int, body) -> str | None:
 
 
 def _claim_path(key: str) -> Path:
-    return LEDGER_DIR / f"{key}.json"
+    return batch_dir() / f"{key}.json"
 
 
 def _read_claim(key: str) -> dict | None:
@@ -223,8 +246,9 @@ def _create_claim(key: str, owner: str = "") -> bool:
     submits for a key; every other caller adopts or stands down.
     """
     path = _claim_path(key)
+    ledger = path.parent
     try:
-        LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+        ledger.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise BatchError(f"failed to create batch claim for {key}: {exc}") from exc
     try:
@@ -250,7 +274,7 @@ def _create_claim(key: str, owner: str = "") -> bool:
             )
             f.flush()
             os.fsync(f.fileno())
-        _fsync_dir(LEDGER_DIR)
+        _fsync_dir(ledger)
     except OSError as exc:
         if fd_owned:
             try:
@@ -272,9 +296,9 @@ def _record(key: str, batch_id: str, owner: str = "") -> None:
     # held from creation until replace. reconcile's aged sweep only
     # removes files it can lock non-blockingly, so even a writer paused
     # for over an hour keeps its temp file.
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f"{_claim_path(key).stem}-", suffix=".tmp", dir=LEDGER_DIR
-    )
+    path = _claim_path(key)
+    ledger = path.parent
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.stem}-", suffix=".tmp", dir=ledger)
     tmp = Path(tmp_name)
     try:
         try:
@@ -298,14 +322,14 @@ def _record(key: str, batch_id: str, owner: str = "") -> None:
             )
             f.flush()
             os.fsync(f.fileno())
-            os.replace(tmp, _claim_path(key))
+            os.replace(tmp, path)
     finally:
         # #787: never leak a temp file on a failed write/replace.
         try:
             tmp.unlink()
         except FileNotFoundError:
             pass
-    _fsync_dir(LEDGER_DIR)
+    _fsync_dir(ledger)
 
 
 def _clear(key: str) -> None:
@@ -600,9 +624,10 @@ def reconcile(base_url: str, api_key: str) -> list[str]:
     here (#787).
     """
     filed = []
-    LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+    ledger = batch_dir()
+    ledger.mkdir(parents=True, exist_ok=True)
     now = time.time()
-    for p in sorted(LEDGER_DIR.glob("*.tmp")):
+    for p in sorted(ledger.glob("*.tmp")):
         try:
             if now - p.stat().st_mtime <= TMP_ORPHAN_AGE_S:
                 continue
@@ -616,7 +641,7 @@ def reconcile(base_url: str, api_key: str) -> list[str]:
                 os.unlink(p)
         except OSError:
             continue
-    for p in sorted(LEDGER_DIR.glob("*.json")):
+    for p in sorted(ledger.glob("*.json")):
         try:
             claim = json.loads(p.read_text())
         except (OSError, ValueError):

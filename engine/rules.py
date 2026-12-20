@@ -743,8 +743,15 @@ def fetch_repo_rules(
         _log_fetch_failure("rules directory", exc)
         rule_names = []
     for name in rule_names:
+        if budget <= 0:
+            # #295: check the budget before fetching (mirroring the
+            # contracts loop) so an exhausted budget never downloads
+            # more rule files only to discard them.
+            break
         add(f"{RULES_DIR}/{name}", fetch(f"{RULES_DIR}/{name}"))
     for auto in AUTO_RULE_FILES:
+        if budget <= 0:
+            break
         add(auto, fetch(auto))
 
     contracts: list[dict] = []

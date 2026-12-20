@@ -263,7 +263,19 @@ def cache_key(
         raise UnkeyableMessages(f"messages are not JSON-keyable: {exc}") from exc
 
 
+def _is_cache_key(key: object) -> bool:
+    """Cache keys are exactly the 40-char lowercase-hex sha1 stems
+    cache_key emits (the same ownership rule pruning enforces, #1296)."""
+    return (
+        isinstance(key, str)
+        and len(key) == 40
+        and all(c in "0123456789abcdef" for c in key)
+    )
+
+
 def read(key: str) -> str | None:
+    if not _is_cache_key(key):
+        return None
     cache_file = cache_dir() / f"{key}.json"
     try:
         payload = json.loads(cache_file.read_text())
@@ -297,6 +309,8 @@ def write(key: str, content: str) -> bool:
             type(content).__name__,
         )
         return False
+    if not _is_cache_key(key):
+        raise ValueError("cache key must be a 40-character lowercase hex sha1")
     directory = cache_dir()
     cache_file = directory / f"{key}.json"
     try:

@@ -586,6 +586,20 @@ def test_parse_review_v15_object_envelope():
     assert extras == {}
 
 
+def test_parse_review_v15_update_summary_validated():
+    """Regression #1781: the follow-up prose summary is carried as a
+    validated string extra, and non-string/blank values are dropped."""
+    text = '{"summary": "s", "update_summary": " Guarded retries. ", "findings": []}'
+    _summary, _raw, extras = reviewer.parse_review_v15(text, _pr())
+    assert extras == {"update_summary": "Guarded retries."}
+    bad = '{"summary": "s", "update_summary": 42, "findings": []}'
+    _s, _r, extras = reviewer.parse_review_v15(bad, _pr())
+    assert extras == {}
+    blank = '{"summary": "s", "update_summary": "   ", "findings": []}'
+    _s, _r, extras = reviewer.parse_review_v15(blank, _pr())
+    assert extras == {}
+
+
 def test_parse_review_v15_falls_back_to_array_on_bare_array():
     text = '[{"path": "a.py", "line": 1, "confidence": 0.9}]'
     summary, raw, extras = reviewer.parse_review_v15(text, _pr())

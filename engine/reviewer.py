@@ -183,7 +183,7 @@ def _parse_versioned(kind: str, text: str, pr: dict, files_override=None) -> lis
         summary, findings, extras = parse_review_v15(text, parse_pr)
         if summary and not pr.get("summary"):
             pr["summary"] = summary
-        for key in ("effort", "merge_risk", "intent", "proof"):
+        for key in ("effort", "merge_risk", "intent", "proof", "update_summary"):
             if key in extras and key not in pr:
                 pr[key] = extras[key]
         return findings
@@ -433,7 +433,7 @@ def parse_review_v15(text: str, pr: dict) -> tuple[str, list[dict], dict]:
             # posture — strings only (bools are not str, so the
             # isinstance check drops them), stripped, non-blank.
             # Caps are applied again at storage in the worker.
-            for field in ("intent", "proof"):
+            for field in ("intent", "proof", "update_summary"):
                 value = data.get(field)
                 if isinstance(value, str) and value.strip():
                     extras[field] = value.strip()

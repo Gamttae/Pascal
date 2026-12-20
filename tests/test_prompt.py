@@ -799,6 +799,9 @@ def test_v15_followup_summary_scoped_to_update_diff():
     ]
     assert "instead summarize" in follow[0]["content"]
     assert "update_diff" in follow[0]["content"]
+    # #1781: follow-up asks for a prose update_summary, never on round one.
+    assert '"update_summary"' in follow[0]["content"]
+    assert "update_summary" not in first[0]["content"]
 
 
 def test_truncation_marker_counts_toward_total_budget():

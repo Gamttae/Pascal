@@ -1724,7 +1724,9 @@ _FOLLOWUP_SUMMARY_INSTRUCTION = (
     "reviewed head. For the summary field, instead summarize "
     "only what changed in update_diff (the latest commit(s)); do "
     "not re-summarize the whole PR. Findings still anchor to the "
-    "full PR diff."
+    'full PR diff. Also include an "update_summary" field: '
+    "1-3 plain-prose sentences summarizing what changed in "
+    "update_diff (do not list filenames)."
 )
 
 # Checklist/expert prompts have no summary/intent envelope field, so the
@@ -1746,7 +1748,9 @@ _FOLLOWUP_INTENT_INSTRUCTION = (
     "reviewed head. For the intent field, instead summarize "
     "only what changed in update_diff (the latest commit(s)); do "
     "not re-summarize the whole PR. Findings still anchor to the "
-    "full PR diff."
+    'full PR diff. Also include an "update_summary" field: '
+    "1-3 plain-prose sentences summarizing what changed in "
+    "update_diff (do not list filenames)."
 )
 
 

@@ -372,6 +372,7 @@ def _isfinite_number(value: int | float) -> bool:
 
 
 _SUMMARY_MAX_CHARS = 1500
+_UPDATE_SUMMARY_MAX_CHARS = 600
 # Per-field caps for the structured walkthrough fields (#659): intent
 # stays a short plain-language problem statement; proof may carry
 # test names/media links/log excerpts but stays bounded so long logs
@@ -2981,6 +2982,12 @@ class DeliveryWorker:
         intent = _intent.strip()[:_INTENT_MAX_CHARS] if isinstance(_intent, str) else ""
         _proof = pr.get("proof")
         proof = _proof.strip()[:_PROOF_MAX_CHARS] if isinstance(_proof, str) else ""
+        _update_summary = pr.get("update_summary")
+        update_summary = (
+            _update_summary.strip()[:_UPDATE_SUMMARY_MAX_CHARS]
+            if isinstance(_update_summary, str)
+            else ""
+        )
         inline, rejected = build_inline_comments(findings, files)
         addressed = self._addressed_findings(claim, inline, prior_snapshot)
         attestation = self._attestation(claim)
@@ -3023,6 +3030,8 @@ class DeliveryWorker:
         if update_files:
             result["previous_head_sha"] = previous_head_sha
             result["update_files"] = [f["filename"] for f in update_files[:50]]
+            if update_summary:
+                result["update_summary"] = update_summary
         self.store.save_review_result(claim.job_id, marker, result, state=state)
         if state == "blocked":
             if not self._finish(claim, now=now, state="blocked"):
@@ -3365,6 +3374,12 @@ class DeliveryWorker:
         proof_text = (
             _proof.strip() if isinstance(_proof, str) and _proof.strip() else ""
         )
+        _update_summary = result.get("update_summary")
+        update_summary = (
+            _update_summary.strip()[:_UPDATE_SUMMARY_MAX_CHARS]
+            if isinstance(_update_summary, str)
+            else ""
+        )
         if intent_text:
             segments.append(f"## Intent\n\n{_marker_safe(intent_text)}")
         if proof_text:
@@ -3376,7 +3391,11 @@ class DeliveryWorker:
         # instead of a fresh whole-PR narrative. Validated at render
         # time like every other stored field.
         update_files = result.get("update_files")
-        if isinstance(update_files, list) and update_files:
+        if update_summary:
+            segments.append(
+                "## Changes since last review\n\n" + _marker_safe(update_summary)
+            )
+        elif isinstance(update_files, list) and update_files:
             # Same render-time normalisation as the Addressed list (#807):
             # a PR-controlled filename can carry newlines, backticks and
             # a forged marker/heading into this posted body (#1932).

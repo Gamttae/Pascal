@@ -435,9 +435,12 @@ def _truncate(patch: str, max_lines: int = MAX_PATCH_LINES) -> str:
     and N covers the displaced content line too. This keeps the
     build_payload_files invariant (total <= MAX_TOTAL_LINES) true:
     previously every truncated file added one uncounted marker line.
-    A zero/negative cap cannot hold content plus marker; emit just
-    the marker so truncation is still signalled.
+    A zero/negative cap cannot hold content plus marker, so it emits
+    nothing (#669) — previously a marker line still leaked out for
+    each zero-capped file when file_count exceeded MAX_TOTAL_LINES.
     """
+    if max_lines <= 0:
+        return ""
     lines = _lf_lines(patch)
     if len(lines) <= max_lines:
         return patch
@@ -1575,6 +1578,11 @@ def build_payload_files(files: list[dict]) -> list[dict]:
                 # MAX_TOTAL_CONTEXT_CHARS bytes, each file within its
                 # cap, cut on a code-point boundary.
                 entry["source_context"] = _utf8_prefix(ctx, char_cap)
+        # #669: a zero-capped file has no patch to review — omit the
+        # entry entirely (like patchless inputs) instead of shipping an
+        # empty patch or a marker line beyond the line budget.
+        if not entry["patch"]:
+            continue
         payload_files.append(entry)
     return payload_files
 

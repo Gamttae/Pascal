@@ -826,10 +826,32 @@ def test_truncation_marker_counts_toward_total_budget():
     out = _truncate(patch, 3).splitlines()
     assert len(out) == 3
     assert out[-1] == "... [truncated 8 more lines]"
-    # Zero/one caps: marker alone, no leading blank line, omitted
+    # One-line cap: marker alone, no leading blank line, omitted
     # counts exactly the lines not sent (reviewer finding).
     assert _truncate(patch, 1) == "... [truncated 10 more lines]"
-    assert _truncate(patch, 0) == "... [truncated 10 more lines]"
+    # #669: a zero/negative cap cannot hold content or a marker line;
+    # emitting the marker re-broke total <= MAX_TOTAL_LINES when the
+    # file count exceeded the budget.
+    assert _truncate(patch, 0) == ""
+    assert _truncate(patch, -1) == ""
+
+
+def test_zero_cap_files_do_not_emit_marker_lines_669():
+    """Regression #669: with more files than MAX_TOTAL_LINES, zero-capped
+    files each emitted their truncation marker line, so the payload
+    exceeded the total line budget (2000 one-line files -> 2000 lines).
+    Zero-cap truncation must contribute nothing and the zero-cap entry
+    must be omitted from the payload."""
+    files = [{"path": f"f{i}.py", "patch": "+x"} for i in range(2000)]
+    payload = _payload(build_messages("t", "b", files)[1]["content"])
+    assert len(payload["files"]) == MAX_TOTAL_LINES
+    assert all(f["patch"] for f in payload["files"])
+    total = sum(len(f["patch"].splitlines()) for f in payload["files"])
+    assert total <= MAX_TOTAL_LINES
+    assert (
+        build_payload_files(files)
+        and len(build_payload_files(files)) == MAX_TOTAL_LINES
+    )
 
 
 def test_v16_prompt_instructs_intent_and_proof():

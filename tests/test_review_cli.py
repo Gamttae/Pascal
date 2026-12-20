@@ -291,6 +291,7 @@ def test_fetch_diff_builds_expected_git_args():
             "--submodule=short",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-relative",
             "HEAD",
         ],
         [
@@ -299,6 +300,7 @@ def test_fetch_diff_builds_expected_git_args():
             "--submodule=short",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-relative",
             "--staged",
         ],
         [
@@ -307,6 +309,7 @@ def test_fetch_diff_builds_expected_git_args():
             "--submodule=short",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-relative",
             "main...HEAD",
         ],
     ]
@@ -337,6 +340,7 @@ def test_fetch_diff_unborn_head_diffs_against_empty_tree():
             "--submodule=short",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-relative",
             cli._EMPTY_TREE_HASH,
         ],
     ]
@@ -363,6 +367,7 @@ def test_fetch_diff_unborn_head_uses_sha256_empty_tree_from_probe():
         "--submodule=short",
         "--no-ext-diff",
         "--no-textconv",
+        "--no-relative",
         sha256_empty,
     ]
 
@@ -386,6 +391,7 @@ def test_fetch_diff_unborn_head_probe_failure_falls_back_to_sha1():
         "--submodule=short",
         "--no-ext-diff",
         "--no-textconv",
+        "--no-relative",
         cli._EMPTY_TREE_HASH,
     ]
 
@@ -430,6 +436,7 @@ def test_fetch_diff_existing_head_keeps_default_surface():
             "--submodule=short",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-relative",
             "HEAD",
         ],
     ]
@@ -1635,6 +1642,49 @@ def test_main_fix_skips_suggestion_for_line_changed_during_review(
     assert "applied 0 suggestion(s)" in capsys.readouterr().err
 
 
+def test_main_fix_from_subdirectory_never_overwrites_colliding_path_693(
+    monkeypatch, tmp_path, capsys
+):
+    """Regression #693: git diff filenames are repo-root-relative, but
+    --fix rooted apply_suggestions at Path.cwd(). From a subdirectory
+    with a colliding relative path (sub/src/a.py), a suggestion for
+    src/a.py overwrote the unrelated file under sub/ and left the real
+    target untouched. --fix must resolve the git toplevel."""
+    import subprocess as _sp
+
+    def git(*args):
+        return _sp.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        )
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("old\nkeep\n")
+    (tmp_path / "sub" / "src").mkdir(parents=True)
+    (tmp_path / "sub" / "src" / "a.py").write_text("UNRELATED\n")
+    git("add", "src/a.py")
+    git("commit", "-q", "-m", "init")
+    (tmp_path / "src" / "a.py").write_text("changed\nkeep\n")
+    monkeypatch.chdir(tmp_path / "sub")
+    monkeypatch.setattr(cli, "_cli_settings", lambda: object())
+    calls = {"n": 0}
+
+    def fake_review(pr, settings):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_comment(path="src/a.py", line=1, title="fix", suggestion="FIXED")]
+        return []
+
+    monkeypatch.setattr(cli, "review_pr", fake_review)
+    assert cli.main(["--fix", "--max-fix-iterations", "1"]) == 0
+    # The real repo-root target is edited; the colliding subdir file is not.
+    assert (tmp_path / "src" / "a.py").read_text() == "FIXED\nkeep\n"
+    assert (tmp_path / "sub" / "src" / "a.py").read_text() == "UNRELATED\n"
+    assert "applied 1 suggestion(s)" in capsys.readouterr().err
+
+
 def test_apply_suggestions_revalidates_symlink_swap_before_replace(
     tmp_path, monkeypatch
 ):
@@ -1857,6 +1907,34 @@ def test_fetch_diff_pins_submodule_short_against_diff_submodule_config(tmp_path)
     assert "sub/s.py" not in diff
     files = cli.parse_unified_diff(diff)
     assert all(f["filename"] == "sub" for f in files), files
+
+
+def test_fetch_diff_from_subdirectory_ignores_diff_relative_693(tmp_path):
+    """Regression #693 review: a repo with `diff.relative=true` makes
+    `git diff` emit cwd-relative paths when run from a subdirectory.
+    --fix applies suggestions at the worktree toplevel, so the paths
+    must stay repo-root-relative — pin --no-relative on the surface."""
+    import subprocess as _sp
+
+    def git(*args):
+        _sp.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        )
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "T")
+    git("config", "diff.relative", "true")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "a.py").write_text("x = 1\n")
+    git("add", "sub/a.py")
+    git("commit", "-qm", "init")
+    (sub / "a.py").write_text("x = 2\n")
+
+    diff = cli.fetch_diff(cwd=str(sub))
+    files = cli.parse_unified_diff(diff)
+    assert [f["filename"] for f in files] == ["sub/a.py"]
 
 
 def test_fetch_diff_ignores_repo_textconv_and_ext_diff_drivers(tmp_path):

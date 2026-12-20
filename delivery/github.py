@@ -26,6 +26,26 @@ GITHUB_API = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
 _TOKEN_SKEW_S = 60.0
 _MAX_TOKEN_LOCKS = 256
+
+
+def _cached_token_valid(cached, now: float, monotonic_now: float) -> bool:
+    """True when a cached installation token is usable in BOTH senses (#492).
+
+    The wall expiry (``cached[1]``) rejects a forward clock step (GitHub
+    may already consider the token expired), while the monotonic deadline
+    (``cached[2]``) rejects a backward clock step: a wall clock moved back
+    makes the wall comparison think a truly-expired token is still fresh,
+    but elapsed monotonic time keeps advancing. Entries without the
+    monotonic slot (legacy/hand-seeded tuples) fail closed and refetch.
+    """
+    return (
+        cached is not None
+        and len(cached) >= 3
+        and cached[1] > now + _TOKEN_SKEW_S
+        and cached[2] > monotonic_now + _TOKEN_SKEW_S
+    )
+
+
 _JWT_TTL_S = 540
 _MAX_PAGES = 30
 # Max bytes of one file's contents fetched for review source context; the
@@ -188,9 +208,10 @@ class GitHubApp:
         ):
             raise ValueError("installation_id must be a positive integer")
         now = time.time()
+        monotonic_now = time.monotonic()
         with self._lock:
             cached = self._tokens.get(installation_id)
-            if cached and cached[1] > now + _TOKEN_SKEW_S:
+            if _cached_token_valid(cached, now, monotonic_now):
                 return cached[0]
             install_lock = self._token_locks.get(installation_id)
             if install_lock is None:
@@ -208,7 +229,7 @@ class GitHubApp:
             waited = False
             with self._lock:
                 cached = self._tokens.get(installation_id)
-                if cached and cached[1] > now + _TOKEN_SKEW_S:
+                if _cached_token_valid(cached, now, monotonic_now):
                     return cached[0]
                 failure = self._token_failures.get(installation_id)
                 if failure is not None and failure[0] == generation:
@@ -281,6 +302,10 @@ class GitHubApp:
         # expiry authority and a genuinely dead token simply 401s on
         # first use.
         cacheable = expiry > now + _TOKEN_SKEW_S
+        # #492: pair the wall expiry with a monotonic deadline so a
+        # backward clock step cannot keep serving a token GitHub has
+        # already expired; validity requires both checks.
+        monotonic_deadline = time.monotonic() + (expiry - now)
         with self._lock:
             # Success clears any stale failure record for this
             # installation (#1711 review): a delayed follower holding
@@ -298,7 +323,7 @@ class GitHubApp:
             if cacheable:
                 existing = self._tokens.get(installation_id)
                 if existing is None or expiry > existing[1]:
-                    self._tokens[installation_id] = (token, expiry)
+                    self._tokens[installation_id] = (token, expiry, monotonic_deadline)
         return token
 
     @staticmethod

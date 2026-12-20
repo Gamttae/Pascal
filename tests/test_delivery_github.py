@@ -2198,3 +2198,43 @@ def test_single_no_redirect_handler_definition_1456():
 
     assert github._NoRedirectHandler is providers._NoRedirectHandler
     assert gitlab._NoRedirectHandler is providers._NoRedirectHandler
+
+
+def test_installation_token_cache_expires_on_monotonic_clock_after_backward_step_492(
+    tmp_path, monkeypatch
+):
+    """Regression #492: token-cache expiry was wall-clock only. After a
+    backward clock step the wall comparison kept serving a token that
+    GitHub had already expired (real elapsed time is tracked only by
+    monotonic). The cache must also invalidate on the monotonic deadline
+    recorded at fetch."""
+    path, _ = _key_file(tmp_path)
+    window = {"wall": 1_800_000_000.0, "mono": 1000.0}
+    monkeypatch.setattr(github.time, "time", lambda: window["wall"])
+    monkeypatch.setattr(github.time, "monotonic", lambda: window["mono"])
+    calls = []
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            calls.append(request.full_url)
+            expires = (
+                datetime.fromtimestamp(window["wall"] + 3600, tz=timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+            return _Response({"token": f"tok-{len(calls)}", "expires_at": expires})
+
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    app._opener = FakeOpener()
+    assert app.installation_token(7) == "tok-1"
+    # Steady state serves from cache.
+    window["mono"] += 10
+    window["wall"] += 10
+    assert app.installation_token(7) == "tok-1"
+    assert len(calls) == 1
+    # Real elapsed time passes the token's lifetime, AND the wall clock
+    # steps backward 2h: the wall check alone would still say "fresh".
+    window["mono"] += 4000
+    window["wall"] -= 7200
+    assert app.installation_token(7) == "tok-2"
+    assert len(calls) == 2

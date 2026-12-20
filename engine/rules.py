@@ -386,6 +386,45 @@ def _parse_path_item(raw: str) -> str:
     return item.strip("'\"")
 
 
+def _split_inline_path_list(inner: str) -> list[str]:
+    """Split an inline ``paths: [...]`` body on unquoted commas (#367).
+
+    A quoted glob may legally contain a comma (and may carry JSON
+    escapes for quotes/backslashes); splitting raw on "," shredded it
+    into two wrong globs. Tracks double/single quotes, backslash escapes
+    inside double quotes, and doubled single quotes (YAML escape). An
+    unterminated quote consumes the rest as one item rather than crashing.
+    """
+    items: list[str] = []
+    start = 0
+    quote: str | None = None
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+        elif quote == "'":
+            if ch == "'":
+                if i + 1 < n and inner[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+        else:
+            if ch in ("'", '"'):
+                quote = ch
+            elif ch == ",":
+                items.append(inner[start:i])
+                start = i + 1
+        i += 1
+    items.append(inner[start:])
+    return items
+
+
 def parse_rule_file(source: str, text: str, *, truncated: bool = False) -> Rule:
     """Split optional frontmatter (``paths`` / ``severity``) from the body.
 
@@ -440,7 +479,7 @@ def parse_rule_file(source: str, text: str, *, truncated: bool = False) -> Rule:
                     current_key = "paths"
                     if value.startswith("[") and value.endswith("]"):
                         collected = []
-                        for raw in value[1:-1].split(","):
+                        for raw in _split_inline_path_list(value[1:-1]):
                             item = _parse_path_item(raw)
                             if item:
                                 collected.append(item)

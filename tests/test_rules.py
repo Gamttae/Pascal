@@ -1028,3 +1028,42 @@ def test_rule_has_no_test_only_applies_to_wrapper_1453():
     from engine.rules import Rule as _Rule
 
     assert not hasattr(_Rule, "applies_to")
+
+
+def test_parse_rule_file_inline_paths_respect_quotes_with_commas_367():
+    """Regression #367: the inline paths list split on every comma, so a
+    quoted glob containing a comma (a legal POSIX filename character, and
+    what draft_rules' json.dumps emits) was shredded into two globs that
+    scoped the wrong files. Split only on commas outside quotes, with
+    JSON backslash escapes and single-quote/doubled-quote handling."""
+    rule = parse_rule_file("r.md", '---\npaths: ["a,b.py", c.py]\n---\nbody')
+    assert rule.paths == ("a,b.py", "c.py")
+
+    rule = parse_rule_file(
+        "r.md",
+        "---\npaths: [" + json.dumps("dir/a,b.py") + "]\nseverity: major\n---\nbody",
+    )
+    assert rule.paths == ("dir/a,b.py",)
+    assert rule.severity == "major"
+
+    assert parse_rule_file("r.md", "---\npaths: ['x,y.py', z.py]\n---\nbody").paths == (
+        "x,y.py",
+        "z.py",
+    )
+
+    # Escaped quote inside a quoted comma item stays inside the item.
+    tricky = 'a",b.py'
+    rule = parse_rule_file(
+        "r.md",
+        "---\npaths: [" + json.dumps(tricky) + ', "q.py"]\n---\nbody',
+    )
+    assert rule.paths == (tricky, "q.py")
+
+    # A doubled single quote (YAML escape) does not close the item.
+    assert parse_rule_file(
+        "r.md", "---\npaths: ['it''s,x.py', ok.py]\n---\nbody"
+    ).paths == ("it''s,x.py", "ok.py")
+
+    # Unterminated quote does not crash or drop the tail.
+    rule = parse_rule_file("r.md", '---\npaths: ["a,b.py]\n---\nbody')
+    assert rule.paths == ("a,b.py",)

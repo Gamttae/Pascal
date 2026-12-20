@@ -86,6 +86,24 @@ def _to_float(value) -> float:
         raise ValueError(f"value must be finite: {value!r}") from exc
 
 
+def _command_now(now, label: str = "now") -> float:
+    """Validate a command/feedback timestamp (#258): finite real number.
+
+    NaN binds as NULL in SQLite (double-claim), inf wedges leases, and
+    bool/non-numeric inputs must surface as ValueError like every other
+    store validator rather than being silently coerced or raising raw
+    TypeError from the SQLite bind.
+    """
+    if now is None:
+        return time.time()
+    if isinstance(now, bool) or not isinstance(now, (int, float)):
+        raise ValueError(f"{label} must be a finite epoch timestamp")
+    current = _to_float(now)
+    if not _is_finite(current):
+        raise ValueError(f"{label} must be a finite epoch timestamp")
+    return current
+
+
 def _metrics_day(created_at) -> str:
     """UTC YYYY-MM-DD bucket for a stored created_at, or "unknown" (#1464).
 
@@ -4288,7 +4306,7 @@ class DeliveryStore:
     ) -> list[dict]:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError("command limit must be a positive integer")
-        current = time.time() if now is None else _to_float(now)
+        current = _command_now(now)
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT command_id, repo, number, installation_id, command, "
@@ -4331,7 +4349,7 @@ class DeliveryStore:
             raise ValueError("command claim token is required")
         if not isinstance(command_id, str):
             return False
-        current = time.time() if now is None else _to_float(now)
+        current = _command_now(now)
         with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "UPDATE pascal_commands SET claimed_at = ?, claim_token = ? "
@@ -4364,11 +4382,9 @@ class DeliveryStore:
             raise ValueError("command claim token is required")
         if not isinstance(command_id, str):
             return False
-        current = time.time() if now is None else _to_float(now)
-        if not _is_finite(current):
-            # #1546: NaN binds as NULL (duplicate execution) and inf
-            # permanently loses the command; refuse like renew_lease.
-            raise ValueError("command renewal time must be finite")
+        # #1546/#258: NaN binds as NULL (duplicate execution) and inf
+        # permanently loses the command; refuse like renew_lease.
+        current = _command_now(now, "command renewal time")
         with closing(self._connect()) as conn:
             cursor = conn.execute(
                 "UPDATE pascal_commands SET claimed_at = ? "
@@ -4411,7 +4427,7 @@ class DeliveryStore:
                 "WHERE command_id = ? AND processed_at IS NULL "
                 "AND (? IS NULL OR claim_token = ?)",
                 (
-                    time.time() if now is None else _to_float(now),
+                    _command_now(now),
                     command_id,
                     claim_token,
                     claim_token,
@@ -4904,7 +4920,7 @@ class DeliveryStore:
                     comment_id,
                     sentiment,
                     reaction_count,
-                    time.time() if now is None else _to_float(now),
+                    _command_now(now),
                     finding_key,
                     path,
                     finding_title,

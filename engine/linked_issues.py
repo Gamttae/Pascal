@@ -48,7 +48,12 @@ _KEYWORD_RE = re.compile(
 )
 # Same-line only: [ \t] (not \s) so a bare #N on a following line is
 # not swept into the previous keyword's list as a continuation.
-_NUMBER_LIST_RE = re.compile(r"(?:[ \t]*#(\d+)[ \t]*(?:,|\band\b)?)+", re.IGNORECASE)
+# Separators between numbers: an optional comma, optional `and`, or
+# `, and` (Oxford comma, #231) — plus the plain whitespace continuation
+# `#12 #34`.
+_NUMBER_LIST_RE = re.compile(
+    r"(?:[ \t]*#(\d+)[ \t]*(?:,(?:[ \t]*\band\b)?|\band\b)?)+", re.IGNORECASE
+)
 
 # Markdown code constructs (#1039): a keyword+#N inside a code span,
 # fenced block, or blank-line-preceded indented block is documentation,

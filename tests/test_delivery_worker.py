@@ -506,6 +506,68 @@ def test_definite_429_rejection_rearms_post_after_retry_after(tmp_path, monkeypa
     assert review_calls == [1]
 
 
+def test_definite_403_rate_limit_with_retry_after_rearms_post_246(
+    tmp_path, monkeypatch
+):
+    """Regression #246: a 403 carrying Retry-After (GitHub secondary
+    rate limit) is a definite rejection like 429 — it must rearm the
+    stored payload and retry after the delay, not block it forever."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    rejected_at = []
+
+    class RateLimitedGitHub(FakeGitHub):
+        def create_review(
+            self,
+            repo,
+            number,
+            installation_id,
+            *,
+            commit_id,
+            body,
+            comments,
+            event="COMMENT",
+        ) -> int:
+            self.create_count += 1
+            if self.create_count == 1:
+                rejected_at.append(time.time())
+                headers = Message()
+                headers["Retry-After"] = "1"
+                raise HTTPError(
+                    "https://api.github.com/reviews",
+                    403,
+                    "secondary rate limit",
+                    headers,
+                    None,
+                )
+            self.reviews.append({"id": 43, "body": body, "commit_id": commit_id})
+            return 43
+
+    github = RateLimitedGitHub()
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+
+    rejected = worker.run_once(worker_id="first")
+
+    assert rejected == {"job_id": job.job_id, "status": "retry_later"}
+    assert store.get_review_result(job.job_id)["state"] == "ready"
+    assert store.claim_next(worker_id="early", now=rejected_at[0] + 0.9) is None
+
+    retried = worker.run_once(worker_id="second", now=rejected_at[0] + 1.1)
+
+    assert retried == {"job_id": job.job_id, "status": "posted", "review_id": 43}
+    assert store.get_review_result(job.job_id)["state"] == "posted"
+    assert github.create_count == 2
+
+
 def test_uncertain_post_without_remote_marker_is_blocked_not_retried(
     tmp_path, monkeypatch
 ):

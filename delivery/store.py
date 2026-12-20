@@ -5055,21 +5055,34 @@ class DeliveryStore:
         current = time.time() if now is None else _to_float(now)
         if not _is_finite(current):
             raise ValueError("liveness time must be finite")
+        # #1389: legacy/corrupt rows can hold non-numeric or non-finite
+        # last_seen. MAX() returned the TEXT row (raw ValueError from
+        # float()) and inf read alive-forever with invalid JSON Infinity.
+        # Consider only finite numeric values; none valid reads dead.
         with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT MAX(last_seen) FROM worker_heartbeats"
-            ).fetchone()
-        last_seen = row[0] if row else None
-        if last_seen is None:
+            rows = conn.execute("SELECT last_seen FROM worker_heartbeats").fetchall()
+        numeric: list[float] = []
+        for (value,) in rows:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                if not isinstance(value, str):
+                    continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if _is_finite(number):
+                numeric.append(number)
+        if not numeric:
             return {
                 "worker_alive": False,
                 "worker_last_seen_at": None,
                 "worker_last_seen_age_s": None,
             }
-        age = current - float(last_seen)
+        last_seen = max(numeric)
+        age = current - last_seen
         return {
             "worker_alive": age <= WORKER_HEARTBEAT_STALE_AFTER_S,
-            "worker_last_seen_at": float(last_seen),
+            "worker_last_seen_at": last_seen,
             "worker_last_seen_age_s": age,
         }
 

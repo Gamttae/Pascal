@@ -2053,6 +2053,11 @@ class DeliveryStore:
             installation_id,
             prompt_version,
         )
+        # #270: canonicalize the identity spelling so variant uppercase
+        # SHAs or padded prompt versions cannot create duplicate jobs
+        # for the same head.
+        head_sha = head_sha.lower()
+        prompt_version = prompt_version.strip()
         # A delivery's received_at is when the event first reached the
         # queue, and the run clock of its job: ages, metrics and the
         # takeover ramp all read the job's created_at (#2101). A
@@ -2619,6 +2624,7 @@ class DeliveryStore:
         self._validate_command(repo, number)
         if not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha):
             raise ValueError("head_sha must be a 40- or 64-character hex SHA")
+        head_sha = head_sha.lower()
         if not isinstance(pass_mode, str) or pass_mode not in KNOWN_PASS_MODES:
             raise ValueError(f"unknown pass_mode {pass_mode!r}")
         with closing(self._connect()) as conn:
@@ -2626,7 +2632,8 @@ class DeliveryStore:
                 "SELECT job_id, state, "
                 "(SELECT COUNT(*) FROM review_results r WHERE r.job_id = j.job_id) "
                 "FROM review_jobs j "
-                "WHERE repo = ? AND number = ? AND head_sha = ? AND pass_mode = ?",
+                "WHERE repo = ? AND number = ? AND LOWER(j.head_sha) = ? "
+                "AND pass_mode = ?",
                 (repo, number, head_sha, pass_mode),
             ).fetchall()
             if not jobs:
@@ -4557,13 +4564,15 @@ class DeliveryStore:
         self._validate_command(repo, number)
         if not isinstance(head_sha, str) or not _SHA_RE.fullmatch(head_sha):
             raise ValueError("head_sha must be a full SHA")
+        head_sha = head_sha.lower()
         if not isinstance(prompt_version, str) or not prompt_version:
             raise ValueError("prompt_version must be a non-empty string")
+        prompt_version = prompt_version.strip()
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT j.prompt_version, r.result_json FROM review_jobs j "
                 "JOIN review_results r ON r.job_id = j.job_id "
-                "WHERE j.repo = ? AND j.number = ? AND j.head_sha = ? "
+                "WHERE j.repo = ? AND j.number = ? AND LOWER(j.head_sha) = ? "
                 "AND r.state = 'posted' "
                 "AND typeof(r.created_at) IN ('integer', 'real') "
                 "AND r.created_at > -9e999 AND r.created_at < 9e999",
@@ -4671,11 +4680,12 @@ class DeliveryStore:
             exclude_head_sha
         ):
             raise ValueError("exclude_head_sha must be a 40- or 64-character hex SHA")
+        exclude_head_sha = exclude_head_sha.lower()
         with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT r.result_json, j.head_sha FROM review_results r "
                 "JOIN review_jobs j ON j.job_id = r.job_id "
-                "WHERE j.repo = ? AND j.number = ? AND j.head_sha != ? "
+                "WHERE j.repo = ? AND j.number = ? AND LOWER(j.head_sha) != ? "
                 "AND r.state = 'posted' "
                 "AND typeof(r.created_at) IN ('integer', 'real') "
                 "AND r.created_at > -9e999 AND r.created_at < 9e999 "

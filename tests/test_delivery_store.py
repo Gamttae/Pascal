@@ -525,6 +525,64 @@ def test_previous_review_result_excludes_current_head(tmp_path):
         store.previous_review_result("owner/repo", 17, exclude_head_sha="nope")
 
 
+def test_head_sha_and_prompt_version_are_normalized_270(tmp_path):
+    """Regression #270: uppercase head_sha and whitespace-padded
+    prompt_version created duplicate jobs for the same head and made
+    previous_review_result report the same head as a different one."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    upper = _enqueue(
+        store,
+        delivery_id="d-upper",
+        digest="a" * 64,
+        head_sha="A" * 40,
+        prompt_version=" v1 ",
+    )
+    lower = _enqueue(
+        store,
+        delivery_id="d-lower",
+        digest="b" * 64,
+        head_sha="a" * 40,
+        prompt_version="v1",
+    )
+    assert upper.job_id == lower.job_id
+    assert lower.created is False
+    conn = store._connect()
+    try:
+        stored = conn.execute(
+            "SELECT head_sha, prompt_version FROM review_jobs WHERE job_id = ?",
+            (upper.job_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert stored == ("a" * 40, "v1")
+
+    _save_posted(store, upper, "marker-a", {"comments": []})
+    # Uppercase exclude_head_sha refers to the same (lowercased) head.
+    assert (
+        store.previous_review_result("owner/repo", 17, exclude_head_sha="A" * 40)
+        is None
+    )
+    other = _enqueue(
+        store,
+        delivery_id="d-other",
+        digest="c" * 64,
+        head_sha="C" * 40,
+        prompt_version="v1",
+    )
+    _save_posted(store, other, "marker-c", {"comments": [{"path": "x"}]})
+    prior = store.previous_review_result("owner/repo", 17, exclude_head_sha="A" * 40)
+    assert prior == {
+        "head_sha": "c" * 40,
+        "result": {"comments": [{"path": "x"}]},
+    }
+
+    # Readers using the uppercase spelling see the same head's spend.
+    store.set_review_budget(upper.job_id, "0.50")
+    assert store.reserve_attempt(upper.job_id, "attempt-1", "0.10") is True
+    leftover = store.head_leftover("owner/repo", 17, "A" * 40)
+    assert leftover is not None and leftover["has_reserved"] is True
+
+
 def test_previous_review_result_skips_blocked_and_dry_run(tmp_path):
     """Regression #79: undelivered results are not the prior review."""
     store = DeliveryStore(tmp_path / "delivery.sqlite3")

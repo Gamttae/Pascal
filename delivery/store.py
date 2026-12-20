@@ -3654,8 +3654,13 @@ class DeliveryStore:
 
     def spend_cap_state(self, cap_id: str) -> dict[str, str | bool]:
         """Summarize charges and outstanding reservations across a shared cap."""
-        if not isinstance(cap_id, str):
-            raise KeyError(f"unknown shared spend cap {cap_id!r}")
+        # #677: same cap-id validator as register_spend_cap/close_spend_cap
+        # so a bad id raises ValueError uniformly instead of a raw sqlite
+        # binding error or an inconsistent KeyError.
+        if not isinstance(cap_id, str) or not cap_id.strip() or len(cap_id) > 128:
+            raise ValueError(
+                "spend cap id must be a non-empty string of at most 128 chars"
+            )
         conn = self._connect()
         try:
             cap = conn.execute(

@@ -927,3 +927,19 @@ def test_ci_smoke_healthz_curls_bypass_proxy():
     assert curls, "expected at least one CI smoke healthz curl"
     for line in curls:
         assert '--noproxy "127.0.0.1"' in line, line
+
+
+def test_security_md_lists_redelivery_post():
+    """Regression #1449: SECURITY.md's exhaustive POST inventory
+    omitted the redelivery POST its own capability allowlist pins
+    (scripts/redeliver.py)."""
+    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    flat = " ".join(security.split())
+    # Derive the endpoint from the capability allowlist itself (#1449
+    # Pascal review): if scripts/redeliver.py's allowed POSTs change,
+    # the doc must name the same path, not a hand-copied literal.
+    redeliver_posts = _ALLOWED_POSTS["scripts/redeliver.py"]
+    assert redeliver_posts
+    for endpoint in sorted(redeliver_posts):
+        assert endpoint in flat
+    assert "scripts/redeliver.py" in flat

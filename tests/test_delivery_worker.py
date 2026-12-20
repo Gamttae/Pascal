@@ -6315,6 +6315,34 @@ def test_feedback_memory_budget_covers_serialized_entries(tmp_path):
     assert sum(len(json.dumps(e)) for e in entries) <= 2000
 
 
+def test_cross_repo_context_respects_overall_deadline_221(monkeypatch):
+    """Regression #221: cross-repo context fanned out 10 symbols x 3
+    linked repos sequentially with no overall deadline (each hung
+    search can wait 10s). An expired deadline must stop further calls."""
+    import types
+
+    clock = [0.0]
+    monkeypatch.setattr(worker_module.time, "monotonic", lambda: clock[0])
+    calls = []
+
+    class SlowSearchGitHub:
+        def search_code(self, repo, query, installation_id):
+            calls.append((repo, query))
+            clock[0] += 8.0  # three calls would cost 24s > deadline
+            return [{"path": f"src/{query}.py", "snippet": "call()"}]
+
+    worker = DeliveryWorker.__new__(DeliveryWorker)
+    worker.github = SlowSearchGitHub()
+    claim = types.SimpleNamespace(repo="owner/repo", installation_id=3)
+    config = types.SimpleNamespace(linked_repos=("o/a", "o/b", "o/c"))
+    defs = "\n".join(f"+def sym{i}():" for i in range(10))
+    files = [{"filename": "src/x.py", "patch": f"@@ -1 +1,10 @@\n{defs}\n"}]
+    entries = worker._cross_repo_context(claim, files, config)
+    assert entries
+    assert len(calls) == 2  # bounded by the deadline, not 30
+    assert all(repo in {"o/a", "o/b", "o/c"} for repo, _ in calls)
+
+
 def test_cross_repo_budget_covers_serialized_entries(tmp_path, monkeypatch):
     """Regression #582: the 4000-char cross-repo budget charged only
     `text` — the `source` field and JSON overhead were free, admitting

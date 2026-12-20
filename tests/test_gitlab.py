@@ -164,6 +164,29 @@ def test_paged_dicts_exactly_at_page_bound_succeeds():
             assert len(client.list_pull_files("g/p", 7, 1)) == 3000
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"size": 10, "encoding": "text", "content": "aGVsbG8K"},  # text encoding
+        {"encoding": "base64", "content": 123},  # non-str content
+        {"encoding": "base64", "content": "####"},  # bad base64
+        {"encoding": "base64", "content": base64.b64encode(b"a\x00b").decode()},
+        {"encoding": "base64", "content": base64.b64encode(b"\xff\xfe").decode()},
+        {"size": 10_000_000, "encoding": "base64", "content": "aGVsbG8K"},
+        ["not", "a", "dict"],
+        {"encoding": "base64", "content": base64.b64encode(b"x" * 70_000).decode()},
+    ],
+)
+def test_get_file_contents_skips_unusable_content_540(body):
+    """Regression #540: every unusable-content guard in GitLab
+    get_file_contents (declared oversize, wrong encoding, non-str
+    content, bad base64, decoded oversize, NUL, non-UTF-8, non-dict
+    result) must return None. Mutation-verified: deleting each guard
+    lets that shape decode or raise instead of returning None."""
+    client = _client([("/repository/files/", body)])
+    assert client.get_file_contents("g/p", "a.py", "a" * 40, 1) is None
+
+
 def test_get_pull_request_maps_merge_request():
     client = _client([("/merge_requests/7", MR)])
     pr = client.get_pull_request("group/sub/proj", 7, 99)

@@ -188,6 +188,30 @@ def test_dockerignore_excludes_nested_secrets_and_sqlite_sidecars():
         assert not _dockerignore_ignored(path, patterns), path
 
 
+def test_dockerignore_excludes_nested_pycache_and_egg_info():
+    """Regression #763: bare `__pycache__/` and `*.egg-info/` only match at
+    the build-context root, so nested bytecode/build artifacts inside the
+    explicitly COPYed trees (engine/, delivery/, scripts/) still entered the
+    image. The any-depth forms must exclude them while leaving source
+    files in-context."""
+    patterns = (REPO_ROOT / ".dockerignore").read_text().splitlines()
+    ignored = [
+        "__pycache__",
+        "__pycache__/x.pyc",
+        "engine/__pycache__",
+        "engine/__pycache__/reviewer.cpython-312.pyc",
+        "delivery/nested/__pycache__/store.cpython-312.pyc",
+        "scripts/__pycache__/review.cpython-312.pyc",
+        "engine/pascal.egg-info",
+        "delivery/pascal.egg-info/PKG-INFO",
+        "engine/nested/pkg.egg-info/SOURCES.txt",
+    ]
+    for path in ignored:
+        assert _dockerignore_ignored(path, patterns), path
+    for path in ("engine/config.py", "delivery/server.py", "scripts/review.py"):
+        assert not _dockerignore_ignored(path, patterns), path
+
+
 def test_both_loopback_curls_bypass_proxy():
     """Regression #701 (+ #531 follow-up): both loopback curl probes —
     the Dockerfile HEALTHCHECK and the entrypoint's readiness wait —

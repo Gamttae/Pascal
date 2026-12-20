@@ -3708,6 +3708,62 @@ def test_record_attempt_response_must_precede_settlement(tmp_path):
         )
 
 
+def test_settle_attempt_cannot_rewrite_reserved_identity_243(tmp_path):
+    """Regression #243: settle_attempt merged caller details unchecked, so
+    settlement could overwrite the reserved request_fingerprint and the
+    recorded generation_id — making a settled answer reusable under a
+    never-reserved fingerprint."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "0.50")
+    fp_a, fp_b = "a" * 64, "b" * 64
+    assert (
+        store.reserve_attempt(job.job_id, "attempt-1", "0.20", request_fingerprint=fp_a)
+        is True
+    )
+    store.record_attempt_response(
+        job.job_id,
+        "attempt-1",
+        {
+            "generation_id": "gen-1",
+            "response_content": "ANSWER",
+            "attestation_valid": True,
+        },
+    )
+    with pytest.raises(SpendSettlementConflict, match="request_fingerprint"):
+        store.settle_attempt(
+            job.job_id,
+            "attempt-1",
+            "0.20",
+            details={"request_fingerprint": fp_b, "model": "m"},
+        )
+    with pytest.raises(SpendSettlementConflict, match="generation_id"):
+        store.settle_attempt(
+            job.job_id,
+            "attempt-1",
+            "0.20",
+            details={"generation_id": "gen-2", "model": "m"},
+        )
+    # The reservation is intact: still reserved and still settleable.
+    attempt = store.spend_attempts(job.job_id)[0]
+    assert attempt["state"] == "reserved"
+    assert attempt["details"]["request_fingerprint"] == fp_a
+    assert attempt["details"]["generation_id"] == "gen-1"
+
+    # A matching settlement (re-stating the same identity) succeeds.
+    assert (
+        store.settle_attempt(
+            job.job_id,
+            "attempt-1",
+            "0.20",
+            details={"request_fingerprint": fp_a, "model": "m"},
+        )
+        is True
+    )
+    assert store.request_response(job.job_id, fp_a) == "ANSWER"
+    assert store.request_response(job.job_id, fp_b) is None
+
+
 def test_release_attempt_refuses_settled_attempt(tmp_path):
     """#909: release_attempt only works on an unresolved reservation —
     releasing a settled attempt refuses instead of erasing its

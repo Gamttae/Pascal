@@ -3403,10 +3403,24 @@ class DeliveryStore:
             if row is None:
                 raise KeyError("unknown spend attempt")
             prior_details = _loads_spend_details(row[3])
+            normalized_details = _normalize_detail_keys(details)
+            # #243: settlement must not rewrite reservation/attestation
+            # identity. A settled answer is reusable only under the
+            # fingerprint that was actually reserved and the generation
+            # id recorded by record_attempt_response, so reject any
+            # disagreement with the already-present values.
+            for identity_key in ("request_fingerprint", "generation_id"):
+                if (
+                    identity_key in prior_details
+                    and identity_key in normalized_details
+                    and normalized_details[identity_key] != prior_details[identity_key]
+                ):
+                    conn.rollback()
+                    raise SpendSettlementConflict(
+                        f"attempt {identity_key} is immutable once recorded"
+                    )
             try:
-                details_json = _dumps_json(
-                    prior_details | _normalize_detail_keys(details)
-                )
+                details_json = _dumps_json(prior_details | normalized_details)
             except ValueError:
                 conn.rollback()
                 raise

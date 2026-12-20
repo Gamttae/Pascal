@@ -121,6 +121,22 @@ def test_dockerfile_runs_nonroot_with_deps_split():
     assert "httpx2" in (REPO_ROOT / "requirements-dev.txt").read_text()
 
 
+def test_dockerfile_app_root_dir_is_pascal_writable_419():
+    """Regression #419: dashboard backup-model save writes a temp file in
+    the parent of .env (/app), so /app itself must be pascal-owned while
+    the code trees stay root-owned."""
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+    assert "chown pascal:pascal /app" in dockerfile
+    # still no recursive chown of the code trees (#988)
+    assert (
+        "--chown=pascal"
+        not in dockerfile.split("RUN mkdir -p data")[0].split("# Copy only", 1)[1]
+    )
+    assert dockerfile.index("chown pascal:pascal /app") < dockerfile.index(
+        "USER pascal"
+    )
+
+
 def _dockerignore_ignored(path: str, patterns: list[str]) -> bool:
     """Minimal matcher for the pattern shapes .dockerignore uses:
     patterns without a slash anchor at the context root; `**/`

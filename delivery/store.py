@@ -3188,6 +3188,18 @@ class DeliveryStore:
                 if prior_cap is not None and prior_cap[0] != spend_cap_id:
                     raise SpendSettlementConflict("review spend cap is immutable")
                 if prior_cap is None:
+                    # #268: mirror the benchmark binding guard — a shared
+                    # cap cannot be attached for the first time after any
+                    # spend attempt exists, which would retroactively
+                    # rewrite spend attribution.
+                    prior_spend = conn.execute(
+                        "SELECT 1 FROM spend_attempts WHERE job_id = ? LIMIT 1",
+                        (job_id,),
+                    ).fetchone()
+                    if prior_spend is not None:
+                        raise SpendSettlementConflict(
+                            "cannot bind a shared spend cap after review spend"
+                        )
                     conn.execute(
                         "INSERT INTO review_spend_caps (job_id, cap_id) VALUES (?, ?)",
                         (job_id, spend_cap_id),

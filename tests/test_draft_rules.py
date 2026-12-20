@@ -193,6 +193,33 @@ def test_draft_rules_cli_writes_draft_files(tmp_path, capsys):
     assert str(files[0]) in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("flag", "raw", "message"),
+    [
+        ("--limit", "0", "--limit must be >= 1"),
+        ("--limit", "-1", "--limit must be >= 1"),
+        ("--min-occurrences", "0", "--min-occurrences must be >= 1"),
+        ("--min-occurrences", "-2", "--min-occurrences must be >= 1"),
+    ],
+)
+def test_draft_rules_cli_rejects_nonpositive_bounds_680(
+    tmp_path, capsys, flag, raw, message
+):
+    """Regression #680: --limit < 1 and --min-occurrences < 1 must be
+    parser usage errors (exit 2), not silently write zero drafts and
+    exit 0 with a misleading 'raise --limit' summary if the guards are
+    deleted."""
+    db_path = _seed(tmp_path)
+    out_dir = tmp_path / "drafts"
+    with pytest.raises(SystemExit) as exc:
+        draft_rules.main(["--db", str(db_path), flag, raw, "--out-dir", str(out_dir)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert message in err
+    assert "Traceback" not in err
+    assert not out_dir.exists()
+
+
 def test_draft_rules_cli_limit_truncation_is_reported(tmp_path, capsys):
     db_path = _seed(tmp_path)
     out_dir = tmp_path / "drafts"

@@ -4899,6 +4899,24 @@ def test_memory_path_is_rejected_with_clear_value_error():
         DeliveryStore(":memory:")
 
 
+def test_blank_store_paths_are_rejected_with_value_error(tmp_path, monkeypatch):
+    """Regression #552: "" died as a raw sqlite OperationalError and "   "
+    silently created a space-named ledger in the cwd. Both must raise a
+    named ValueError before any filesystem access, and an existing
+    directory is rejected the same way."""
+    monkeypatch.chdir(tmp_path)
+    for blank in ("", "   ", "\t\n"):
+        with pytest.raises(ValueError, match="must be non-empty"):
+            DeliveryStore(blank)
+        with pytest.raises(ValueError, match="must be non-empty"):
+            DeliveryStore(blank, read_only=True)
+    assert list(tmp_path.iterdir()) == []
+    directory = tmp_path / "ledgerdir"
+    directory.mkdir()
+    with pytest.raises(ValueError, match="is a directory"):
+        DeliveryStore(directory)
+
+
 @pytest.mark.parametrize(
     "target",
     [

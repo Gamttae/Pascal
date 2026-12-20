@@ -1029,9 +1029,16 @@ class DeliveryStore:
     def __init__(
         self, path: str | Path = "data/delivery.sqlite3", *, read_only: bool = False
     ):
+        # #552: a blank path must be rejected before Path() normalizes it
+        # ("" -> "." which dies as a raw sqlite OperationalError, "   "
+        # silently creates a space-named ledger in the cwd).
+        if not str(path).strip():
+            raise ValueError("delivery DB path must be non-empty")
         # expanduser (#583): a ~/ ledger path must not become a literal
         # ./~/ directory in the cwd (different cwds = different ledgers).
         self.path = Path(path).expanduser()
+        if self.path.exists() and self.path.is_dir():
+            raise ValueError(f"delivery DB path is a directory: {self.path}")
         if _is_in_memory_sqlite_path(str(self.path)):
             # A fresh connection per method cannot share a private
             # in-memory DB, and WAL is unavailable without a file;

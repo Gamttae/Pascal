@@ -965,6 +965,42 @@ def test_security_and_review_docs_describe_direct_budgeted_bounds_321():
         assert "direct" in text.lower(), name
 
 
+def test_readme_documents_expert_categories_fallback_327(monkeypatch):
+    """Regression #327: README described REVIEW_EXPERT_CATEGORIES as a
+    "subset" of the six specialists, but unknown/duplicate entries are
+    dropped and fewer than two valid entries falls back to the core
+    correctness/security/performance trio (the agreement gate needs >=2
+    specialists to pass). Document that behavior like .env.example does."""
+    from pathlib import Path
+
+    from engine.config import _parse_expert_categories
+
+    root = Path(__file__).resolve().parent.parent
+    readme = (root / "README.md").read_text()
+    row = next(
+        line
+        for line in readme.splitlines()
+        if line.startswith("| `REVIEW_EXPERT_CATEGORIES` |")
+    )
+    assert "fewer than two" in row.lower()
+    assert "fall" in row.lower()
+
+    monkeypatch.setenv("REVIEW_EXPERT_CATEGORIES", "security")
+    assert _parse_expert_categories() == (
+        "correctness",
+        "security",
+        "performance",
+    )
+    monkeypatch.setenv("REVIEW_EXPERT_CATEGORIES", "bogus,security")
+    assert _parse_expert_categories() == (
+        "correctness",
+        "security",
+        "performance",
+    )
+    monkeypatch.setenv("REVIEW_EXPERT_CATEGORIES", "security,performance,bogus")
+    assert _parse_expert_categories() == ("security", "performance")
+
+
 def test_env_example_model_examples_name_served_models():
     """Regression #771: .env.example advertised kimi-k3 / nemotron-3-ultra
     examples that the router refuses as not in the Hermes model set.

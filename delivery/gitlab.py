@@ -68,6 +68,7 @@ class GitLabClient:
         self._base = base_url.rstrip("/")
         self._timeout_s = float(timeout_s)
         self._opener = urllib.request.build_opener(_NoRedirectHandler())
+        self._username: str | None = None
 
     # ── HTTP plumbing ──────────────────────────────────────────────────
 
@@ -461,18 +462,52 @@ class GitLabClient:
             {"sort": "asc", "order_by": "created_at"},
         )
 
+    def current_username(self) -> str:
+        """Username of the token's own GitLab user (cached, #274).
+
+        The worker needs this identity to tell Pascal's own marker notes
+        from another user's planted marker. Raises ValueError on a
+        malformed /user response; the worker treats a lookup failure as
+        unknown identity (fail closed)."""
+        if self._username is None:
+            user = self._api_json("GET", "/user")
+            username = user.get("username") if isinstance(user, dict) else None
+            if not isinstance(username, str) or not username.strip():
+                raise ValueError("GitLab returned an invalid user record")
+            self._username = username.strip()
+        return self._username
+
     def list_reviews(self, repo: str, number: int, installation_id: int) -> list[dict]:
         self._validate_number(number)
-        return [
-            {
-                "id": note.get("id"),
-                "body": note.get("body") if isinstance(note.get("body"), str) else "",
-            }
-            for note in self._mr_notes(repo, number)
-            if not note.get("system")
-            and isinstance(note.get("id"), int)
-            and not isinstance(note.get("id"), bool)
-        ]
+        reviews: list[dict] = []
+        for note in self._mr_notes(repo, number):
+            if note.get("system"):
+                continue
+            note_id = note.get("id")
+            if not isinstance(note_id, int) or isinstance(note_id, bool):
+                continue
+            author = note.get("author")
+            username = author.get("username") if isinstance(author, dict) else None
+            reviews.append(
+                {
+                    "id": note_id,
+                    "body": (
+                        note.get("body") if isinstance(note.get("body"), str) else ""
+                    ),
+                    # #274: surface the note author and a non-dismissed
+                    # state so the worker's marker scan can require
+                    # Pascal's own review (fail closed on malformed
+                    # author data). Notes have no approval state; the
+                    # pre-review LGTM scan stays GitHub-only (#2332).
+                    "user": (
+                        {"login": username.strip()}
+                        if isinstance(username, str) and username.strip()
+                        else None
+                    ),
+                    "state": "COMMENTED",
+                }
+            )
+        return reviews
 
     def create_review(
         self,

@@ -1044,11 +1044,11 @@ def test_list_reviews_normalizes_nonstring_bodies():
     the worker's marker scan guards isinstance(body, str), so a
     wrong-typed body silently reads as "never posted"."""
     notes = [
-        {"id": 7, "body": 12345},
-        {"id": 8, "body": ["<!-- pascal:abc -->"]},
+        {"id": 7, "body": 12345, "author": {"username": "pascal-bot"}},
+        {"id": 8, "body": ["<!-- pascal:abc -->"], "author": {"username": 123}},
         {"id": 9},
-        {"id": 10, "body": "<!-- pascal:abc --> real"},
-        {"id": 11, "body": None},
+        {"id": 10, "body": "<!-- pascal:abc --> real", "author": None},
+        {"id": 11, "body": None, "author": {"username": "  "}},
         {"id": 12, "body": "sys", "system": True},
         {"id": "13", "body": "string id"},
         {"id": True, "body": "bool id"},
@@ -1056,11 +1056,16 @@ def test_list_reviews_normalizes_nonstring_bodies():
     client = _client([("merge_requests/7/notes", notes)])
     out = client.list_reviews("o/r", 7, 1)
     assert out == [
-        {"id": 7, "body": ""},
-        {"id": 8, "body": ""},
-        {"id": 9, "body": ""},
-        {"id": 10, "body": "<!-- pascal:abc --> real"},
-        {"id": 11, "body": ""},
+        {"id": 7, "body": "", "user": {"login": "pascal-bot"}, "state": "COMMENTED"},
+        {"id": 8, "body": "", "user": None, "state": "COMMENTED"},
+        {"id": 9, "body": "", "user": None, "state": "COMMENTED"},
+        {
+            "id": 10,
+            "body": "<!-- pascal:abc --> real",
+            "user": None,
+            "state": "COMMENTED",
+        },
+        {"id": 11, "body": "", "user": None, "state": "COMMENTED"},
     ]
     assert all(isinstance(r["body"], str) for r in out)
 

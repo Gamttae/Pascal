@@ -1203,6 +1203,125 @@ def test_clean_pr_approve_is_deduped_when_lgtm_tag_already_posted(
     assert store.get_review_result(job.job_id)["state"] == "posted"
 
 
+def test_deliver_ignores_dismissed_bot_review_274(tmp_path, monkeypatch):
+    """Regression #274: a bot-authored finding review in a dismissed
+    state must not count as the job's already-posted review."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    marker = f"<!-- pascal:{job.job_id} -->"
+
+    class RecordingGitHub(FakeGitHub):
+        def create_review(
+            self,
+            repo,
+            number,
+            installation_id,
+            *,
+            commit_id,
+            body,
+            comments,
+            event="COMMENT",
+        ) -> int:
+            self.create_count += 1
+            return 55
+
+    github = RecordingGitHub()
+    github.reviews.append(
+        {
+            "id": 99,
+            "body": f"old review\n\n{marker}",
+            "state": "DISMISSED",
+            "user": {"login": "pascal-review[bot]"},
+        }
+    )
+    monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result == {"job_id": job.job_id, "status": "posted", "review_id": 55}
+    assert github.create_count == 1
+
+
+def test_deliver_gitlab_matches_own_note_and_ignores_foreign_author_274(
+    tmp_path, monkeypatch
+):
+    """Regression #274: GitLab list_reviews must surface the note author
+    and the worker must use the token user's username so Pascal's own
+    trailing-marker note dedupes while another user's planted marker is
+    not trusted as Pascal's post."""
+    from delivery.gitlab import GitLabClient
+
+    gl = GitLabClient("dummy-token", base_url="https://gitlab.example/api/v4")
+    gl.get_pull_request = lambda repo, number, installation_id: {
+        "number": 17,
+        "title": "Fix",
+        "body": "Description",
+        "state": "open",
+        "draft": False,
+        "head": {"sha": "a" * 40},
+    }
+    gl.current_username = lambda: "pascal-bot"
+
+    for author, expected in (("pascal-bot", 77), ("someone-else", 88)):
+        store = DeliveryStore(tmp_path / f"delivery-{author}.sqlite3")
+        job = _job(store)
+        marker = f"<!-- pascal:{job.job_id} -->"
+        store.save_review_result(
+            job.job_id,
+            marker,
+            {
+                "repo": "owner/repo",
+                "number": 17,
+                "head_sha": "a" * 40,
+                "summary": "Finding",
+                "comments": [
+                    {
+                        "path": "src/a.py",
+                        "line": 1,
+                        "side": "RIGHT",
+                        "body": "Breaks.",
+                    }
+                ],
+                "rejected_comments": [],
+                "attestation": {"valid": True},
+            },
+            state="ready",
+        )
+        gl.list_reviews = lambda *a, _author=author, _marker=marker, **k: [
+            {
+                "id": 77,
+                "body": f"Pascal findings\n\n{_marker}",
+                "state": "COMMENTED",
+                "user": {"login": _author},
+            }
+        ]
+        created = []
+        gl.create_review = lambda *a, _created=created, **k: _created.append(1) or 88
+        worker = DeliveryWorker(
+            store,
+            cast(GitHubApp, gl),
+            _settings(),
+            budget_usd="0.01",
+            max_completion_tokens=100,
+            dry_run=False,
+            lease_seconds=10,
+        )
+        result = worker.run_once(worker_id="test", now=time.time())
+        assert result == {
+            "job_id": job.job_id,
+            "status": "posted",
+            "review_id": expected,
+        }
+        assert len(created) == (0 if author == "pascal-bot" else 1)
+
+
 @pytest.mark.parametrize(
     "forged",
     [

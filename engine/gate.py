@@ -175,7 +175,11 @@ def filter_added_line_comments(
     A comment is kept only if its line is an added line (derived from
     the patch hunks by `changed_right_lines`) in a changed file.
     """
-    added_by_path = {}
+    # #775: collect the merged patch list per path, but compute
+    # changed_right_lines lazily only for paths a comment actually
+    # targets. The old loop scanned every file in the diff on every
+    # gate pass (3000x waste for a 3000-file diff with one comment).
+    patches_by_path: dict[str, list[str]] = {}
     for file in files:
         if not isinstance(file, dict):
             continue
@@ -187,7 +191,16 @@ def filter_added_line_comments(
                 # assignment kept only the last entry's hunks, so a
                 # finding on an earlier entry's added line was
                 # rejected line_not_added.
-                added_by_path.setdefault(path, set()).update(changed_right_lines(patch))
+                patches_by_path.setdefault(path, []).append(patch)
+    added_by_path: dict[str, set[int]] = {}
+
+    def _added_lines(path: str) -> set[int]:
+        if path not in added_by_path:
+            lines: set[int] = set()
+            for patch in patches_by_path[path]:
+                lines.update(changed_right_lines(patch))
+            added_by_path[path] = lines
+        return added_by_path[path]
 
     valid = []
     rejected = []
@@ -207,14 +220,14 @@ def filter_added_line_comments(
                 # whitespace (#1907): exact changed-file key first, then
                 # the stripped form as a fallback for padded model output
                 # (#580). Normalize only when the exact key is absent.
-                resolved = path if path in added_by_path else None
+                resolved = path if path in patches_by_path else None
                 if resolved is None:
                     stripped = path.strip()
                     if stripped:
                         pure_stripped = PurePosixPath(stripped)
                         if pure_stripped.is_absolute() or ".." in pure_stripped.parts:
                             reason = "invalid_path"
-                        elif stripped in added_by_path:
+                        elif stripped in patches_by_path:
                             resolved = stripped
                 if reason is None:
                     if resolved is None:
@@ -222,7 +235,7 @@ def filter_added_line_comments(
                     elif (
                         isinstance(comment.line, bool)
                         or not isinstance(comment.line, int)
-                        or comment.line not in added_by_path[resolved]
+                        or comment.line not in _added_lines(resolved)
                     ):
                         reason = "line_not_added"
                     else:

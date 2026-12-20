@@ -2244,3 +2244,32 @@ def test_env_positive_int_rejects_over_digit_limit_with_named_error(monkeypatch)
     monkeypatch.setenv("X_LIMIT", "9" * 4301)
     with pytest.raises(ValueError, match=r"^X_LIMIT must be a positive integer, got "):
         _env_positive_int("X_LIMIT", 5)
+
+
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [
+        ("REVIEW_ALLOW_NITS", "allow_nits"),
+        ("REVIEW_REPO_CONTEXT", "repo_context"),
+        ("REVIEW_VERIFY", "verify"),
+    ],
+)
+def test_bool_env_switches_strip_and_reject_unrecognised_288(
+    tmp_path, monkeypatch, name, field
+):
+    """Regression #288: padded boolean env values (' true') silently
+    disabled features because the raw value was compared without stripping,
+    and unrecognised spellings were silently False. Accept the common
+    true/false spellings stripped/case-insensitively and fail loudly on
+    anything else."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    for raw in (" true ", "TRUE", "1", "yes", "on"):
+        monkeypatch.setenv(name, raw)
+        assert getattr(Settings.from_env(), field) is True, raw
+    for raw in (" false ", "FALSE", "0", "no", "off", ""):
+        monkeypatch.setenv(name, raw)
+        assert getattr(Settings.from_env(), field) is False, raw
+    monkeypatch.setenv(name, "tru")
+    with pytest.raises(ValueError, match=name):
+        Settings.from_env()

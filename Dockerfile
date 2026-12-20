@@ -1,6 +1,8 @@
 # Pascal delivery image: webhook server + worker in one container.
-# Pinned by digest: what 3.12-slim resolves to at pin time (#385);
-# bump deliberately by updating the digest (and tag) together.
+# Pinned by digest: verified Python 3.15.3 via the digest's image config
+# (the 3.15-slim tag now resolves elsewhere, and tags move) (#385, #2208).
+# Bump deliberately by updating the digest (and tag) together. Keep
+# SECURITY.md's CI / Supply Chain section in sync with this pin (#2208).
 FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 
 WORKDIR /app

@@ -972,6 +972,32 @@ def test_local_auto_model_uses_local_default_base_url(tmp_path, monkeypatch):
     assert s.api_key == "local-key"
 
 
+def test_local_only_no_pin_branch_serves_local_without_keyless_entries_823(
+    tmp_path, monkeypatch
+):
+    """Regression #823: with no REVIEW_MODEL and no keyed Hermes routes,
+    LOCAL_API_KEY alone must resolve to the sole local route. The shipped
+    ROUTES includes a keyless Kilo entry (which takes the chain path), so
+    remove keyless entries and disable the trailing-fallback flag to pin
+    the local-only branch itself. Mutation-verified: deleting the
+    ``if not keyed`` local branch loses the sole route."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOCAL_API_KEY", "local-key")
+    monkeypatch.setenv("REVIEW_LOCAL_BASE_URL", "http://localhost:11434/v1")
+    monkeypatch.setenv("REVIEW_LOCAL_FALLBACK", "0")
+    monkeypatch.setattr(config, "ROUTES", [s for s in config.ROUTES if s.key_env])
+
+    s = Settings.from_env()
+
+    assert [r.provider for r in s.routes] == ["local"]
+    assert s.routes[0].base_url == "http://localhost:11434/v1"
+    assert s.routes[0].model == "auto"
+    assert s.base_url == "http://localhost:11434/v1"
+    assert s.api_key == "local-key"
+
+
 def test_non_hermes_pin_without_local_key_still_refuses(tmp_path, monkeypatch):
     """Guard: the local escape requires LOCAL_API_KEY — a typo'd pin
     with no local key configured still fails loudly."""

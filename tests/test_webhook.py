@@ -563,6 +563,63 @@ def test_valid_signature_with_deep_json_or_huge_int_is_bad_request_1288(
     assert body["status"] == "invalid_json"
 
 
+def test_webhook_ignore_paths_without_delivery_id_are_ignored_847(tmp_path):
+    """Regression #847: the GitHub delivery-id check sat above the
+    action/draft/comment ignore paths, so ignored payloads without an
+    X-GitHub-Delivery header returned 400 missing_delivery_id while
+    GitLab (#806) returned 202 ignored. Ignore paths must win even
+    without the header; only a queueable delivery still refuses 400."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+
+    def send(payload, *, event="pull_request", delivery=None):
+        headers, raw = _request(payload, event=event)
+        if delivery is None:
+            headers.pop("X-GitHub-Delivery", None)
+        else:
+            headers["X-GitHub-Delivery"] = delivery
+        return handle_webhook(headers, raw, SECRET, store)
+
+    # Non-queueable actions and drafts are ignored without the header.
+    assert send(_payload("closed")) == (202, {"status": "ignored"})
+    draft = _payload("opened")
+    draft["pull_request"]["draft"] = True
+    assert send(draft) == (202, {"status": "ignored"})
+
+    # Comment ignore paths (wrong action, bot author, non-command body).
+    deleted = _comment_payload(action="deleted")
+    assert send(deleted, event="issue_comment") == (202, {"status": "ignored"})
+    bot = _comment_payload()
+    bot["comment"]["user"] = {"login": "pascal-review[bot]", "type": "Bot"}
+    assert send(bot, event="issue_comment") == (202, {"status": "ignored"})
+    chat = _comment_payload(body="thanks!")
+    assert send(chat, event="issue_comment") == (202, {"status": "ignored"})
+
+    # Queueable PR/comment payloads still refuse a missing delivery id.
+    assert send(_payload()) == (400, {"status": "missing_delivery_id"})
+    assert send(_comment_payload(), event="issue_comment") == (
+        400,
+        {"status": "missing_delivery_id"},
+    )
+
+    # Reserved prefixes are still refused on queueable deliveries.
+    assert send(_payload(), delivery="reconcile:spoofed") == (
+        400,
+        {"status": "invalid_delivery_id"},
+    )
+    assert send(
+        _comment_payload(), event="issue_comment", delivery="command:spoofed"
+    ) == (400, {"status": "invalid_delivery_id"})
+
+    # And a well-formed queueable delivery still queues exactly once.
+    assert send(_payload(), delivery="d-847") == (202, {"status": "queued"})
+    assert send(_payload(), delivery="d-847") == (202, {"status": "duplicate"})
+    assert send(_comment_payload(), event="issue_comment", delivery="d-847-cmd") == (
+        202,
+        {"status": "command_queued"},
+    )
+    assert store.claim_next(worker_id="w") is not None
+
+
 def test_whitespace_delivery_id_is_rejected_1565(tmp_path):
     """Regression #1565: a whitespace-only X-GitHub-Delivery id passed the
     missing-id check and collided on the store dedupe key, dropping distinct

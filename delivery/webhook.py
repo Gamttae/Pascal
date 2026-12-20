@@ -181,6 +181,27 @@ def _response(status: int, value: str) -> tuple[int, dict[str, str]]:
     return status, {"status": value}
 
 
+def _delivery_id_refusal(delivery_id: str) -> tuple[int, dict[str, str]] | None:
+    """Refuse unusable delivery ids, or None when the id is usable.
+
+    Called below every ignore path (#847, mirroring GitLab #806) but
+    still before enqueue, so ignore-shaped payloads need no delivery
+    header while queueable deliveries do.
+    """
+    if not delivery_id or not delivery_id.strip() or delivery_id == "unknown":
+        # #1565: a whitespace-only id is truthy and would collide on the
+        # store's dedupe key, dropping distinct signed deliveries.
+        logger.warning("webhook delivery=%s missing x-github-delivery", delivery_id)
+        return _response(400, "missing_delivery_id")
+    if delivery_id.startswith(RESERVED_DELIVERY_PREFIXES):
+        # #2234: X-GitHub-Delivery is caller-controlled and not covered
+        # by the body HMAC; internal reconcile:/command:/takeover: ids
+        # must never be impersonated from outside.
+        logger.warning("webhook %s rejected: invalid_delivery_id", delivery_id)
+        return _response(400, "invalid_delivery_id")
+    return None
+
+
 def handle_webhook(
     headers: Mapping[str, str],
     body: bytes,
@@ -223,18 +244,6 @@ def handle_webhook(
             "webhook %s event=%s ignored (unsupported event)", delivery_id, event
         )
         return _response(202, "ignored")
-    if not delivery_id or not delivery_id.strip() or delivery_id == "unknown":
-        # #1565: a whitespace-only id is truthy and would collide on the
-        # store's dedupe key, dropping distinct signed deliveries.
-        logger.warning("webhook delivery=%s missing x-github-delivery", delivery_id)
-        return _response(400, "missing_delivery_id")
-    if delivery_id.startswith(RESERVED_DELIVERY_PREFIXES):
-        # #2234: X-GitHub-Delivery is caller-controlled and not covered
-        # by the body HMAC; internal reconcile:/command:/takeover: ids
-        # must never be impersonated from outside.
-        logger.warning("webhook %s rejected: invalid_delivery_id", delivery_id)
-        return _response(400, "invalid_delivery_id")
-
     try:
         payload = json.loads(body)
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -295,6 +304,11 @@ def handle_webhook(
     if pr.get("draft") is True:
         logger.info("webhook %s action=%s ignored: draft", delivery_id, action)
         return _response(202, "ignored")
+    # #847: the delivery-id refusal sits below every ignore path
+    # (mirroring GitLab #806), still before enqueue.
+    refusal = _delivery_id_refusal(delivery_id)
+    if refusal is not None:
+        return refusal
     if not isinstance(installation, dict) or not isinstance(repository, dict):
         logger.warning(
             "webhook %s rejected: invalid_payload (missing installation/repo)",
@@ -446,6 +460,12 @@ def _handle_comment_event(
         if not isinstance(pr, dict):
             return _response(202, "ignored")
         number = pr.get("number")
+
+    # #847: queueable comment commands still require a usable delivery id
+    # after every comment ignore path above.
+    refusal = _delivery_id_refusal(delivery_id)
+    if refusal is not None:
+        return refusal
 
     repository = payload.get("repository")
     installation = payload.get("installation")

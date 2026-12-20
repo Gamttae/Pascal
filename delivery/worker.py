@@ -2758,11 +2758,26 @@ class DeliveryWorker:
                                 review_id,
                             )
                         except SpendSettlementConflict:
-                            # Another job already owns this marker (or
-                            # this job already has a different result):
-                            # the atomic save persisted nothing, so fall
-                            # through to the normal review path, which
-                            # handles the dedupe at delivery.
+                            # #184: another job already owns this head-
+                            # stable marker (e.g. the same head reviewed
+                            # in a different pass mode). The remote
+                            # review is already confirmed unique and ours,
+                            # so record this job's outcome posted under
+                            # its per-job marker instead of re-running a
+                            # paid model review that would collide again.
+                            if self._record_shared_lgtm_posted(
+                                claim, lgtm_marker, review_id
+                            ):
+                                if not self._finish(claim, now=now, state="complete"):
+                                    return {
+                                        "job_id": claim.job_id,
+                                        "status": "lease_lost",
+                                    }
+                                return {
+                                    "job_id": claim.job_id,
+                                    "status": "posted",
+                                    "review_id": review_id,
+                                }
                             logger.debug(
                                 "pre-review LGTM marker belongs to another job"
                             )
@@ -3032,7 +3047,44 @@ class DeliveryWorker:
             result["update_files"] = [f["filename"] for f in update_files[:50]]
             if update_summary:
                 result["update_summary"] = update_summary
-        self.store.save_review_result(claim.job_id, marker, result, state=state)
+        try:
+            self.store.save_review_result(claim.job_id, marker, result, state=state)
+        except SpendSettlementConflict:
+            # #184: the head-stable clean-PR marker is shared across
+            # pass modes for the same head, but review_results.marker is
+            # UNIQUE. A second job (or a same-head job in another mode)
+            # must reconcile against the remote review instead of
+            # falling into the generic retry_later arm (which re-spent
+            # the model every claim and dead-lettered).
+            own_marker = f"<!-- pascal:{claim.job_id} -->"
+            if not marker.startswith("<!-- pascal:lgtm:"):
+                raise
+            if state in ("blocked", "dry_run"):
+                # Non-posting outcomes never carry the shared LGTM marker
+                # in the ledger; record this job's own terminal row.
+                self.store.save_review_result(
+                    claim.job_id, own_marker, result, state=state
+                )
+            else:
+                shared_id = self._shared_lgtm_review_id(claim, marker)
+                if shared_id is None:
+                    # The owning job has not posted yet: retry on the
+                    # shortened backoff. Once it posts, the pre-review
+                    # scan records this job posted with no model call.
+                    self._retry_shorten_pending = True
+                    return {"job_id": claim.job_id, "status": "retry_later"}
+                if not self._record_shared_lgtm_posted(
+                    claim, marker, shared_id, result=result
+                ):
+                    self._retry_shorten_pending = True
+                    return {"job_id": claim.job_id, "status": "retry_later"}
+                if not self._finish(claim, now=now, state="complete"):
+                    return {"job_id": claim.job_id, "status": "lease_lost"}
+                return {
+                    "job_id": claim.job_id,
+                    "status": "posted",
+                    "review_id": shared_id,
+                }
         if state == "blocked":
             if not self._finish(claim, now=now, state="blocked"):
                 return {"job_id": claim.job_id, "status": "lease_lost"}
@@ -3479,6 +3531,83 @@ class DeliveryWorker:
                 segments.append(heading + "\n\n" + "\n".join(lines))
         segments.append(base)
         return "\n\n".join(segments)
+
+    def _shared_lgtm_review_id(self, claim: JobClaim, marker: str) -> int | None:
+        """The single bot APPROVED review ending with marker, or None (#184)."""
+        try:
+            remote_reviews = self.github.list_reviews(
+                claim.repo, claim.number, claim.installation_id
+            )
+        except Exception:  # noqa: BLE001 — reconciliation is best-effort
+            return None
+        if not isinstance(remote_reviews, list) or self.bot_login is None:
+            return None
+        matches = [
+            review
+            for review in remote_reviews
+            if isinstance(review, dict)
+            and isinstance(review.get("body"), str)
+            and review["body"].rstrip().endswith(marker)
+            and review.get("state") == "APPROVED"
+            and isinstance(review.get("user"), dict)
+            and review["user"].get("login") == self.bot_login
+        ]
+        if len(matches) != 1:
+            return None
+        review_id = matches[0].get("id")
+        if (
+            isinstance(review_id, bool)
+            or not isinstance(review_id, int)
+            or review_id <= 0
+        ):
+            return None
+        return review_id
+
+    def _record_shared_lgtm_posted(
+        self,
+        claim: JobClaim,
+        lgtm_marker: str,
+        review_id: int,
+        *,
+        result: dict | None = None,
+    ) -> bool:
+        """Record this job posted against a shared head-stable LGTM (#184).
+
+        Another job owns the shared marker in review_results (UNIQUE), so
+        this job's own row uses its per-job marker and points at the same
+        remote review. Returns False when the row cannot be stored (the
+        caller retries or falls through).
+        """
+        own_marker = f"<!-- pascal:{claim.job_id} -->"
+        if isinstance(result, dict):
+            payload = dict(result)
+        else:
+            payload = {
+                "repo": claim.repo,
+                "number": claim.number,
+                "head_sha": claim.head_sha,
+                "prompt_version": PROMPT_VERSION,
+                "summary": "",
+                "comments": [],
+                "rejected_comments": [],
+            }
+        payload["outcome"] = "posted"
+        payload["shared_marker"] = lgtm_marker
+        try:
+            self.store.save_posted_review_result(
+                claim.job_id, own_marker, payload, review_id
+            )
+        except SpendSettlementConflict:
+            try:
+                prior = self.store.get_review_result(claim.job_id)
+            except KeyError:
+                return False
+            return (
+                prior.get("state") == "posted" and prior.get("review_id") == review_id
+            )
+        except KeyError:
+            return False
+        return True
 
     def _attestation(self, claim: JobClaim) -> dict:
         attempts = self.store.spend_attempts(claim.job_id)

@@ -1014,6 +1014,164 @@ def test_pre_review_lgtm_scan_skipped_for_gitlab(tmp_path, monkeypatch):
     assert model_calls == [1]
 
 
+def test_clean_same_head_two_pass_modes_posts_once_without_collision_184(
+    tmp_path, monkeypatch
+):
+    """Regression #184: the same clean head enqueued as single and
+    per_file used to make the second job's save collide on the head-stable
+    LGTM marker (UNIQUE), re-spend the model per claim, then fail. The
+    second job now recognises the remote review and records itself posted
+    without another model call or a duplicate APPROVE."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job_single = _job(store)
+    job_per_file = store.enqueue_review(
+        delivery_id="delivery-2",
+        payload_sha256="b" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version=PROMPT_VERSION,
+        pass_mode="per_file",
+    )
+
+    class ApprovingGitHub(FakeGitHub):
+        def __init__(self):
+            super().__init__()
+            self.events = []
+            self.bodies = []
+
+        def create_review(
+            self,
+            repo,
+            number,
+            installation_id,
+            *,
+            commit_id,
+            body,
+            comments,
+            event="COMMENT",
+        ) -> int:
+            self.create_count += 1
+            self.events.append(event)
+            self.bodies.append(body)
+            self.reviews.append(
+                {
+                    "id": 44,
+                    "body": body,
+                    "commit_id": commit_id,
+                    "state": "APPROVED" if event == "APPROVE" else "COMMENTED",
+                    "user": {"login": "pascal-review[bot]"},
+                }
+            )
+            return 44
+
+    github = ApprovingGitHub()
+    model_calls = []
+
+    def counting_review(pr, settings, *, budget):
+        model_calls.append(1)
+        return _no_findings_review(store)(pr, settings, budget=budget)
+
+    monkeypatch.setattr("delivery.worker.review_pr", counting_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+
+    r1 = worker.run_once(worker_id="test", now=time.time())
+    r2 = worker.run_once(worker_id="test", now=time.time())
+
+    assert r1 is not None and r2 is not None
+    assert {r1["status"], r2["status"]} == {"posted"}
+    assert {r1["job_id"], r2["job_id"]} == {job_single.job_id, job_per_file.job_id}
+    assert r1["review_id"] == r2["review_id"] == 44
+    assert len(model_calls) == 1  # second job reuses the posted LGTM
+    assert github.create_count == 1
+    assert github.events == ["APPROVE"]
+    for jid in (job_single.job_id, job_per_file.job_id):
+        stored = store.get_review_result(jid)
+        assert stored["state"] == "posted"
+        assert stored["review_id"] == 44
+
+
+def test_clean_marker_save_conflict_reconciles_remote_without_retry_loop_184(
+    tmp_path, monkeypatch
+):
+    """Regression #184 (save path): when a same-head job already owns the
+    LGTM marker row but the pre-review scan was skipped, the model result's
+    save_review_result conflict must reconcile against the unique remote
+    APPROVED review and complete posted instead of deferring to failure."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    other = store.enqueue_review(
+        delivery_id="delivery-2",
+        payload_sha256="b" * 64,
+        repo="owner/repo",
+        number=17,
+        head_sha="a" * 40,
+        installation_id=3,
+        prompt_version=PROMPT_VERSION,
+        pass_mode="per_file",
+    )
+    tag = "<!-- pascal:lgtm:owner/repo#17:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->"
+    store.save_review_result(other.job_id, tag, {"summary": ""}, state="ready")
+
+    class FlakyListGitHub(FakeGitHub):
+        def __init__(self):
+            super().__init__()
+            self.list_calls = 0
+
+        def list_reviews(self, repo, number, installation_id):
+            self.list_calls += 1
+            if self.list_calls == 1:
+                raise RuntimeError("scan unavailable")
+            return list(self.reviews)
+
+    github = FlakyListGitHub()
+    github.reviews.append(
+        {
+            "id": 77,
+            "body": f"Pascal approves this change 🐶\n\n{tag}",
+            "state": "APPROVED",
+            "user": {"login": "pascal-review[bot]"},
+        }
+    )
+    model_calls = []
+
+    def counting_review(pr, settings, *, budget):
+        model_calls.append(1)
+        return _no_findings_review(store)(pr, settings, budget=budget)
+
+    monkeypatch.setattr("delivery.worker.review_pr", counting_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+
+    result = worker.run_once(worker_id="test", now=time.time())
+
+    assert result == {"job_id": job.job_id, "status": "posted", "review_id": 77}
+    assert model_calls == [1]
+    assert github.create_count == 0
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "posted"
+    assert stored["review_id"] == 77
+    assert stored["result"]["shared_marker"] == tag
+    # The owning job's row is untouched.
+    assert store.get_review_result(other.job_id)["state"] == "ready"
+
+
 def test_pre_review_lgtm_marker_conflict_leaves_no_stale_result(tmp_path, monkeypatch):
     """#1794 review: when another job already owns the LGTM marker, the
     pre-check must not leave a stray 'ready' result row behind; the save +
@@ -1062,12 +1220,14 @@ def test_pre_review_lgtm_marker_conflict_leaves_no_stale_result(tmp_path, monkey
     )
     worker.run_once(worker_id="test", now=time.time())
 
-    # The pre-check fell through cleanly without leaving a stray row:
-    # no 'ready' result was persisted for job, and the normal path's
-    # own save conflicts and defers (same as before the pre-check).
-    assert model_calls == [1]
-    with pytest.raises(KeyError):
-        store.get_review_result(job.job_id)
+    # #184: the remote LGTM is already uniquely ours, so the conflict no
+    # longer forces a paid re-review or a retry loop: the job records its
+    # own posted row under its per-job marker pointing at that review.
+    assert model_calls == []
+    stored = store.get_review_result(job.job_id)
+    assert stored["state"] == "posted"
+    assert stored["review_id"] == 99
+    assert stored["result"]["shared_marker"] == tag
 
 
 def test_pre_review_lgtm_stale_head_blocks_with_blocked_result_row(

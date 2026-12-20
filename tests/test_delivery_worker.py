@@ -5596,6 +5596,45 @@ def test_worker_skips_content_free_cross_repo_hits(tmp_path, monkeypatch):
     assert all(c["source"] != "owner/sibling:" for c in cross_repo)
 
 
+def test_cross_repo_context_disabled_for_gitlab_linked_repos():
+    """Regression #1593: GitLab runs with one instance-wide token, so a
+    project's own base-branch config could set linked_repos to any
+    (private) project on the instance and have its code pulled into the
+    review prompt. linked_repos must return [] for the GitLab client."""
+    import types
+
+    from delivery.gitlab import GitLabClient
+
+    gl = GitLabClient("dummy-token", base_url="https://gitlab.example/api/v4")
+    searches = []
+    gl.search_code = lambda repo, query, installation_id: (
+        searches.append((repo, query)) or [{"path": "secrets.py", "snippet": "X=1"}]
+    )
+    worker = DeliveryWorker.__new__(DeliveryWorker)
+    worker.github = gl
+    claim = types.SimpleNamespace(repo="group/a", installation_id=99999)
+    config = types.SimpleNamespace(linked_repos=("victim/private-project",))
+    files = [
+        {
+            "filename": "src/a.py",
+            "patch": "@@ -1 +1,3 @@\n x = 1\n+def helper():\n+    return 1\n",
+        }
+    ]
+    assert worker._cross_repo_context(claim, files, config) == []
+    assert searches == []
+
+    # GitHub (installation-scoped) still fetches the linked context.
+    class GH:
+        def search_code(self, repo, query, installation_id):
+            searches.append((repo, query))
+            return [{"path": "src/caller.py", "snippet": "helper() called"}]
+
+    worker.github = GH()
+    entries = worker._cross_repo_context(claim, files, config)
+    assert [e["source"] for e in entries] == ["victim/private-project:src/caller.py"]
+    assert searches == [("victim/private-project", "helper")]
+
+
 def test_worker_fetches_cross_repo_call_sites(tmp_path, monkeypatch):
     """#30: symbols defined in the diff are searched in linked repos."""
     store = DeliveryStore(tmp_path / "delivery.sqlite3")

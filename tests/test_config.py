@@ -548,6 +548,32 @@ def test_explicit_hatch_without_model_defaults_to_first_routestable_model_offtab
     assert s.model != "z-ai/glm-5.3"
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://crowllm.com/v1/",
+        "https://crowllm.com:443/v1",
+        "https://CROWLLM.COM/v1",
+        "https://CrowLLM.com/v1/",
+    ],
+)
+def test_explicit_hatch_normalizes_endpoint_for_default_model_817(
+    tmp_path, monkeypatch, base_url
+):
+    """Regression #817: the hatch's ROUTES match was exact-string, so a
+    trailing slash, default port or host casing missed its own route and
+    inherited the chain head's model (an OpenRouter id sent to another
+    provider's endpoint)."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REVIEW_BASE_URL", base_url)
+    monkeypatch.setenv("REVIEW_API_KEY", "k")
+    s = Settings.from_env()
+    crowllm = next(spec for spec in config.ROUTES if spec.provider == "crowllm")
+    assert s.model == config._models_of(crowllm)[0]
+    assert s.model != config._models_of(config.ROUTES[0])[0]
+
+
 def test_settings_scalar_overrides(tmp_path, monkeypatch):
     _clear_route_env(monkeypatch)
     monkeypatch.chdir(tmp_path)

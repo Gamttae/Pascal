@@ -1831,6 +1831,30 @@ def test_provider_reserve_prices_actual_prompt_not_capacity(monkeypatch):
     assert reserve < bounds.prompt_rate * 1_000_000 / 100
 
 
+def test_reserve_prompt_tokens_is_capped_at_max_prompt_tokens_827(monkeypatch):
+    """Regression #827: an oversized prompt's serialized bound must be
+    capped at the endpoint's max_prompt_tokens (the attestation capacity
+    bound). Mutation-verified: dropping min(..., max_prompt_tokens) lets a
+    20k-char prompt reserve ~24x the capacity bound."""
+    eps = [
+        _ep(
+            "Pinned",
+            "0.00000059",
+            "0.00000001",
+            context_length=1000,
+            max_prompt_tokens=1000,
+            supported_parameters=["max_completion_tokens"],
+        )
+    ]
+    monkeypatch.setattr(providers, "fetch_endpoints", lambda *a: eps)
+    messages = [{"role": "user", "content": "x" * 20_000}]
+    bounds = providers.provider_cost_bounds(
+        "https://openrouter.ai/api/v1", "m/x", "Pinned", "k", messages=messages
+    )
+    assert bounds.max_prompt_tokens == 1000
+    assert bounds.reserve_prompt_tokens == bounds.max_prompt_tokens
+
+
 def test_cap_docs_name_worst_row_not_cheapest_endpoint():
     """Regression #772: README/.env.example described the blended-rate
     cap as a cheapest-endpoint test, but the code prices each slug at

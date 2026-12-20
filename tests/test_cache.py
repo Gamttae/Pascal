@@ -308,6 +308,28 @@ def test_prune_skips_stat_for_non_owned_json(tmp_path, monkeypatch):
     assert statted == []
 
 
+def test_prune_sweeps_aged_cache_tmp_orphans_only_788(tmp_path):
+    """Regression #788: a crash between mkstemp and replace leaves
+    .<40hex>.<random>.tmp orphans that pruning never saw (it only
+    matched *.json). Aged cache-owned temps are swept; fresh temps
+    (possibly from an in-flight write) and unrelated files survive."""
+    now = 1_000_000.0
+    key = "a" * 40
+    aged_tmp = _write_file(tmp_path, f".{key}.abc12345.tmp", now - 7200)
+    fresh_tmp = _write_file(tmp_path, f".{key}.def67890.tmp", now - 10)
+    unrelated_tmp = _write_file(tmp_path, "operator.tmp", now - 7200)
+    other_dot_tmp = _write_file(tmp_path, ".settings.abc12345.tmp", now - 7200)
+    fresh_json = _write_file(tmp_path, "b" * 40 + ".json", now)
+
+    cache._prune_cache_dir(tmp_path, max_files=10, max_age_s=10**9, now=now)
+
+    assert not aged_tmp.exists()
+    assert fresh_tmp.exists()
+    assert unrelated_tmp.exists()
+    assert other_dot_tmp.exists()
+    assert fresh_json.exists()
+
+
 def test_cache_key_lone_surrogates_raise_unkeyable_not_encode_error():
     """Regression #1347: with ensure_ascii=False a lone surrogate
     passes json.dumps untouched and exploded at seed.encode() —

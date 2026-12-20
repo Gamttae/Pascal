@@ -646,6 +646,62 @@ def test_status_surfaces_worker_liveness(tmp_path):
         server.server_close()
 
 
+def test_sweep_env_tmp_orphans_removes_only_aged_env_temps_788(tmp_path):
+    """Regression #788: a crash between mkstemp and replace in
+    _set_env_model leaves .env.<random>.tmp behind forever. The server
+    startup sweep removes aged env-writer temps while keeping fresh
+    (possibly in-flight) temps and unrelated files."""
+    import time
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("REVIEW_MODEL=m\n")
+    aged = tmp_path / ".env.abc12345.tmp"
+    aged.write_text("old")
+    fresh = tmp_path / ".env.def67890.tmp"
+    fresh.write_text("fresh")
+    unrelated = tmp_path / ".env.backup.tmp"
+    unrelated.write_text("keep")
+    other = tmp_path / ".other.abc12345.tmp"
+    other.write_text("keep")
+
+    now = time.time()
+    for path, mtime in (
+        (aged, now - 7200),
+        (fresh, now),
+        (unrelated, now - 7200),
+        (other, now - 7200),
+    ):
+        os.utime(path, (mtime, mtime))
+
+    server_module._sweep_env_tmp_orphans(env_path, now=now)
+
+    assert not aged.exists()
+    assert fresh.exists() and unrelated.exists() and other.exists()
+    assert env_path.exists()
+
+
+def test_main_sweeps_env_tmp_orphans_on_startup_788(tmp_path, monkeypatch):
+    """Regression #788: main() must run the .env temp-orphan sweep
+    before serving (after logging is configured)."""
+    import pytest
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret-for-main")
+    monkeypatch.setenv("GITHUB_WEBHOOK_PORT", "65342")
+    monkeypatch.setenv("REVIEW_DELIVERY_DB", str(tmp_path / "delivery.sqlite3"))
+    calls = []
+    monkeypatch.setattr(
+        server_module, "_sweep_env_tmp_orphans", lambda *a, **k: calls.append(1)
+    )
+
+    def stop(**kwargs):
+        raise OSError(98, "Address already in use")
+
+    monkeypatch.setattr(server_module, "create_server", stop)
+    with pytest.raises(SystemExit):
+        server_module.main()
+    assert calls == [1]
+
+
 def test_set_env_model_strips_bom_and_rewrites_first_line(tmp_path, monkeypatch):
     """Regression #2052: a BOM'd .env (the #345 shape load_dotenv
     supports) must have its first-line REVIEW_MODEL rewritten, not

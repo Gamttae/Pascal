@@ -33,7 +33,7 @@ from engine.config import (
     log_file,
 )
 from engine.prompt import PROMPT_VERSION, _utf8_len
-from engine.reviewer import review_pr
+from engine.reviewer import UnparseableReviewError, review_pr
 from engine.linked_issues import fetch_linked_issues, parse_linked_issue_numbers
 from engine.rules import (
     effective_settings,
@@ -279,6 +279,7 @@ _NOT_HANDED_ON_REASONS = frozenset(
         "PR head changed before review submission",
         "unknown pass mode",
         "unsupported prompt version",
+        "unparseable model output",
         "GitHub rejected review POST",
         "budget exceeded",
         "spend breach",
@@ -2970,7 +2971,43 @@ class DeliveryWorker:
         if update_files:
             pr["update_diff"] = update_files
             pr["previous_head_sha"] = previous_head_sha
-        findings = review_pr(pr, run_settings, budget=budget)
+        try:
+            findings = review_pr(pr, run_settings, budget=budget)
+        except UnparseableReviewError:
+            # #844: garbage or wrong-shape model output must never be
+            # delivered as APPROVE — block this head explicitly.
+            reason = "unparseable model output"
+            marker = f"<!-- pascal:{claim.job_id} -->"
+            try:
+                self.store.save_review_result(
+                    claim.job_id,
+                    marker,
+                    {
+                        "repo": claim.repo,
+                        "number": claim.number,
+                        "head_sha": claim.head_sha,
+                        "prompt_version": resolved_version,
+                        "summary": "",
+                        "comments": [],
+                        "rejected_comments": [],
+                        "outcome": "blocked",
+                    },
+                    state="blocked",
+                    reason=reason,
+                )
+            except (SpendSettlementConflict, KeyError) as conflict:
+                logger.warning(
+                    "unparseable-output block conflict for %s: %s",
+                    claim.job_id,
+                    conflict,
+                )
+                try:
+                    self.store.block_review_result(claim.job_id, marker, reason)
+                except KeyError:
+                    pass
+            if not self._finish(claim, now=now, state="blocked"):
+                return {"job_id": claim.job_id, "status": "lease_lost"}
+            return {"job_id": claim.job_id, "status": "blocked", "reason": reason}
         summary = pr.get("summary")
         summary = (
             summary.strip()[:_SUMMARY_MAX_CHARS] if isinstance(summary, str) else ""

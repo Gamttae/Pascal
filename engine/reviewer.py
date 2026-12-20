@@ -173,6 +173,43 @@ def _builder_parser(prompt_version: str):
     return build_messages, "v8"  # v8 parser tolerates findings without quotes
 
 
+class UnparseableReviewError(ValueError):
+    """Model output was not a parseable review payload (#844).
+
+    Distinct from a parseable-empty result (`[]` / `{"findings": []}`):
+    callers must block/refuse rather than treat the PR as vetted-clean.
+    """
+
+
+def _has_parseable_review_output(kind: str, text: object) -> bool:
+    """True when model output is a usable review payload (#844).
+
+    A parseable empty array (or a v15 envelope whose ``findings`` is a
+    list) is valid and yields zero findings; malformed JSON, prose-only
+    garbage, or an envelope with a wrong-shape/missing ``findings`` is
+    not a vetted-clean review.
+    """
+    if not isinstance(text, str):
+        return False
+    if kind == "v15":
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                data = _loads_first_wins(text[start : end + 1])
+            except (json.JSONDecodeError, ValueError, RecursionError):
+                data = None
+            if isinstance(data, dict):
+                return isinstance(data.get("findings"), list)
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end <= start:
+        return False
+    try:
+        data = _loads_first_wins(text[start : end + 1])
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return False
+    return isinstance(data, list)
+
+
 def _parse_versioned(kind: str, text: str, pr: dict, files_override=None) -> list[dict]:
     # files_override scopes the evidence-quote source to one batch
     # (#944): parse against the batch's own files, not the whole PR.
@@ -207,6 +244,10 @@ def _review_files_batch(
     )
     kwargs = {"budget": budget} if budget is not None else {}
     text = chat(messages, settings, prompt_version, **kwargs)
+    if not _has_parseable_review_output(kind, text):
+        raise UnparseableReviewError(
+            f"model returned unparseable review output ({kind})"
+        )
     # Parse against the batch's own files (#944): the gate below already
     # scopes to the batch, but the parse used the full pr — re-joining
     # and scanning the entire PR source for every batch (quadratic),
@@ -884,6 +925,10 @@ def review_pr(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     )
     kwargs = {"budget": budget} if budget is not None else {}
     text = chat(messages, settings, chat_version, **kwargs)
+    if not _has_parseable_review_output(kind, text):
+        raise UnparseableReviewError(
+            f"model returned unparseable review output ({kind})"
+        )
     raw_findings = _parse_versioned(kind, text, pr)
     comments = [c for c in (to_comment(d) for d in raw_findings) if c is not None]
     comments, _ = filter_added_line_comments(comments, pr.get("files") or [])

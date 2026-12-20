@@ -578,6 +578,46 @@ def test_review_pr_passes_optional_budget_to_client(monkeypatch):
     assert seen["budget"] is budget
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "I cannot review this at all {{{ not json",
+        '{"findings": "oops"}',
+        '{"summary": "no findings key"}',
+        "not json at all",
+        "[not valid json]",
+    ],
+)
+@pytest.mark.parametrize("prompt_version", ["v8", "v15"])
+def test_review_pr_raises_on_unparseable_output_844(
+    monkeypatch, payload, prompt_version
+):
+    """Regression #844: garbage / wrong-shape model output parsed as a
+    clean [] in single mode and the worker posted APPROVE. It must raise
+    UnparseableReviewError so the worker blocks instead of approving."""
+    monkeypatch.setattr(reviewer, "chat", lambda *a, **k: payload)
+    with pytest.raises(reviewer.UnparseableReviewError):
+        reviewer.review_pr(_pr(), _settings(prompt_version=prompt_version))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["[]", '{"summary": "looks good", "findings": []}'],
+)
+def test_review_pr_accepts_parseable_empty_output_844(monkeypatch, payload):
+    """#844 control: genuinely empty parseable output stays clean."""
+    monkeypatch.setattr(reviewer, "chat", lambda *a, **k: payload)
+    assert reviewer.review_pr(_pr(), _settings(prompt_version="v15")) == []
+
+
+def test_per_file_raises_on_unparseable_batch_844(monkeypatch):
+    """#844 covers per-file batches too: a garbage batch must not be
+    silently unioned into an empty clean review."""
+    monkeypatch.setattr(reviewer, "chat", lambda *a, **k: "garbage output")
+    with pytest.raises(reviewer.UnparseableReviewError):
+        reviewer.review_pr(_pr(), _settings(prompt_version="v15", pass_mode="per_file"))
+
+
 def test_parse_review_v15_object_envelope():
     text = '{"summary": "Adds refund flow.", "findings": [{"path": "a.py", "line": 1, "confidence": 0.9}]}'
     summary, raw, extras = reviewer.parse_review_v15(text, _pr())

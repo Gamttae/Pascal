@@ -3568,6 +3568,49 @@ class StatusGitHub(FakeGitHub):
         return 42
 
 
+def test_worker_blocks_unparseable_review_instead_of_approving_844(
+    tmp_path, monkeypatch
+):
+    """Regression #844: unparseable single-mode output must never post
+    APPROVE; the job ends blocked with an explicit reason and stays
+    terminal (no automatic takeover)."""
+    from engine.reviewer import UnparseableReviewError
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    github = StatusGitHub()
+
+    def garbage(_pr, _settings, *, budget):
+        raise UnparseableReviewError("model returned unparseable review output")
+
+    monkeypatch.setattr("delivery.worker.review_pr", garbage)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None
+    assert result["status"] == "blocked"
+    assert result["reason"] == "unparseable model output"
+    assert github.create_count == 0
+    assert github.statuses == [
+        ("owner/repo", "a" * 40, 3, "pending", "Pascal review in progress"),
+        (
+            "owner/repo",
+            "a" * 40,
+            3,
+            "failure",
+            "Pascal review blocked: unparseable model output",
+        ),
+    ]
+    assert store.get_review_result(job.job_id)["state"] == "blocked"
+    assert store.claim_next(worker_id="next") is None
+
+
 def test_worker_posts_pending_then_success_status(tmp_path, monkeypatch):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)
@@ -3701,6 +3744,7 @@ def test_worker_blocks_deterministic_budget_refusals_before_send(
         ("PR head changed before review submission", True),
         ("unknown pass mode", True),
         ("unknown pass mode: 'bogus'", True),
+        ("unparseable model output", True),
         ("GitHub rejected review POST (HTTP 422)", True),
         ("diff exceeds supported size bound: PR exceeds the 3000-file bound", True),
         ("review history exceeds supported size bound: too many reviews", True),

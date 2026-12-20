@@ -87,7 +87,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from decimal import Decimal, InvalidOperation, Overflow, ROUND_CEILING
 from typing import NamedTuple
 from urllib.parse import urlencode, urlsplit
 
@@ -486,8 +486,18 @@ class ProviderCostBounds:
         scale = Decimal("1000000")
         quantum = Decimal("0.000001")
         prompt_rate, completion_rate = self.rates_for_prompt_tokens(prompt_tokens)
-        prompt = (prompt_rate * scale).quantize(quantum, rounding=ROUND_CEILING)
-        completion = (completion_rate * scale).quantize(quantum, rounding=ROUND_CEILING)
+        try:
+            prompt = (prompt_rate * scale).quantize(quantum, rounding=ROUND_CEILING)
+            completion = (completion_rate * scale).quantize(
+                quantum, rounding=ROUND_CEILING
+            )
+        except (InvalidOperation, Overflow) as exc:
+            # #169: a finite non-negative rate can still be too large for
+            # the default 28-digit context to scale and quantize to
+            # per-million quanta (1e30 needs 42 digits; 1e999999 overflows
+            # the multiplication). That is an unpriceable bound, not a
+            # raw decimal crash mid-pricing.
+            raise UnpriceableRoute("priced rate is too large to quantize") from exc
         return prompt / scale, completion / scale
 
     @property

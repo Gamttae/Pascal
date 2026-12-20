@@ -1980,6 +1980,37 @@ def test_catalog_single_flight_waiters_share_one_fetch(monkeypatch):
     assert counts == {"a/model": 1, "b/model": 1}
 
 
+def test_conservative_rates_refuse_unquantizable_amounts_169():
+    """Regression #169: a finite non-negative rate too large for the
+    default decimal context to scale/quantize to million-token quanta
+    leaked decimal.InvalidOperation (or Overflow at absurd exponents)
+    out of maximum_charge/upper_charge/max_price_per_mtok. The pricing
+    bound must refuse with UnpriceableRoute instead."""
+    for raw in ("1e30", "1e308", "1e999999"):
+        bounds = providers.ProviderCostBounds(
+            Decimal(raw),
+            Decimal(raw),
+            1000,
+            price_policy_id="test:price-policy",
+            quantization="not-reported",
+        )
+        with pytest.raises(providers.UnpriceableRoute):
+            bounds.maximum_charge(10)
+        with pytest.raises(providers.UnpriceableRoute):
+            bounds.upper_charge(100, 10)
+        with pytest.raises(providers.UnpriceableRoute):
+            _ = bounds.max_price_per_mtok
+    # Control: ordinary rates still price.
+    ok = providers.ProviderCostBounds(
+        Decimal("0.000001"),
+        Decimal("0.000002"),
+        1000,
+        price_policy_id="test:price-policy",
+        quantization="not-reported",
+    )
+    assert ok.maximum_charge(1000) == Decimal("0.003000")
+
+
 def test_maximum_charge_rejects_non_positive_tokens():
     """#908: maximum_charge's positive-int guard refuses 0 / negative /
     bool / non-int token caps instead of pricing them (a zero-token

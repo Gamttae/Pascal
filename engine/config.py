@@ -269,10 +269,20 @@ def _validate_base_url(value: str, env_name: str) -> str:
     value is refused too: ``urlsplit`` tolerates it in the netloc but
     the SDK does not.
     """
-    parts = urlsplit(value)
+    # #1368: malformed IPv6 brackets make urlsplit itself raise a raw
+    # "Invalid IPv6 URL" (unnamed), and an out-of-range/non-numeric port
+    # was never read (parts.port) so it passed startup validation and
+    # died per-RPC downstream. Both are named refusals here.
+    try:
+        parts = urlsplit(value)
+        port = parts.port  # noqa: F841 — property raises on invalid port
+    except ValueError as exc:
+        raise ValueError(
+            f"{env_name} must be an http(s) URL with a valid host and port, "
+            f"got {value!r}"
+        ) from exc
     # ``netloc`` alone is truthy for a host-less URL like ``http://:8080``,
-    # so require ``hostname`` too (#2212).  Malformed brackets already fail
-    # in urlsplit itself (Invalid IPv6 URL).
+    # so require ``hostname`` too (#2212).
     if (
         parts.scheme not in ("http", "https")
         or not parts.netloc

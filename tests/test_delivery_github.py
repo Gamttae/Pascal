@@ -1542,6 +1542,38 @@ def test_create_review_rejects_events_outside_comment_approve(tmp_path, monkeypa
     assert [c["event"] for c in calls] == ["COMMENT", "APPROVE"]
 
 
+def test_create_review_rejects_non_list_comments_container_302(tmp_path, monkeypatch):
+    """Regression #302 (GitHub twin): create_review's list guard must
+    refuse None/non-list containers with the named ValueError before
+    any API call, never AttributeError/TypeError."""
+    path, _ = _key_file(tmp_path)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    calls = []
+
+    def fake_api(method, api_path, installation_id, payload=None):
+        calls.append(payload)
+        return {"id": 42}
+
+    monkeypatch.setattr(app, "_api_json", fake_api)
+    for bad in (
+        None,
+        123,
+        {},
+        "abc",
+        ({"path": "src/a.py", "line": 1, "side": "RIGHT", "body": "finding"},),
+    ):
+        with pytest.raises(ValueError, match="comments must be a list"):
+            app.create_review(
+                "owner/repo",
+                17,
+                3,
+                commit_id="a" * 40,
+                body="b",
+                comments=bad,
+            )
+    assert calls == []  # nothing was posted
+
+
 def test_create_review_rejects_non_dict_inline_comments(tmp_path, monkeypatch):
     """Regression #1332: a non-dict inline comment escaped as a raw
     AttributeError ('int' has no 'get') while every other malformed

@@ -1301,6 +1301,50 @@ def test_create_status_rejects_unhashable_state_with_value_error():
         assert seen[-1]["state"] == mapped
 
 
+def test_create_review_rejects_non_list_comments_container_302():
+    """Regression #302: GitLab create_review had no container check on
+    `comments` (`if comments:`), so None posted a marker-only review
+    marked posted while non-iterables raised TypeError/AttributeError.
+    Reject with the named ValueError before fetching or posting."""
+    seen = []
+
+    def record(body):
+        def handler(request):
+            seen.append(request)
+            return body
+
+        return handler
+
+    client = _client(
+        [
+            ("merge_requests/7/changes", record({"changes": []})),
+            ("merge_requests/7/notes", record({"id": 77})),
+            ("merge_requests/7", record(MR)),
+        ]
+    )
+    for bad in (None, 123, {}, "abc", ({"path": "src/a.py", "line": 3, "body": "x"},)):
+        with pytest.raises(ValueError, match="comments must be a list"):
+            client.create_review(
+                "g/p",
+                7,
+                1,
+                commit_id="a" * 40,
+                body="summary <!-- marker -->",
+                comments=bad,
+            )
+    assert seen == []  # nothing fetched or posted
+    # An empty list remains a legitimate summary-only review.
+    client.create_review(
+        "g/p",
+        7,
+        1,
+        commit_id="a" * 40,
+        body="summary <!-- marker -->",
+        comments=[],
+    )
+    assert len(seen) == 1
+
+
 def test_create_review_rejects_non_dict_inline_comments():
     """Regression #1332 (GitLab twin): a non-dict inline comment
     escaped as a raw AttributeError inside the pre-post validation

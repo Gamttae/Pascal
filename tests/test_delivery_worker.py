@@ -1359,6 +1359,55 @@ def test_worker_loop_rejects_implausible_poll_seconds(bad_poll):
         run_worker_loop(FakeWorker(), poll_seconds=bad_poll)
 
 
+def test_worker_loop_survives_transient_sqlite_error_192(monkeypatch):
+    """Regression #192: a transient sqlite error escaping a tick (or
+    from run_once) must be logged, slept through and retried instead of
+    killing the worker loop/container."""
+    calls = []
+
+    class FlakyWorker:
+        def run_once(self, *, once=False):
+            calls.append(once)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            raise KeyboardInterrupt
+
+    sleeps = []
+    monkeypatch.setattr("delivery.worker.time.sleep", sleeps.append)
+    with pytest.raises(KeyboardInterrupt):
+        run_worker_loop(FlakyWorker(), poll_seconds=0.25)
+    assert calls == [False, False]
+    assert sleeps == [0.25]
+
+    # One-shot mode does not crash either; it reports an empty tick.
+    class OnceFlaky:
+        def run_once(self, *, once=False):
+            raise sqlite3.OperationalError("database is locked")
+
+    assert run_worker_loop(OnceFlaky(), once=True) is None
+
+
+def test_run_once_claim_sqlite_error_returns_empty_tick_192(tmp_path, monkeypatch):
+    """Regression #192: claim_next is unguarded in run_once, so a
+    transient sqlite lock escaped the tick. It now logs and returns None
+    so the worker loop retries instead of dying."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _job(store)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "claim_next", locked)
+    assert worker.run_once(worker_id="test", now=time.time()) is None
+
+
 def test_worker_loop_accepts_poll_seconds_at_bounds(monkeypatch):
     """#514: the plausible range (0, 3600] still runs."""
     calls = []

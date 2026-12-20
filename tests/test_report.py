@@ -228,6 +228,32 @@ def test_csv_rows_neutralize_formula_injection():
     assert rows[1]["repo"].startswith("'")
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "|calc",
+        "%cmd",
+        "\ufeff=cmd",
+        "\u200b=cmd",
+        "\u200c=cmd",
+        "\u200d=cmd",
+        "\x0b=cmd",
+        "\x0c=cmd",
+        "\n=cmd",
+        "\x00=cmd",
+    ],
+)
+def test_neutralize_csv_field_invisible_prefix_and_pipe_percent_1300(value):
+    """Regression #1300: leading |/% and invisible/control prefixes in
+    front of a formula trigger must be neutralized with a single quote."""
+    assert report_mod._neutralize_csv_field(value) == "'" + value
+
+
+def test_neutralize_csv_field_leaves_plain_values_alone_1300():
+    assert report_mod._neutralize_csv_field("owner/repo") == "owner/repo"
+    assert report_mod._neutralize_csv_field("") == ""
+
+
 def test_review_metrics_since_filter(tmp_path):
     db_path = _seed(tmp_path)
     store = DeliveryStore(db_path, read_only=True)

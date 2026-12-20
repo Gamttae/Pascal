@@ -181,7 +181,7 @@ footer a:hover{color:var(--ink)}
 
     <section id="how">
       <h2>How a review happens</h2>
-      <p class="sub">From pull request to comment in five steps. Reviews start in dry-run mode, so nothing is posted until you turn it on.</p>
+      <p class="sub">From pull request to comment in five steps. Live posting is the default; set <code>REVIEW_DRY_RUN=true</code> to review without posting.</p>
       <ol class="flow">
         <li><b>Webhook</b>GitHub sends the PR event. The signature is verified.</li>
         <li><b>Queue</b>The job is stored durably in SQLite.</li>

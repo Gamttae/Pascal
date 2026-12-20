@@ -345,9 +345,10 @@ _PINNED_SUBPROCESS_REFS: dict[str, dict[str, int]] = {
     # run: exactly 1 reference — the runner=subprocess.run default
     # in fetch_diff. Real run CALLS are pinned at 0 by this count:
     # any added call makes it 2 and fails.
-    # Popen: 2 references — the _run_check_command call plus the
-    # `proc: subprocess.Popen` type annotation on _kill_group.
-    "scripts/review.py": {"run": 1, "Popen": 2},
+    # Popen: 3 references — the streaming git diff call (#225), the
+    # _run_check_command call, plus the `proc: subprocess.Popen` type
+    # annotation on _kill_group.
+    "scripts/review.py": {"run": 1, "Popen": 3},
 }
 
 

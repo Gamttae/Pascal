@@ -408,6 +408,29 @@ def test_numeric_env_vars_name_the_variable_on_parse_error(tmp_path, monkeypatch
         Settings.from_env()
 
 
+@pytest.mark.parametrize(
+    "var,attr,default",
+    [
+        ("REVIEW_MIN_CONFIDENCE", "min_confidence", 0.7),
+        ("REVIEW_TIMEOUT_S", "timeout_s", 1200.0),
+        ("REVIEW_MAX_BLENDED_RATE", "max_blended_rate", 0.3),
+        ("REVIEW_BATCH_WAIT_S", "batch_wait_s", 1800.0),
+    ],
+)
+def test_blank_numeric_env_vars_fall_back_to_default(
+    tmp_path, monkeypatch, var, attr, default
+):
+    """Regression #576: a blank-but-set numeric env var (templated .env
+    line like the *_API_KEY= entries) must default like every other knob,
+    not abort Settings.from_env with 'must be a number, got '' '."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    monkeypatch.setenv(var, "")
+    settings = Settings.from_env()
+    assert getattr(settings, attr) == default
+
+
 def test_default_chain_is_the_keyed_hermes_routes_in_order(tmp_path, monkeypatch):
     """No pin: every keyed Hermes route, config order, first is primary."""
     _clear_route_env(monkeypatch)

@@ -2341,3 +2341,72 @@ def test_parsers_skip_non_dict_entries_429():
         '{"summary": "s", "findings": "bad"}', _pr()
     )
     assert summary == "s" and raw == []
+
+
+def test_per_file_batch_failure_is_isolated_339(monkeypatch, caplog):
+    """Regression #339: review_pr_per_file had no per-batch isolation —
+    one failing batch propagated and discarded findings from batches that
+    had already succeeded. Mirror experts mode: re-raise
+    SpendAttemptUnsettled immediately, log+collect other batch failures,
+    raise the first failure only when every batch failed, else return the
+    deduped union of the successful batches."""
+    import logging
+
+    from engine.budget import SpendAttemptUnsettled
+
+    payload = json.dumps(
+        [
+            {
+                "path": "a.py",
+                "line": 10,
+                "severity": "major",
+                "category": "correctness",
+                "title": "BugFromBatch1",
+                "body": "b",
+                "confidence": 0.9,
+            }
+        ]
+    )
+    calls = {"n": 0}
+
+    def fake_chat(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return payload
+        raise RuntimeError("provider 400 on batch2")
+
+    monkeypatch.setattr(
+        reviewer, "_group_files_for_review", lambda files: [[files[0]], [files[1]]]
+    )
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    pr = _pr()
+    pr["files"] = [
+        {"path": "a.py", "patch": "@@ -9 +10 @@\n+x"},
+        {"path": "b.py", "patch": "@@ -9 +10 @@\n+y"},
+    ]
+    with caplog.at_level(logging.WARNING, logger="engine.reviewer"):
+        out = reviewer.review_pr(pr, _settings(pass_mode="per_file"))
+    assert [c.title for c in out] == ["BugFromBatch1"]
+    assert "batch" in caplog.text and "failed" in caplog.text
+
+    # Every batch failing still surfaces the first failure.
+    def always_fail(*a, **k):
+        raise RuntimeError("provider 400 on every batch")
+
+    monkeypatch.setattr(reviewer, "chat", always_fail)
+    with pytest.raises(RuntimeError, match="provider 400 on every batch"):
+        reviewer.review_pr(pr, _settings(pass_mode="per_file"))
+
+    # Spend-integrity failures propagate immediately even when another
+    # batch succeeded.
+    calls["n"] = 0
+
+    def unsettled_second(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return payload
+        raise SpendAttemptUnsettled("request may have been accepted")
+
+    monkeypatch.setattr(reviewer, "chat", unsettled_second)
+    with pytest.raises(SpendAttemptUnsettled, match="may have been accepted"):
+        reviewer.review_pr(pr, _settings(pass_mode="per_file"))

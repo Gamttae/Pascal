@@ -1038,10 +1038,32 @@ def review_pr_per_file(pr: dict, settings: Settings, *, budget=None) -> list[Com
     if budget is not None:
         batch_budget = budget.for_batch(shares)
 
+    # #339: isolate per-batch failures like experts mode — a permanent
+    # per-batch failure (e.g. a provider 400 on one batch's content)
+    # must not discard findings from batches that already succeeded.
+    # Spend-integrity failures propagate immediately; other failures are
+    # logged and collected, and only raised (the first one) when every
+    # batch failed, so a total failure still surfaces to the worker.
     all_comments = []
+    failures: list[Exception] = []
     for batch in batches:
-        batch_comments = _review_files_batch(pr, batch, settings, budget=batch_budget)
+        try:
+            batch_comments = _review_files_batch(
+                pr, batch, settings, budget=batch_budget
+            )
+        except SpendAttemptUnsettled:
+            raise
+        except Exception as exc:  # noqa: BLE001 — one batch down ≠ review down
+            logger.warning(
+                "per-file batch (%d file(s)) failed (%s)",
+                len(batch),
+                type(exc).__name__,
+            )
+            failures.append(exc)
+            continue
         all_comments.extend(batch_comments)
+    if failures and len(failures) == len(batches):
+        raise failures[0]
 
     # Union + dedupe by (path, line), keeping highest confidence,
     # then re-apply the per-PR cap (#149), then verify the capped

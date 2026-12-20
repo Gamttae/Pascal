@@ -1025,6 +1025,43 @@ def test_linked_issues_payload_drops_nonpositive_numbers():
     assert [e["number"] for e in _linked_issues_payload(mixed)] == [5]
 
 
+def test_linked_issues_payload_enforces_total_budget_234():
+    """Regression #234: _linked_issues_payload capped each issue field
+    but had no entry-count or total budget, so 100 max-size valid
+    entries produced ~425k JSON chars at the prompt boundary."""
+    from engine.prompt import (
+        MAX_LINKED_ISSUES_ENTRIES,
+        MAX_LINKED_ISSUES_TOTAL_CHARS,
+        _linked_issues_payload,
+        _utf8_len,
+    )
+
+    issues = [
+        {"number": i + 1, "title": "T" * 200, "body": "B" * 4000} for i in range(100)
+    ]
+    payload = _linked_issues_payload(issues)
+    assert payload
+    assert len(payload) <= MAX_LINKED_ISSUES_ENTRIES
+    assert len(payload) < len(issues)
+    charged = sum(
+        _utf8_len(e["title"]) + _utf8_len(e["body"]) + _utf8_len(e.get("state", ""))
+        for e in payload
+    )
+    assert charged <= MAX_LINKED_ISSUES_TOTAL_CHARS
+    assert payload[0] == {"number": 1, "title": "T" * 200, "body": "B" * 4000}
+    assert len(json.dumps(payload)) < 60_000
+
+    cjk = _linked_issues_payload(
+        [{"number": i + 1, "title": "中" * 200, "body": "文" * 4000} for i in range(20)]
+    )
+    assert cjk
+    assert (
+        sum(_utf8_len(e["title"]) + _utf8_len(e["body"]) for e in cjk)
+        <= MAX_LINKED_ISSUES_TOTAL_CHARS
+    )
+    assert all(e["body"].encode("utf-8").decode("utf-8") == e["body"] for e in cjk)
+
+
 def test_memory_payload_drops_negative_counts():
     """#932: entries with negative positive/negative counts are dropped
     at the prompt boundary, never injected into the payload."""

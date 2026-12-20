@@ -511,6 +511,110 @@ def test_recovery_settles_from_the_journalled_inline_facts_without_the_record(
     assert attempt["details"]["attestation_valid"] is True
 
 
+def test_recovery_uses_journalled_completion_cap_686(tmp_path, monkeypatch):
+    """Regression #686: crash recovery rebuilds the OpenRouter
+    attestation with the journalled max_completion_tokens, not the
+    current budget cap. A cap lowered between the crash and recovery
+    otherwise settles a valid paid response with attestation_valid=False
+    and overwrites the journalled cap (100 -> 10) in the settle details,
+    so restoring the cap cannot heal it: every retry hits the
+    unrecoverable settled-without-attestation refusal."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="delivery-recovery-686",
+        payload_sha256="c" * 64,
+        repo="owner/repo",
+        number=3,
+        head_sha="d" * 40,
+        installation_id=1,
+        prompt_version="v5",
+    )
+    store.set_review_budget(job.job_id, "0.01")
+    route = Route(
+        provider="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="key",
+        models=("model-x",),
+        allowed_providers=("ProviderX",),
+    )
+    quote = _bound(served_model_names=("model-x-20260826",))
+    monkeypatch.setattr(
+        client_mod.providers, "provider_cost_bounds", lambda *a, **kw: quote
+    )
+    monkeypatch.setattr(
+        client_mod.providers,
+        "get_generation_stats",
+        _unavailable_generation_record,
+    )
+    journalled_budget = ReviewBudget(
+        ledger=store, job_id=job.job_id, max_completion_tokens=100
+    )
+    attempt_id = "attempt-recovery-686"
+    assert journalled_budget.reserve(attempt_id, Decimal("0.0012")) is True
+    messages = [{"role": "user", "content": "hi"}]
+    temperature = client_mod.providers.chat_temperature_for_request(
+        "openrouter", route.base_url, "model-x", "medium"
+    )
+    journalled_budget.record_response(
+        attempt_id,
+        {
+            "generation_id": "gen-test",
+            "requested_model": "model-x",
+            "requested_provider": "ProviderX",
+            "response_content": "[]",
+            "route_index": 0,
+            "base_url": route.base_url,
+            "request_fingerprint": client_mod._budget_request_fingerprint(
+                "model-x",
+                "v5",
+                "medium",
+                messages,
+                "ProviderX",
+                journalled_budget.max_completion_tokens,
+                "max_completion_tokens",
+                temperature,
+            ),
+            "temperature": temperature,
+            "max_prompt_tokens": 1000,
+            "max_completion_tokens": 100,
+            "completion_limit_parameter": "max_completion_tokens",
+            "quantization": "not-reported",
+            "price_policy_id": "test:price-policy",
+            "served_model_names": ["model-x", "model-x-20260826"],
+            "inline_spend_facts": {
+                "total_cost": "0.0003",
+                "provider_name": "ProviderX",
+                "served_models": ["model-x-20260826"],
+                "inline_prompt_tokens": 10,
+                "inline_completion_tokens": 20,
+            },
+        },
+    )
+
+    shrunk = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=10)
+    # The settled answer belongs to the cap=100 request, so it is not
+    # reused under cap=10 — but the settle itself must be sound.
+    assert (
+        client_mod._recover_budgeted_response(
+            shrunk, (route,), messages, "v5", "medium"
+        )
+        is None
+    )
+    attempt = store.spend_attempts(job.job_id)[-1]
+    assert attempt["state"] == "settled"
+    assert attempt["details"]["attestation_valid"] is True
+    assert attempt["details"]["max_completion_tokens"] == 100
+
+    # Restoring the cap heals recovery: the valid answer is reused.
+    restored = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=100)
+    assert (
+        client_mod._recover_budgeted_response(
+            restored, (route,), messages, "v5", "medium"
+        )
+        == "[]"
+    )
+
+
 def test_recovery_refuses_journal_belonging_to_another_route(tmp_path, monkeypatch):
     """#898: crash recovery settles a journalled response only through the
     route it was journalled on. A journal whose base_url no longer matches

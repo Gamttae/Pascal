@@ -1428,6 +1428,22 @@ def _recover_budgeted_response(
                 # response, so recovery rebuilds the same attestation with no
                 # live catalog lookup. A journal written before that field
                 # existed falls back to the legacy slug resolution.
+                #
+                # The completion bound is the journalled one too (#686): the
+                # live request was sent and billed under the cap recorded in
+                # the journal. Re-bounding it with the current budget cap
+                # settles a paid response with a false attestation whenever
+                # REVIEW_MAX_COMPLETION_TOKENS changed during the crash
+                # window, and overwrites the journalled cap in the settle
+                # details, so restoring the cap never heals it. A missing or
+                # corrupt journalled cap reads as -1 (attestation invalid,
+                # mirroring the max_prompt_tokens fallback) rather than
+                # promoting a stale cap.
+                journalled_max_completion_tokens = identity.get("max_completion_tokens")
+                if isinstance(journalled_max_completion_tokens, bool) or not isinstance(
+                    journalled_max_completion_tokens, int
+                ):
+                    journalled_max_completion_tokens = -1
                 recovered_cost, details = _openrouter_spend_attestation(
                     inline_facts=journalled_facts,
                     stats=stats,
@@ -1436,7 +1452,7 @@ def _recover_budgeted_response(
                     model=identity.get("requested_model", ""),
                     slug=identity.get("requested_provider", ""),
                     max_prompt_tokens=identity.get("max_prompt_tokens", -1),
-                    max_completion_tokens=budget.max_completion_tokens,
+                    max_completion_tokens=journalled_max_completion_tokens,
                     served_model_names=_journalled_served_model_names(
                         identity,
                         route.base_url,

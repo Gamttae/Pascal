@@ -2721,7 +2721,9 @@ class DeliveryStore:
             raise ValueError("takeover_not_before must be finite when given")
         current = time.time() if now is None else _to_float(now)
         if (
-            not _is_finite(current)
+            isinstance(lease_seconds, bool)  # #640: True is not a 1s lease
+            or not isinstance(lease_seconds, (int, float))
+            or not _is_finite(current)
             or not _is_finite(lease_seconds)
             or lease_seconds <= 0
         ):

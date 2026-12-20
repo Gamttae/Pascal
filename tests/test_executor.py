@@ -252,6 +252,38 @@ def test_run_check_spawn_failure_is_result_not_raise(tmp_path):
     assert result.error
 
 
+def test_drain_stream_evicts_chunks_in_flight_779():
+    """Regression #779: _drain_stream must evict chunks while reading so
+    a chatty child's whole output is never buffered in memory; the final
+    [-MAX_OUTPUT_CHARS:] slice alone would hide an unbounded buffer.
+    Mutation-verified: deleting the while-eviction loop raises the
+    tracemalloc peak from a few KB to ~20 MB."""
+    import tracemalloc
+
+    from engine import executor as executor_mod
+
+    class _Chatty:
+        def __init__(self, count):
+            self.count = count
+            self.i = 0
+
+        def read(self, n):
+            if self.i >= self.count:
+                return ""
+            self.i += 1
+            return "abcdefgh" * 512  # 4096 chars per read, ~20 MB total
+
+    sink: dict = {}
+    tracemalloc.start()
+    try:
+        executor_mod._drain_stream(_Chatty(5120), sink, "out")
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert sink["out"] == ("abcdefgh" * 500)[:4000]
+    assert peak < 2_000_000, f"in-flight capture peak {peak} bytes"
+
+
 def test_run_check_output_is_capped(tmp_path):
     result = run_check(
         [sys.executable, "-c", "print('x' * 100000)"],

@@ -1709,6 +1709,39 @@ def test_list_pull_files_malformed_counts_mark_patch_omitted_1575(
     ]
 
 
+def test_compare_pull_files_rejects_truncated_result_725(tmp_path, monkeypatch):
+    """Regression #725: GitHub's compare endpoint caps the files array at
+    300 with no truncation flag, reporting the true count only in
+    total_files. A truncated result must fail loud so _update_scope
+    falls back to full-PR scope rather than silently reviewing only the
+    first 300 files; a complete result still maps."""
+    path, _ = _key_file(tmp_path)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    record = {
+        "filename": "src/f.py",
+        "patch": "@@ -1 +1 @@\n-a\n+b",
+        "additions": 1,
+        "deletions": 1,
+        "changes": 2,
+    }
+    monkeypatch.setattr(
+        app,
+        "_api_json",
+        lambda *a, **k: {"files": [dict(record)] * 300, "total_files": 450},
+    )
+    with pytest.raises(ValueError, match="truncated at 300 of 450"):
+        app.compare_pull_files("owner/repo", 17, 3, "b" * 40, "a" * 40)
+
+    monkeypatch.setattr(
+        app,
+        "_api_json",
+        lambda *a, **k: {"files": [dict(record)], "total_files": 1},
+    )
+    assert app.compare_pull_files("owner/repo", 17, 3, "b" * 40, "a" * 40) == [
+        {"filename": "src/f.py", "patch": record["patch"]}
+    ]
+
+
 def test_compare_pull_files_fills_withheld_patch_from_diff_endpoint(
     tmp_path, monkeypatch
 ):

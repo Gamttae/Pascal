@@ -667,8 +667,25 @@ class GitHubApp:
         )
         if not isinstance(result, dict) or not isinstance(result.get("files"), list):
             raise ValueError("GitHub returned an invalid compare record")
+        # #725: GitHub's compare endpoint silently caps `files` at 300
+        # with no truncation flag; `total_files` is the only signal.
+        # Returning the partial list would make _update_scope treat it
+        # as the authoritative incremental scope and miss every file
+        # past the cap. Fail loud so the worker degrades to full-PR
+        # scope; an absent/non-int total_files follows the old mapping.
+        raw_files = result["files"]
+        total_files = result.get("total_files")
+        if (
+            isinstance(total_files, int)
+            and not isinstance(total_files, bool)
+            and total_files > len(raw_files)
+        ):
+            raise ValueError(
+                f"GitHub compare result truncated at {len(raw_files)} of "
+                f"{total_files} files"
+            )
         files = []
-        for f in result["files"]:
+        for f in raw_files:
             if not isinstance(f, dict):
                 raise ValueError("GitHub returned an invalid compare record")
             filename = f.get("filename")

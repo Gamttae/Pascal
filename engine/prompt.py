@@ -1542,7 +1542,11 @@ def build_payload_files(files: list[dict]) -> list[dict]:
     `_compute_context_caps` (total ≤ MAX_CONTEXT_LINES), with paths
     with paths resolved canonically (filename-first, engine.gate.file_path_key, #152).
     """
-    entries = [_payload_entry(f) for f in files or []]
+    # #1395: a truthy non-iterable container (JSONL ``{"files": 123}``)
+    # used to raise TypeError; match the sibling payload helpers.
+    if not isinstance(files, (list, tuple)):
+        return []
+    entries = [_payload_entry(f) for f in files]
     with_patch = [e for e in entries if e is not None and e["patch"]]
     with_context = [e for e in with_patch if e["context"]]
     _line_caps, _ctx_char_caps, _ctx_texts = _context_allocation_with_texts(

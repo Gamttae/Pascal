@@ -841,10 +841,10 @@ def _run_check_command(command: str) -> tuple[int, str]:
     # on Windows the kill degrades to proc.kill() and no new
     # session is implied (guard below; the oversized-output test
     # skips there for the same reason). Same for signal handlers:
-    # SIGHUP/SIGTERM exist on Windows as constants but signal.signal
-    # only wires SIGINT/SIGTERM/BREAK there — guard with hasattr so
-    # a missing handler degrades to the old orphan behavior instead
-    # of crashing the CLI.
+    # SIGHUP is POSIX-only and signal.signal only wires
+    # SIGINT/SIGTERM/BREAK on Windows — resolve constants with
+    # getattr so a missing handler degrades to the old orphan
+    # behavior instead of crashing the CLI before the check runs (#678).
     #
     # The detached child (own session) sees no terminal signals:
     # SIGINT arrives as KeyboardInterrupt (handled below), but
@@ -855,7 +855,10 @@ def _run_check_command(command: str) -> tuple[int, str]:
     # (128+signo). Restored in the finally below.
     _active_check_proc.proc = proc  # type: ignore[attr-defined]
     previous_handlers: dict[int, object] = {}
-    for signum in (signal.SIGHUP, signal.SIGTERM):
+    for sig_name in ("SIGHUP", "SIGTERM"):
+        signum = getattr(signal, sig_name, None)
+        if signum is None:
+            continue
         try:
             previous_handlers[signum] = signal.getsignal(signum)
             signal.signal(signum, _signal_cleanup_handler)

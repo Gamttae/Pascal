@@ -202,6 +202,16 @@ def _env_port() -> int:
     return port
 
 
+def effective_webhook_port() -> int:
+    """The port the server will listen on, including .env (#415).
+
+    Reads .env through the same loader as main() so the entrypoint and
+    Docker HEALTHCHECK probe the address the server actually binds.
+    """
+    load_dotenv()
+    return _env_port()
+
+
 def _set_env_model(env_path: str | Path, model: str) -> None:
     """Persist REVIEW_MODEL=<model> in the .env file (backup selection, #76).
 

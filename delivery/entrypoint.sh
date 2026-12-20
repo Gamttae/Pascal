@@ -17,6 +17,21 @@ export GITHUB_WEBHOOK_HOST="${GITHUB_WEBHOOK_HOST:-0.0.0.0}"
 # .venv that is gitignored and absent from the image.
 PYTHON="${PYTHON:-python}"
 
+# Resolve the effective port through the same .env loader as the server
+# (#415): a port set only in .env must be exported to the server child and
+# used by the readiness probe. A helper failure leaves the environment
+# untouched so the server itself reports the bad configuration.
+# python3 (the image's python has the python3 alias) is used for this tiny
+# stdlib query so a test/custom PYTHON shim is never invoked for it.
+_EFFECTIVE_PORT="$(python3 -c 'from delivery.server import effective_webhook_port; print(effective_webhook_port())' 2>/dev/null || true)"
+case "$_EFFECTIVE_PORT" in
+    ''|*[!0-9]*) ;;
+    *)
+        GITHUB_WEBHOOK_PORT="$_EFFECTIVE_PORT"
+        export GITHUB_WEBHOOK_PORT
+        ;;
+esac
+
 SERVER_PID=""
 WORKER_PID=""
 # Set while a child is being spawned and its PID captured. A signal arriving

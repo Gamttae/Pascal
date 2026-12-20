@@ -1058,6 +1058,67 @@ def test_run_check_command_missing_binary_is_127():
     assert output
 
 
+@pytest.mark.parametrize("failure", ["settings", "review"])
+def test_main_review_failure_is_clean_error_644(monkeypatch, tmp_path, capsys, failure):
+    """Regression #644: settings or review failures on the plain review
+    path must be the clean exit-1 'Error reviewing diff:' line, never a
+    traceback. Mutation-verified: deleting the main() try/except lets
+    the exception escape."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "fetch_diff", lambda **kw: SAMPLE_DIFF)
+    if failure == "settings":
+
+        def boom_settings(cls, **kw):
+            raise ValueError("no route in the Hermes model set has a key")
+
+        monkeypatch.setattr(Settings, "from_env", classmethod(boom_settings))
+    else:
+        monkeypatch.setattr(
+            Settings, "from_env", classmethod(lambda cls, **kw: object())
+        )
+
+        def boom_review(pr, settings):
+            raise RuntimeError("provider 401")
+
+        monkeypatch.setattr(cli, "review_pr", boom_review)
+
+    assert cli.main([]) == 1
+    err = capsys.readouterr().err
+    assert "Error reviewing diff:" in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("failure", ["settings", "review"])
+def test_main_fix_review_failure_is_clean_error_644(
+    monkeypatch, tmp_path, capsys, failure
+):
+    """Regression #644 twin: the --fix loop has the same clean-error guard
+    around settings resolution and review_pr. Mutation-verified:
+    deleting it lets the exception traceback out."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "fetch_diff", lambda **kw: SAMPLE_DIFF)
+    if failure == "settings":
+
+        def boom_settings(cls, **kw):
+            raise ValueError("no route in the Hermes model set has a key")
+
+        monkeypatch.setattr(Settings, "from_env", classmethod(boom_settings))
+    else:
+        monkeypatch.setattr(
+            Settings, "from_env", classmethod(lambda cls, **kw: object())
+        )
+
+        def boom_review(pr, settings):
+            raise RuntimeError("provider 401")
+
+        monkeypatch.setattr(cli, "review_pr", boom_review)
+
+    assert cli.main(["--fix"]) == 1
+    err = capsys.readouterr().err
+    assert "Error reviewing diff:" in err
+    assert "Traceback" not in err
+
+
 def test_main_fix_check_failure_feeds_next_review(monkeypatch, tmp_path, capsys):
     import sys
 

@@ -1147,6 +1147,100 @@ def test_run_check_command_without_sighup_constant_678(monkeypatch):
     assert rc == 0
 
 
+@pytest.mark.skipif(
+    __import__("os").name == "nt",
+    reason="os.killpg/SIGHUP cleanup is POSIX-only",
+)
+def test_signal_cleanup_handler_kills_check_group_and_reraises_538(monkeypatch):
+    """Regression #538: the SIGHUP/SIGTERM handler must kill the check
+    child's process group (the detached child sees no terminal signal),
+    reset the handler to SIG_DFL, and re-send the signal to itself.
+    Mutation-verified: deleting the _kill_group call orphans the child."""
+    import os as _os
+    import signal as _signal
+
+    killed = []
+    handler_calls = []
+    kill_calls = []
+    fake_proc = object()
+    monkeypatch.setattr(cli, "_kill_group", lambda proc: killed.append(proc))
+    monkeypatch.setattr(
+        _signal,
+        "signal",
+        lambda signum, handler: handler_calls.append((signum, handler)),
+    )
+    monkeypatch.setattr(
+        _os, "kill", lambda pid, signum: kill_calls.append((pid, signum))
+    )
+    monkeypatch.setattr(cli._active_check_proc, "proc", fake_proc, raising=False)
+    try:
+        for signum in (_signal.SIGHUP, _signal.SIGTERM):
+            killed.clear()
+            handler_calls.clear()
+            kill_calls.clear()
+            cli._signal_cleanup_handler(signum, None)
+            assert killed == [fake_proc]
+            assert handler_calls == [(signum, _signal.SIG_DFL)]
+            assert kill_calls == [(_os.getpid(), signum)]
+    finally:
+        cli._active_check_proc.proc = None
+
+    # No active child: still restores SIG_DFL and re-sends, no kill.
+    killed.clear()
+    handler_calls.clear()
+    kill_calls.clear()
+    monkeypatch.setattr(cli._active_check_proc, "proc", None, raising=False)
+    cli._signal_cleanup_handler(_signal.SIGTERM, None)
+    assert killed == []
+    assert handler_calls == [(_signal.SIGTERM, _signal.SIG_DFL)]
+    assert kill_calls == [(_os.getpid(), _signal.SIGTERM)]
+
+
+@pytest.mark.skipif(
+    __import__("os").name == "nt",
+    reason="os.killpg is POSIX-only",
+)
+def test_run_check_command_keyboard_interrupt_kills_child_538(monkeypatch):
+    """Regression #538 sibling: KeyboardInterrupt during proc.wait must
+    kill the detached check child's group before propagating, and restore
+    the installed signal handlers. Mutation-verified: removing the
+    KeyboardInterrupt except leaves the sleep child alive and propagates
+    raw without cleanup."""
+    import signal as _signal
+    import time as _time
+
+    real_popen = subprocess.Popen
+    spawned = []
+
+    class _InterruptingProc:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+
+    def fake_popen(*args, **kwargs):
+        proc = _InterruptingProc(real_popen(*args, **kwargs))
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    before = {sig: _signal.getsignal(sig) for sig in (_signal.SIGHUP, _signal.SIGTERM)}
+    with pytest.raises(KeyboardInterrupt):
+        cli._run_check_command("sleep 30")
+    assert spawned
+    real = spawned[0]._real
+    deadline = _time.monotonic() + 5
+    while real.poll() is None and _time.monotonic() < deadline:
+        _time.sleep(0.02)
+    assert real.poll() is not None, "check child survived KeyboardInterrupt"
+    for sig, handler in before.items():
+        assert _signal.getsignal(sig) is handler
+
+
 def test_run_check_command_missing_binary_is_127():
     # (works on Windows too: Popen raises FileNotFoundError there)
     returncode, output = cli._run_check_command("pascal-no-such-binary-xyz --check")

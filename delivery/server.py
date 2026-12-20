@@ -712,7 +712,7 @@ def create_server(
             finally:
                 watchdog.cancel()
 
-        def _send(self, status: int, value: dict) -> None:
+        def _send(self, status: int, value: dict, *, head_only: bool = False) -> None:
             try:
                 raw = json.dumps(value, separators=(",", ":")).encode("utf-8")
             except (TypeError, ValueError, RecursionError):
@@ -728,7 +728,8 @@ def create_server(
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(raw)
+                if not head_only:
+                    self.wfile.write(raw)
             except ConnectionError:
                 pass  # peer gone (#987): nothing to report to
 
@@ -759,6 +760,15 @@ def create_server(
                 )
             except (UnicodeEncodeError, TypeError):
                 return False
+
+        def do_HEAD(self) -> None:
+            # #418: external HEAD health monitors must see 200 for
+            # /healthz; headers only, same Content-Length as GET.
+            parsed = urlparse(self.path)
+            if parsed.path == "/healthz":
+                self._send(200, {"status": "ok"}, head_only=True)
+            else:
+                self._send(404, {"status": "not_found"}, head_only=True)
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)

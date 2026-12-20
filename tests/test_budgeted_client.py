@@ -3611,6 +3611,87 @@ def test_budgeted_openai_http_payload_omits_temperature_for_reasoning(
     assert request_bodies[0]["max_completion_tokens"] == 1024
 
 
+def test_budgeted_openai_completion_over_sent_limit_settles_at_reservation_168(
+    tmp_path, monkeypatch
+):
+    """Regression #168: a direct provider reporting more completion tokens
+    than the sent max_completion_tokens must take the unsettled-at-
+    reservation-bound path (attestation invalid, settle at the reserved
+    maximum, SpendAttemptUnsettled) instead of pricing upper_charge above
+    the reservation and committing a breach. Mutation-verified: without
+    the completion bound in the guard this raises SpendBreachError."""
+    monkeypatch.chdir(tmp_path)
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = store.enqueue_review(
+        delivery_id="openai-over-completion",
+        payload_sha256="3" * 64,
+        repo="owner/repo",
+        number=11,
+        head_sha="4" * 40,
+        installation_id=1,
+        prompt_version="openai-v1",
+    )
+    store.set_review_budget(job.job_id, "0.10")
+    budget = ReviewBudget(ledger=store, job_id=job.job_id, max_completion_tokens=1024)
+    route = Route(
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        api_key="test-key",
+        models=("gpt-6-luna",),
+    )
+    settings = Settings(
+        base_url=route.base_url,
+        api_key=route.api_key,
+        model=route.model,
+        min_confidence=0.5,
+        allow_nits=False,
+        routes=(route,),
+    )
+
+    def respond(request):
+        return httpx2.Response(
+            200,
+            request=request,
+            json={
+                "id": "chatcmpl-over-completion",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-6-luna",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "[]"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 2000,
+                    "total_tokens": 2100,
+                },
+            },
+        )
+
+    transport = httpx2.MockTransport(respond)
+    default_client = openai.DefaultHttpxClient
+    monkeypatch.setattr(
+        openai,
+        "DefaultHttpxClient",
+        lambda **kwargs: default_client(transport=cast(Any, transport), **kwargs),
+    )
+
+    with pytest.raises(SpendAttemptUnsettled, match="safely settleable usage"):
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "openai-v1", budget=budget
+        )
+    attempts = store.spend_attempts(job.job_id)
+    assert [a["state"] for a in attempts] == ["settled"]
+    details = attempts[0]["details"]
+    assert details["attestation_valid"] is False
+    assert details["cost_basis"] == client_mod.RESERVATION_MAXIMUM_COST_BASIS
+    assert details["actual_cost_usd"] == attempts[0]["actual_usd"]
+
+
 def test_budgeted_openai_recovers_journaled_usage_without_resending(
     tmp_path, monkeypatch
 ):
@@ -3741,9 +3822,24 @@ def test_budgeted_settle_breach_propagates_as_breach_not_retryable(
         def __init__(self, **kwargs):
             assert kwargs["follow_redirects"] is False
 
+    # #168: completion_tokens above the sent max_completion_tokens now
+    # takes the unsettled-at-reservation-bound path, so trigger the
+    # breach with in-bound usage priced above a deliberately tiny
+    # reservation (high prompt rate, reserve_prompt_tokens=1).
+    monkeypatch.setattr(
+        client_mod.providers,
+        "direct_cost_bounds",
+        lambda *a, **kw: _bound(
+            prompt="0.0000001",
+            completion="0",
+            max_prompt_tokens=1000,
+            reserve_prompt_tokens=1,
+        ),
+    )
+
     class FakeCompletion:
         def create(self, **kwargs):
-            # Usage priced far above the reservation bound: the
+            # Usage priced above the (tiny) reservation bound: the
             # settle commits a breach and raises.
             return types.SimpleNamespace(
                 id="chatcmpl-breach",
@@ -3752,8 +3848,8 @@ def test_budgeted_settle_breach_propagates_as_breach_not_retryable(
                     types.SimpleNamespace(message=types.SimpleNamespace(content="[]"))
                 ],
                 usage=types.SimpleNamespace(
-                    prompt_tokens=100,
-                    completion_tokens=99999,
+                    prompt_tokens=900,
+                    completion_tokens=1,
                 ),
             )
 

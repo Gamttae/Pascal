@@ -320,11 +320,17 @@ def fetch_diff(
     cwd: str | None = None,
     runner=subprocess.run,
 ) -> str:
-    """Run git diff for the requested surface; raise RuntimeError on failure."""
+    """Run git diff for the requested surface; raise RuntimeError on failure.
+
+    `--submodule=short` is pinned on every surface (#1659): a repo
+    configured with `diff.submodule=diff` otherwise recurses into
+    nested submodule repos and emits ordinary file hunks for files
+    inside them, so `--fix` would write into a different git repo
+    than the one being reviewed."""
     if base:
-        args = ["git", "diff", f"{base}...HEAD"]
+        args = ["git", "diff", "--submodule=short", f"{base}...HEAD"]
     elif staged:
-        args = ["git", "diff", "--staged"]
+        args = ["git", "diff", "--submodule=short", "--staged"]
     else:
         # Default surface diffs against HEAD; on an unborn HEAD (no
         # commits yet, #694) `git diff HEAD` errors outright, so fall
@@ -332,7 +338,7 @@ def fetch_diff(
         target = (
             "HEAD" if _head_resolves(runner, cwd) else _empty_tree_hash(runner, cwd)
         )
-        args = ["git", "diff", target]
+        args = ["git", "diff", "--submodule=short", target]
     return _run_git_diff(args, cwd=cwd, runner=runner)
 
 

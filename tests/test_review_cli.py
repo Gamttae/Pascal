@@ -285,9 +285,9 @@ def test_fetch_diff_builds_expected_git_args():
         # Default surface probes for unborn HEAD first (#694); the
         # fake runner resolves it, so the diff itself is unchanged.
         ["git", "rev-parse", "--verify", "HEAD"],
-        ["git", "diff", "HEAD"],
-        ["git", "diff", "--staged"],
-        ["git", "diff", "main...HEAD"],
+        ["git", "diff", "--submodule=short", "HEAD"],
+        ["git", "diff", "--submodule=short", "--staged"],
+        ["git", "diff", "--submodule=short", "main...HEAD"],
     ]
 
 
@@ -310,7 +310,7 @@ def test_fetch_diff_unborn_head_diffs_against_empty_tree():
     assert calls == [
         ["git", "rev-parse", "--verify", "HEAD"],
         ["git", "hash-object", "-t", "tree", os.devnull],
-        ["git", "diff", cli._EMPTY_TREE_HASH],
+        ["git", "diff", "--submodule=short", cli._EMPTY_TREE_HASH],
     ]
 
 
@@ -329,7 +329,7 @@ def test_fetch_diff_unborn_head_uses_sha256_empty_tree_from_probe():
         return _FakeResult(stdout=SAMPLE_DIFF)
 
     assert cli.fetch_diff(runner=runner) == SAMPLE_DIFF
-    assert calls[-1] == ["git", "diff", sha256_empty]
+    assert calls[-1] == ["git", "diff", "--submodule=short", sha256_empty]
 
 
 def test_fetch_diff_unborn_head_probe_failure_falls_back_to_sha1():
@@ -345,7 +345,7 @@ def test_fetch_diff_unborn_head_probe_failure_falls_back_to_sha1():
         return _FakeResult(stdout=SAMPLE_DIFF)
 
     assert cli.fetch_diff(runner=runner) == SAMPLE_DIFF
-    assert calls[-1] == ["git", "diff", cli._EMPTY_TREE_HASH]
+    assert calls[-1] == ["git", "diff", "--submodule=short", cli._EMPTY_TREE_HASH]
 
 
 def test_fetch_diff_unborn_head_real_sha256_repo(tmp_path):
@@ -382,7 +382,7 @@ def test_fetch_diff_existing_head_keeps_default_surface():
     assert cli.fetch_diff(runner=runner) == SAMPLE_DIFF
     assert calls == [
         ["git", "rev-parse", "--verify", "HEAD"],
-        ["git", "diff", "HEAD"],
+        ["git", "diff", "--submodule=short", "HEAD"],
     ]
 
 
@@ -1760,3 +1760,51 @@ def test_git_output_is_decoded_as_utf8_under_ascii_parent_locale(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
     assert proc.stdout.decode("utf-8") == "diff=café|check=café"
+
+
+def test_fetch_diff_pins_submodule_short_against_diff_submodule_config(tmp_path):
+    """Regression #1659: with `diff.submodule=diff`, git diff recursed into
+    a submodule and emitted ordinary file hunks for files inside the nested
+    repo, so --fix would write into a different git repository. Every
+    surface pins --submodule=short."""
+
+    def git(*args, cwd):
+        subprocess.run(
+            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        )
+
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    git("init", "-q", cwd=inner)
+    git("config", "user.email", "t@example.com", cwd=inner)
+    git("config", "user.name", "T", cwd=inner)
+    (inner / "s.py").write_text("one\ntwo\nthree\n")
+    git("add", "s.py", cwd=inner)
+    git("commit", "-qm", "inner", cwd=inner)
+
+    superp = tmp_path / "super"
+    superp.mkdir()
+    git("init", "-q", cwd=superp)
+    git("config", "user.email", "t@example.com", cwd=superp)
+    git("config", "user.name", "T", cwd=superp)
+    (superp / "readme.txt").write_text("root\n")
+    git("add", "readme.txt", cwd=superp)
+    git("commit", "-qm", "root", cwd=superp)
+    git(
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(inner),
+        "sub",
+        cwd=superp,
+    )
+    git("commit", "-qm", "add sub", cwd=superp)
+    git("config", "diff.submodule", "diff", cwd=superp)
+    (superp / "sub" / "s.py").write_text("one\ntwo-FIXED\nthree\n")
+
+    diff = cli.fetch_diff(cwd=str(superp))
+    assert "sub/s.py" not in diff
+    files = cli.parse_unified_diff(diff)
+    assert all(f["filename"] == "sub" for f in files), files

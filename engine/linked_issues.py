@@ -536,6 +536,16 @@ def fetch_linked_issues(
     across all issues (titles, bodies, state, and JSON overhead) never
     exceed ``total_chars``.
     """
+    # #1370: the three budget params were used directly as slice bounds
+    # and arithmetic: floats/strings raised TypeError and a negative
+    # max_issues silently mis-sliced. Validate them like the numbers list.
+    for _name, _value in (
+        ("max_issues", max_issues),
+        ("per_issue_chars", per_issue_chars),
+        ("total_chars", total_chars),
+    ):
+        if isinstance(_value, bool) or not isinstance(_value, int) or _value < 0:
+            raise ValueError(f"{_name} must be a non-negative integer")
     # A bytes/bytearray container iterates as ints (49, 50, ...), so
     # every byte value would become a "requested" issue number and
     # silently fetch unrelated issues (#1722). It never means that --

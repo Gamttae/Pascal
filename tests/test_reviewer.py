@@ -1460,6 +1460,55 @@ def test_review_pr_blank_finding_is_not_a_false_clean_blocker(monkeypatch):
     assert out == []
 
 
+def test_parse_findings_ignores_bracketed_prose_around_payload_220():
+    """Regression #220: first-bracket-to-last-bracket slicing broke on
+    any bracketed prose outside the JSON payload (citations before,
+    markers after), turning a real review into a false-clean []."""
+    payload = '[{"path": "a.py", "line": 1, "confidence": 0.9}]'
+    assert reviewer.parse_findings("See [1] " + payload) == [
+        {"path": "a.py", "line": 1, "confidence": 0.9}
+    ]
+    assert reviewer.parse_findings(payload + " done [ok]") == [
+        {"path": "a.py", "line": 1, "confidence": 0.9}
+    ]
+    assert reviewer.parse_findings("See [1] " + payload + " done [ok]") == [
+        {"path": "a.py", "line": 1, "confidence": 0.9}
+    ]
+    # A genuinely empty review still parses cleanly after prose.
+    assert reviewer.parse_findings("See [1] []") == []
+
+    pr = {"files": [{"path": "a.py", "patch": "@@ -1 +1 @@\n+x"}]}
+    finding = {
+        "path": "a.py",
+        "line": 1,
+        "severity": "major",
+        "category": "correctness",
+        "confidence": 0.9,
+        "evidence_quote": "x",
+    }
+    import json as _json
+
+    v7_payload = _json.dumps([finding], separators=(",", ":"))
+    assert reviewer.parse_findings_v7("See [1] " + v7_payload, pr) == [finding]
+    assert reviewer.parse_findings_v7(v7_payload + " [ok]", pr) == [finding]
+    assert reviewer.parse_findings_v8("See [1] " + v7_payload, pr) == [finding]
+    assert reviewer.parse_findings_v8(v7_payload + " [ok]", pr) == [finding]
+
+    envelope = _json.dumps(
+        {"summary": "s", "findings": [finding]}, separators=(",", ":")
+    )
+    summary, raw, _extras = reviewer.parse_review_v15("cite [1] " + envelope, pr)
+    assert summary == "s"
+    assert raw == [finding]
+    summary, raw, _extras = reviewer.parse_review_v15(envelope + " [ok]", pr)
+    assert summary == "s"
+    assert raw == [finding]
+    # Bare array fallback after bracketed prose also recovers findings.
+    summary, raw, _extras = reviewer.parse_review_v15("See [1] " + v7_payload, pr)
+    assert summary == ""
+    assert raw == [finding]
+
+
 def test_review_parsers_tolerate_deep_and_huge_int_model_output():
     """Regression #1240: json.loads on model output raised raw
     RecursionError (deep nesting) / ValueError (>4300-digit int)

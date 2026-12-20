@@ -37,6 +37,22 @@ def test_main_extra_args_are_usage_error_and_never_review(
     assert calls == []
 
 
+def test_main_help_flag_prints_usage_and_exits_zero(capsys, monkeypatch):
+    """Regression #254: --help/-h was treated as a PR file path and
+    exited 1 with "PR file not found: --help" instead of printing usage
+    with exit 0 like sibling scripts."""
+    calls = []
+    monkeypatch.setattr(
+        simple_review, "review_pr", lambda *a, **k: calls.append(1) or []
+    )
+    for flag in ("--help", "-h"):
+        assert simple_review.main([flag]) == 0
+        captured = capsys.readouterr()
+        assert "Usage:" in captured.out
+        assert captured.err == ""
+    assert calls == []
+
+
 def test_serialize_comments_rejects_non_finite_confidence():
     """#1725: non-finite confidence serialized to bare NaN/Infinity
     (invalid strict JSON) -- the #1712 allow_nan=False fix missed

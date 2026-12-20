@@ -70,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
     # Exactly one argument (#1723): anything after the PR path -- a
     # --help, a typo'd flag, a stray second path -- must be a usage
     # error, never a billed review run as if it were not there.
+    if len(argv) == 1 and argv[0] in ("--help", "-h"):
+        # #254: --help/-h was treated as a file path and exited 1; print
+        # usage and exit 0 like the sibling argparse scripts.
+        print("Usage: python -m scripts.simple_review <pr_jsonl>")
+        return 0
     if len(argv) != 1:
         print("Usage: python -m scripts.simple_review <pr_jsonl>", file=sys.stderr)
         return 2

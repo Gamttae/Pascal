@@ -13,10 +13,10 @@ from .client import chat
 from .config import Settings
 from .gate import (
     apply_gate,
+    dedupe,
     file_path_key,
     filter_added_line_comments,
     filter_expert_agreement,
-    is_well_formed,
 )
 from .prompt import (
     EXPERT_SYSTEMS,
@@ -233,16 +233,15 @@ def _review_files_batch(
 
 
 def _dedupe_comments(comments: list[Comment]) -> list[Comment]:
-    """Union of findings, deduped by (path, line) keeping the most severe,
-    then the most confident — matching the gate's severity-first dedupe
-    (#1229/#1606): a confident minor must not replace a same-line blocker."""
-    seen: dict[tuple[str, int], Comment] = {}
-    for c in (c for c in comments if is_well_formed(c)):
-        key = (c.path, c.line)
-        existing = seen.get(key)
-        if existing is None or c.sort_key() < existing.sort_key():
-            seen[key] = c
-    return sorted(seen.values(), key=lambda c: c.sort_key())
+    """Union of findings, deduped with the gate's exact semantics (#724).
+
+    Per-file mode unions batches; collapsing only exact (path, line) let
+    ±3-line and same-file identical-title duplicates from different
+    batches post where single and experts modes would drop them. Delegating
+    to gate.dedupe keeps the severity-first ordering (#1229/#1606), the
+    malformed-input filter, and the same-file title clause (#154).
+    """
+    return dedupe(comments)
 
 
 def parse_findings(text: str) -> list[dict]:

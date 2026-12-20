@@ -798,3 +798,24 @@ def test_read_only_store_reports_queue_unavailable_not_invalid_payload_1526(tmp_
         503,
         {"status": "queue_unavailable"},
     )
+
+
+def test_allowed_installations_oversized_entry_log_is_bounded_1529(caplog, monkeypatch):
+    """Regression #1529: decimal-but-unusable entries (0*5000 or
+    >4300-digit int()) must be truncated in the warning like the
+    non-decimal sibling, not logged in full on every delivery."""
+    import logging
+
+    from delivery.webhook import allowed_installations
+
+    with caplog.at_level(logging.WARNING, logger="delivery.webhook"):
+        for raw in ("0" * 5000, "9" * 5000):
+            caplog.clear()
+            monkeypatch.setenv(ALLOWED_INSTALLATIONS_ENV, raw)
+            assert allowed_installations() == frozenset()
+            monkeypatch.delenv(ALLOWED_INSTALLATIONS_ENV, raising=False)
+            assert caplog.records
+            for record in caplog.records:
+                message = record.getMessage()
+                assert "0" * 51 not in message and "9" * 51 not in message
+                assert len(message) < 300

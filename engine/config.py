@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+from .providers import normalize_base_url
 from .safe_repr import bounded_repr
 
 
@@ -350,7 +351,11 @@ def _hatch_default_model(base_url: str) -> str:
     guardrail at the first RPC with a message blaming the budget knob
     instead of the missing pin.
     """
-    spec = next((s for s in ROUTES if s.base_url == base_url), None)
+    # #817: endpoint spellings are equivalent (trailing slash, default
+    # port, host/scheme casing); compare canonicalized URLs so a variant
+    # still inherits its own route's candidate instead of the chain head.
+    target = normalize_base_url(base_url)
+    spec = next((s for s in ROUTES if normalize_base_url(s.base_url) == target), None)
     models = (
         _models_of(spec)
         if spec is not None

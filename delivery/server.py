@@ -954,7 +954,11 @@ def create_server(
             # #753: keep the request line; the old log_message kept only
             # args[1] (the status), making every entry identical.
             # Request bodies, signatures, and credentials are never logged.
-            logger.info("webhook %s %s", _sanitize_log_text(self.requestline), code)
+            logger.info(
+                "webhook %s %s",
+                _sanitize_log_text(getattr(self, "requestline", "-")),
+                code,
+            )
 
         def log_error(self, format, *args) -> None:
             # send_error routes here with (code, message) args; log the
@@ -966,7 +970,7 @@ def create_server(
                 text = format
             logger.info(
                 "webhook %s %s",
-                _sanitize_log_text(self.requestline),
+                _sanitize_log_text(getattr(self, "requestline", "-")),
                 _sanitize_log_text(text),
             )
 
@@ -979,7 +983,7 @@ def create_server(
                 text = format
             logger.info(
                 "webhook %s %s",
-                _sanitize_log_text(self.requestline),
+                _sanitize_log_text(getattr(self, "requestline", "-")),
                 _sanitize_log_text(text),
             )
 

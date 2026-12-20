@@ -5,6 +5,8 @@ __pycache__/
 data/
 .env
 **/.env
+.env.*
+*.pem
 .git/
 *.sqlite3
 # Patterns above without a slash anchor at the context root, so nested

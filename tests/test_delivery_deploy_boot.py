@@ -240,3 +240,41 @@ def test_worker_once_empty_queue_exits_cleanly(tmp_path, monkeypatch):
     )
     result = worker.run_once(worker_id="boot-check")
     assert result is None
+
+
+def test_gitignore_and_dockerignore_cover_keys_and_artifacts_325(tmp_path):
+    """Regression #325: SECURITY.md promises private keys are never
+    committed and draft_rules outputs go to ./draft-rules/, but
+    .gitignore did not cover *.pem, .env.*, draft-rules/, or sqlite
+    databases/WAL sidecars; .dockerignore lacked an explicit root-level
+    *.pem/.env.* pattern. .gitignore also had a duplicated /.tmp/ line
+    and a dead !.hermes/plans/ negation overridden by /.hermes/plans/."""
+    import shutil
+    import subprocess
+
+    lines = (REPO_ROOT / ".gitignore").read_text().splitlines()
+    assert lines.count("/.tmp/") == 1
+    assert "!.hermes/plans/" not in lines
+    assert "/.hermes/plans/" not in lines
+
+    repo = tmp_path / "ignorecheck"
+    repo.mkdir()
+    shutil.copy(REPO_ROOT / ".gitignore", repo / ".gitignore")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for ignored in (
+        "private-key.pem",
+        ".env.local",
+        "draft-rules/x.md",
+        "delivery.sqlite3",
+        "data.sqlite3-wal",
+        "data.sqlite3-shm",
+    ):
+        result = subprocess.run(["git", "check-ignore", "-q", ignored], cwd=repo)
+        assert result.returncode == 0, ignored
+    # The documented template must stay committable.
+    template = subprocess.run(["git", "check-ignore", "-q", ".env.example"], cwd=repo)
+    assert template.returncode != 0
+
+    docker_lines = (REPO_ROOT / ".dockerignore").read_text().splitlines()
+    assert "*.pem" in docker_lines
+    assert ".env.*" in docker_lines

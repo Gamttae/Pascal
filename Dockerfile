@@ -39,7 +39,7 @@ USER pascal
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD probe=127.0.0.1; case "${GITHUB_WEBHOOK_HOST:-0.0.0.0}" in ''|0.0.0.0|127.0.0.1|localhost) probe=127.0.0.1 ;; ::|::1) probe='[::1]' ;; *:*) probe='['"${GITHUB_WEBHOOK_HOST}"']' ;; *) probe="${GITHUB_WEBHOOK_HOST}" ;; esac; curl -fsS --noproxy "*" "http://$probe:${GITHUB_WEBHOOK_PORT:-8765}/healthz" || exit 1
+    CMD probe=127.0.0.1; case "${GITHUB_WEBHOOK_HOST:-0.0.0.0}" in ''|0.0.0.0|127.0.0.1|localhost) probe=127.0.0.1 ;; ::|::1) probe='[::1]' ;; *:*) probe='['"${GITHUB_WEBHOOK_HOST}"']' ;; *) probe="${GITHUB_WEBHOOK_HOST}" ;; esac; port="$(python -c 'from delivery.server import effective_webhook_port; print(effective_webhook_port())' 2>/dev/null)"; case "$port" in ''|*[!0-9]*) port="${GITHUB_WEBHOOK_PORT:-8765}" ;; esac; curl -fsS --noproxy "*" "http://$probe:$port/healthz" || exit 1
 
 STOPSIGNAL SIGTERM
 

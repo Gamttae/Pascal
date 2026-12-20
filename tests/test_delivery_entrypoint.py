@@ -892,3 +892,45 @@ def test_entrypoint_sigterm_during_reap_preserves_child_failure_code(tmp_path):
         except (ProcessLookupError, PermissionError):
             pass
         proc.wait(timeout=5)
+
+
+def test_entrypoint_reads_webhook_port_from_dotenv_415(_boot_env, tmp_path):
+    """Regression #415: a port set only in .env (not process env) must be
+    resolved for the readiness probe and exported to the server child."""
+    env, port = _boot_env
+    env.pop("GITHUB_WEBHOOK_PORT", None)
+    env["HEALTH_WAIT_TRIES"] = "1"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    probe_log = tmp_path / "probes.log"
+    fake_curl = bindir / "curl"
+    fake_curl.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{probe_log}"\n'
+        f'case "$*" in *":{port}/healthz"*) exit 0 ;; *) exit 1 ;; esac\n'
+    )
+    fake_curl.chmod(0o755)
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    (tmp_path / ".env").write_text(f"GITHUB_WEBHOOK_PORT={port}\n")
+    proc = subprocess.Popen(
+        ["sh", str(ENTRYPOINT)],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert _wait_until(
+            lambda: probe_log.exists() and f":{port}/healthz" in probe_log.read_text()
+        ), (
+            f"entrypoint probed the wrong port: {probe_log.read_text() if probe_log.exists() else ''}"
+        )
+        assert _wait_until(
+            lambda: _child_with(proc.pid, "delivery.worker") is not None
+        ), "entrypoint never reached the worker: health wait failed on .env port"
+        assert proc.poll() is None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

@@ -533,7 +533,10 @@ def to_comment(d: dict) -> Comment | None:
             return None
     else:
         try:
-            line = int(raw_line or 0)
+            # #639: only an absent line defaults to 0; falsy malformed
+            # containers ("", [], {}) must be dropped like their
+            # non-empty siblings rather than coerced via `or`.
+            line = int(0 if raw_line is None else raw_line)
         except (TypeError, ValueError, OverflowError):
             return None
         if isinstance(raw_line, float) and raw_line != line:
@@ -551,7 +554,7 @@ def to_comment(d: dict) -> Comment | None:
             return None
     else:
         try:
-            confidence = float(raw_confidence or 0.0)
+            confidence = float(0.0 if raw_confidence is None else raw_confidence)
         except (TypeError, ValueError, OverflowError):
             return None
     if not math.isfinite(confidence):

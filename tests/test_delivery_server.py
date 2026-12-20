@@ -1547,6 +1547,39 @@ def test_history_unserializable_response_returns_structured_500(tmp_path, monkey
         server.server_close()
 
 
+def test_pre_request_log_methods_do_not_crash_without_requestline(tmp_path, caplog):
+    """Regression #816: log_error/log_message/log_request dereferenced
+    self.requestline, which is unset when a socket times out before the
+    request line is parsed. They must fall back to '-' instead of raising
+    AttributeError inside the handler's error path."""
+    import logging
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    server = create_server(store=store, secret=SECRET, port=0)
+    try:
+        Handler = server.RequestHandlerClass
+
+        class PreRequest:
+            log_request = Handler.log_request
+            log_error = Handler.log_error
+            log_message = Handler.log_message
+
+        handler = PreRequest()
+        assert not hasattr(handler, "requestline")
+        with caplog.at_level(logging.INFO, logger="delivery.server"):
+            handler.log_error("Request timed out")
+            handler.log_message("some message %s", "x")
+            handler.log_request("400", "-")
+        messages = [
+            rec.getMessage() for rec in caplog.records if rec.name == "delivery.server"
+        ]
+        assert any("webhook - Request timed out" in m for m in messages), messages
+        assert any("webhook - some message x" in m for m in messages), messages
+        assert any("webhook - 400" in m for m in messages), messages
+    finally:
+        server.server_close()
+
+
 def test_server_sanitizes_control_chars_in_logged_requestline(tmp_path, caplog):
     """Regression #1513: raw ESC/NUL/newlines in the HTTP request line
     must be sanitized before logging in log_request/log_error."""

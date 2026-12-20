@@ -28,8 +28,11 @@ COPY engine/ engine/
 COPY delivery/ delivery/
 COPY scripts/ scripts/
 
-# data dir for the SQLite ledger (REVIEW_DELIVERY_DB) and response cache
-RUN mkdir -p data && chown pascal:pascal data
+# data dir for the SQLite ledger (REVIEW_DELIVERY_DB) and response cache.
+# /app itself must also be pascal-owned (not recursive: the code trees stay
+# root-owned) so the dashboard backup-model picker can create its temp file
+# beside .env (#419).
+RUN mkdir -p data && chown pascal:pascal data && chown pascal:pascal /app
 
 USER pascal
 

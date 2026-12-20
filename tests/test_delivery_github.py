@@ -2511,3 +2511,40 @@ def test_installation_token_cache_expires_on_monotonic_clock_after_backward_step
     window["wall"] -= 7200
     assert app.installation_token(7) == "tok-2"
     assert len(calls) == 2
+
+
+def test_search_code_validates_repo_qualifier_306(tmp_path, monkeypatch):
+    """Regression #306: search_code interpolated `repo` into the GitHub
+    search query without validation, so a malformed repo searched
+    'None'/wrong repos and an injected string added arbitrary search
+    qualifiers. It must validate like every sibling method (via
+    _repo_path) before any API call, and keep valid names untouched."""
+    from urllib.parse import parse_qs, urlsplit
+
+    path, _ = _key_file(tmp_path)
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    seen = []
+
+    def fake_api(method, api_path, installation_id, payload=None, **kw):
+        seen.append(api_path)
+        return {"items": []}
+
+    monkeypatch.setattr(app, "_api_json", fake_api)
+    for bad in (
+        None,
+        123,
+        "not-a-pair",
+        "a/b user:evil-org",
+        "a/../b",
+        "a/b/c",
+        "owner/",
+        "/name",
+    ):
+        with pytest.raises(ValueError, match="repo must be an owner/name pair"):
+            app.search_code(bad, "sym", 3)
+    assert seen == []  # nothing searched
+    app.search_code("Own_er/re.po-name", "sym", 3)
+    assert len(seen) == 1
+    q = parse_qs(urlsplit(seen[0]).query)["q"][0]
+    assert q == "sym repo:Own_er/re.po-name"
+    assert seen[0].startswith("/search/code?")

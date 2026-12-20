@@ -1584,6 +1584,7 @@ def get_generation_stats(
                 )
             time.sleep(delay)
             waited += delay
+        attempt_started = time.monotonic()
         try:
             request = urllib.request.Request(
                 f"{base_url.rstrip('/')}/generation?{query}",
@@ -1603,6 +1604,9 @@ def get_generation_stats(
             exc.close()
             if exc.code != 404:
                 raise
+            # Charge the request's own duration against wait_s (#222):
+            # a slow endpoint must not stretch the wait several-fold.
+            waited += max(0.0, time.monotonic() - attempt_started)
             last_404 = exc
             continue
         break

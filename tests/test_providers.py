@@ -1616,6 +1616,44 @@ def test_generation_stats_closes_http_error_body_789(monkeypatch):
         assert fp.closed
 
 
+def test_generation_stats_charges_request_time_against_wait_s_222(monkeypatch):
+    """Regression #222: wait_s only charged the sleep schedule, so a slow
+    endpoint answering 404 (up to 30s per request) could stretch a 62s
+    wait to ~236s. Each attempt's duration must count against wait_s."""
+    attempts = []
+    clock = [0.0]
+
+    class SlowFakeOpener:
+        def open(self, request, timeout):
+            attempts.append(request)
+            clock[0] += 29.0  # slow 404 endpoint
+            raise urllib.error.HTTPError(
+                url=request.full_url,
+                code=404,
+                msg="not found",
+                hdrs=email.message.Message(),
+                fp=None,
+            )
+
+    monkeypatch.setattr(
+        providers.urllib.request, "build_opener", lambda *_: SlowFakeOpener()
+    )
+    monkeypatch.setattr(providers.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        providers.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)
+    )
+
+    with pytest.raises(urllib.error.HTTPError):
+        providers.get_generation_stats(
+            "https://openrouter.ai/api/v1", "secret-test", "gen-abc", wait_s=62.0
+        )
+
+    # Attempt 1: 0-29s, sleep 2 -> 31, attempt 2: 31-60s. The 4s sleep would
+    # take spent time to 64 > 62, so polling stops after two attempts.
+    assert len(attempts) == 2
+    assert clock[0] <= 62.0
+
+
 def test_fetch_endpoints_does_not_forward_credentials_on_redirect():
     destination_authorization = []
 

@@ -3262,8 +3262,8 @@ class DeliveryStore:
                             "benchmark review budget lacks route experiment binding"
                         )
             prior = conn.execute(
-                "SELECT state, reserved_usd, actual_usd FROM spend_attempts "
-                "WHERE job_id = ? AND attempt_id = ?",
+                "SELECT state, reserved_usd, actual_usd, details_json "
+                "FROM spend_attempts WHERE job_id = ? AND attempt_id = ?",
                 (job_id, attempt_id),
             ).fetchone()
             if prior:
@@ -3274,6 +3274,23 @@ class DeliveryStore:
                 if prior[0] == "breach":
                     raise BudgetExceeded(
                         "review already exceeded its spend reservation"
+                    )
+                # #261: a replay of a settled/not_sent attempt is only
+                # idempotent when it repeats the same amount and request
+                # fingerprint; conflicting replays must fail closed like
+                # every sibling replay path.
+                prior_fingerprint = _loads_spend_details(prior[3]).get(
+                    "request_fingerprint"
+                )
+                if _finite_money_text(prior[1]) != amount:
+                    raise SpendSettlementConflict(
+                        "attempt replay conflicts with the recorded reservation"
+                    )
+                if (
+                    prior_fingerprint is not None or request_fingerprint is not None
+                ) and prior_fingerprint != request_fingerprint:
+                    raise SpendSettlementConflict(
+                        "attempt replay conflicts with the recorded reservation"
                     )
                 conn.commit()
                 return False

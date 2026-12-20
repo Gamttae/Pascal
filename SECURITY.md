@@ -34,9 +34,13 @@ Pascal is designed with strict trust boundaries. The key invariants (from
   measure); cached answers bill nothing and are never discarded for today's
   price
 - **Delivery's per-review cap is fail-closed and separate** — a budgeted job
-  requires a pinned OpenRouter provider, complete price/capacity bounds, and a
-  token-limit parameter advertised across every eligible provider variant;
-  missing data refuses the RPC
+  requires complete price/capacity bounds and a token-limit parameter
+  advertised across every eligible provider variant. OpenRouter routes must
+  resolve to a pinned priced provider; direct routes are admitted only when
+  `direct_cost_bounds` has a verified bound for the exact provider, endpoint
+  and model (OpenAI's verified price policy, free NVIDIA NIM models, Nous's
+  fixed rate, and local `localhost`/`host.docker.internal` endpoints), and
+  anything else raises `UnpriceableRoute`; missing data refuses the RPC
 - **Answers cache under the model that produced them** — never under the
   primary's id
 - **The provider pin rides in `extra_body`**, never as a top-level kwarg

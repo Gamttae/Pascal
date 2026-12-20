@@ -480,6 +480,42 @@ def test_server_bounds_active_handler_threads(monkeypatch):
         second_peer.close()
 
 
+def test_process_request_releases_slot_on_spawn_failure_785(monkeypatch):
+    """Regression #785: when thread.start() raises synchronously (e.g.
+    can't start new thread under load), process_request must release the
+    acquired request slot and forget the thread; otherwise 32 such
+    failures leak every slot and the webhook is silently wedged.
+    Mutation-verified: deleting the release() makes the slot check fail."""
+    monkeypatch.setattr(server_module, "_MAX_ACTIVE_REQUESTS", 1, raising=False)
+    server = server_module._DeliveryHTTPServer(
+        ("127.0.0.1", 0), server_module.BaseHTTPRequestHandler
+    )
+    first, first_peer = socket.socketpair()
+    real_start = threading.Thread.start
+
+    def boom(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", boom)
+    try:
+        try:
+            server.process_request(first, ("local", 1))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("expected the spawn RuntimeError to propagate")
+        # The slot is back: it can be acquired again, and no stale
+        # thread stays tracked for drain_handlers.
+        assert server._request_slots.acquire(blocking=False)
+        server._request_slots.release()
+        assert server._handler_threads == set()
+    finally:
+        monkeypatch.setattr(threading.Thread, "start", real_start)
+        first_peer.close()
+        first.close()
+        server.server_close()
+
+
 def test_shutdown_drains_inflight_handler_bounded(monkeypatch):
     """Regression #1665: daemon_threads=True keeps stdlib block_on_close
     from tracking handlers, so server_close() returned while a handler

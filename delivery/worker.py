@@ -659,6 +659,27 @@ def _bounded_int_text(value) -> str | None:
     return str(value)
 
 
+_UPDATE_FILE_NAME_MAX_CHARS = 200
+_UPDATE_FILES_SEGMENT_MAX_CHARS = 4000
+_EXPLAIN_PATH_MAX_CHARS = 300
+
+
+def _safe_inline_path(raw: str, *, limit: int) -> str:
+    """Normalise a PR-controlled path for an inline code span (#676).
+
+    Collapses line breaks, replaces backticks, strips remaining control
+    characters, neutralises forged Pascal markers and bounds the
+    rendered length so a giant path or many long update filenames
+    cannot push a posted body past GitHub's size limit.
+    """
+    collapsed = " ".join(raw.splitlines())
+    cleaned = "".join(ch for ch in collapsed if ch >= " " and ch != "\x7f")
+    cleaned = _marker_safe(cleaned.replace("`", "'")).strip()
+    if len(cleaned) > limit:
+        cleaned = cleaned[: limit - 1].rstrip() + "\u2026"
+    return cleaned
+
+
 def compose_explain_reply(finding: dict, index: int, total: int) -> str:
     """Deterministic `@pascal explain` reply from a stored finding.
 
@@ -667,7 +688,7 @@ def compose_explain_reply(finding: dict, index: int, total: int) -> str:
     reply restates that finding in-thread with its location.
     """
     raw_path = finding.get("path") if isinstance(finding.get("path"), str) else "?"
-    path = _marker_safe(" ".join(raw_path.splitlines()).replace("`", "'")) or "?"
+    path = _safe_inline_path(raw_path, limit=_EXPLAIN_PATH_MAX_CHARS) or "?"
     line = finding.get("line")
     body = finding.get("body") if isinstance(finding.get("body"), str) else ""
     # The stored body opens with the posted comment's bold title line
@@ -3400,13 +3421,18 @@ class DeliveryWorker:
             # a PR-controlled filename can carry newlines, backticks and
             # a forged marker/heading into this posted body (#1932).
             names = []
+            used_chars = 0
             for name in update_files[:50]:
-                if isinstance(name, str) and name:
-                    safe_name = _marker_safe(
-                        " ".join(name.splitlines()).replace("`", "'")
-                    )
-                    if safe_name:
-                        names.append(safe_name)
+                if not isinstance(name, str) or not name:
+                    continue
+                safe_name = _safe_inline_path(name, limit=_UPDATE_FILE_NAME_MAX_CHARS)
+                if not safe_name:
+                    continue
+                entry_chars = len(safe_name) + 4  # "- `…`\n"
+                if used_chars + entry_chars > _UPDATE_FILES_SEGMENT_MAX_CHARS:
+                    break
+                names.append(safe_name)
+                used_chars += entry_chars
             if names:
                 segments.append(
                     "## Changes since last review\n\n"

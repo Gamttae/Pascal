@@ -118,6 +118,18 @@ def test_nits_dropped_unless_allowed_and_confident():
     assert passes_gate(unsure_nit, min_confidence=0.7, allow_nits=True) is False
 
 
+def test_formatting_category_needs_high_confidence_1365():
+    """Regression #1365: prompt v12/v14 emit `formatting`, but only
+    `style` was in NIT_CATEGORIES, so formatting findings at the base
+    threshold leaked through nit suppression."""
+    low = _c(category="formatting", confidence=0.75)
+    assert passes_gate(low, min_confidence=0.7, allow_nits=False) is False
+    assert passes_gate(low, min_confidence=0.7, allow_nits=True) is False
+    high = _c(category="formatting", confidence=0.95)
+    assert passes_gate(high, min_confidence=0.7, allow_nits=False) is True
+    assert passes_gate(high, min_confidence=0.7, allow_nits=True) is True
+
+
 def test_style_category_needs_high_confidence_even_when_not_nit():
     style = _c(category="style", confidence=0.8)
     assert passes_gate(style, min_confidence=0.7, allow_nits=False) is False

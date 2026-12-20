@@ -273,6 +273,12 @@ def _is_cache_key(key: object) -> bool:
     )
 
 
+# Public alias for callers that hold keys from untrusted storage (batch
+# claim files, #424/#1296): cache.write raises for a non-key, so sweepers
+# must be able to skip corrupt keys before filing under them.
+is_cache_key = _is_cache_key
+
+
 def read(key: str) -> str | None:
     if not _is_cache_key(key):
         return None

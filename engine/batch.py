@@ -637,6 +637,12 @@ def reconcile(base_url: str, api_key: str) -> list[str]:
         batch_id = claim.get("batch_id")
         if not key or not batch_id:
             continue
+        if not cache.is_cache_key(key):
+            # #1296: cache.write raises for a non-40-hex key, and a claim
+            # file is operator-writable storage — a corrupt claim must not
+            # crash the whole sweep (every later claim stays unpolled).
+            logger.warning("batch claim %s has a non-cache-key stem — skipped", p.name)
+            continue
         owner = claim.get("owner")
         if owner and owner.split("|", 1)[0] != base_url:
             continue  # #983: another route's batch — its reconcile owns it

@@ -1688,3 +1688,37 @@ def test_gitlab_webhook_accepts_subgroup_project_195(tmp_path):
     # The subgroup path is accepted by command validation too (the
     # scripts/draft_rules.py --repo surface).
     DeliveryStore._validate_command("group/sub/proj", 7)
+
+
+def test_gitlab_client_validates_base_url_at_construction_309():
+    """Regression #309: GitLabClient only did base_url.rstrip('/').
+    None/int raised AttributeError, and empty/scheme-less URLs
+    constructed fine then failed every call with 'unknown url type' —
+    poisoning every job after a healthy-looking boot. Reject non-http(s)
+    /host-less/whitespace URLs with a named ValueError up front."""
+    for bad in (
+        None,
+        123,
+        "",
+        "   ",
+        "gitlab.com/api/v4",
+        "ftp://gitlab.com/api/v4",
+        "https://",
+        "https://:8080/api/v4",
+        "https://gitlab.com/api/v4 x",
+        "https://[bad/api/v4",
+        "https://gitlab.com:notaport/api/v4",
+    ):
+        with pytest.raises(ValueError, match="base_url"):
+            GitLabClient("tok", base_url=bad)
+    # Valid URLs keep working; a trailing slash is still normalized.
+    client = GitLabClient("tok", base_url="https://gitlab.example/api/v4/")
+    seen = []
+
+    def record(request):
+        seen.append(request.full_url)
+        return {"id": 1}
+
+    client._opener = FakeOpener([("/user", record)])
+    assert client._api_json("GET", "/user") == {"id": 1}
+    assert seen == ["https://gitlab.example/api/v4/user"]

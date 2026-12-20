@@ -621,7 +621,20 @@ def reconcile(base_url: str, api_key: str) -> list[str]:
             claim = json.loads(p.read_text())
         except (OSError, ValueError):
             continue
-        key, batch_id = claim.get("custom_id"), claim.get("batch_id")
+        if not isinstance(claim, dict):
+            continue
+        # #424: the filename stem is the claim's identity (and the cache
+        # key). An internal custom_id that disagrees is corrupt — skip it
+        # rather than clearing/fileing a different key's claim.
+        key = p.stem
+        if claim.get("custom_id") != key:
+            logger.warning(
+                "batch claim %s has mismatched custom_id %r — skipped",
+                p.name,
+                _describe(claim.get("custom_id")),
+            )
+            continue
+        batch_id = claim.get("batch_id")
         if not key or not batch_id:
             continue
         owner = claim.get("owner")

@@ -2041,3 +2041,44 @@ def test_settings_str_and_bool_fields_are_typed_and_stripped_1472(
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     kilo = Settings.from_env(model="muse-ember-1.1:free")
     assert kilo.api_key == ""
+
+
+def test_category_thresholds_exact_duplicate_key_uses_higher_threshold_2514(
+    monkeypatch,
+):
+    """Regression #2514: bare json.loads collapsed exact duplicate keys
+    last-wins, so {"style": 0.5, "style": 0.3} weakened the gate to 0.3
+    instead of the documented higher threshold."""
+    from engine.config import _parse_category_thresholds
+
+    monkeypatch.setenv(
+        "REVIEW_CATEGORY_THRESHOLDS", '{"style": 0.5, "style": 0.3, "nit": 0.2}'
+    )
+    result = _parse_category_thresholds()
+    assert result == {"style": 0.5, "nit": 0.2}
+
+
+def test_category_thresholds_empty_json_array_warns_non_object_2518(
+    monkeypatch, caplog
+):
+    """Regression #2518: object_pairs_hook also fires for JSON arrays, so
+    the hook's pairs list was indistinguishable from a real array and
+    REVIEW_CATEGORY_THRESHOLDS=[] returned None silently instead of
+    warning about a non-object value (#1532)."""
+    import logging
+
+    from engine.config import _parse_category_thresholds
+
+    with caplog.at_level(logging.WARNING, logger="engine.config"):
+        for raw in ("[]", "[0.3]"):
+            caplog.clear()
+            monkeypatch.setenv("REVIEW_CATEGORY_THRESHOLDS", raw)
+            assert _parse_category_thresholds() is None
+            assert any(
+                "ignoring non-object JSON value" in record.getMessage()
+                for record in caplog.records
+            ), raw
+        caplog.clear()
+        monkeypatch.setenv("REVIEW_CATEGORY_THRESHOLDS", '{"style": 0.5, "style": 0.3}')
+        assert _parse_category_thresholds() == {"style": 0.5}
+        assert caplog.records == []

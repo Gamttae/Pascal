@@ -1299,3 +1299,41 @@ def test_create_claim_o_excl_rejects_second_claim_1427(tmp_path, monkeypatch):
     # A racing second claimant must stand down and not overwrite.
     assert batch._create_claim("k-excl", "owner-b") is False
     assert claim.read_text() == original
+
+
+def test_reconcile_uses_claim_filename_not_internal_custom_id_424(
+    tmp_path, monkeypatch
+):
+    """Regression #424: a claim file whose internal custom_id differs from
+    its stem must be treated as corrupt (skipped), never used to clear or
+    file another key's claim."""
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "data" / "batch"
+    d.mkdir(parents=True)
+    bad = d / "abc.json"
+    bad.write_text(json.dumps({"custom_id": "xyz", "batch_id": "b1", "created_at": 0}))
+    good = d / "xyz.json"
+    good.write_text(
+        json.dumps({"custom_id": "xyz", "batch_id": "b-LEGIT", "created_at": 0})
+    )
+    fake = _install(monkeypatch, [_completed("xyz", "ANSWER")])
+    assert batch.reconcile(OR, "k") == ["xyz"]
+    assert bad.exists()
+    assert not good.exists()
+    assert cache.read("xyz") == "ANSWER"
+    assert fake.calls == [("GET", "/batches/b-LEGIT", None)]
+
+
+def test_reconcile_mismatched_claim_is_skipped_without_polling_424(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "data" / "batch"
+    d.mkdir(parents=True)
+    bad = d / "abc.json"
+    bad.write_text(json.dumps({"custom_id": "xyz", "batch_id": "b1", "created_at": 0}))
+    fake = _install(monkeypatch, [])
+    assert batch.reconcile(OR, "k") == []
+    assert bad.exists()
+    assert cache.read("xyz") is None
+    assert fake.calls == []

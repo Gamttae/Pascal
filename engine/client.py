@@ -1424,12 +1424,17 @@ def _recover_budgeted_response(
                 # journal has no inline facts to fall back on (a journal
                 # written before they were journalled).
                 journalled_facts = _journalled_inline_spend_facts(identity)
+                if not isinstance(journalled_facts, dict):
+                    # Defensive: a non-dict/None helper result must behave
+                    # like no inline facts (truthiness check before the
+                    # #1589 change tolerated it).
+                    journalled_facts = {}
                 try:
                     stats = providers.get_generation_stats(
                         route.base_url,
                         route.api_key,
                         generation_id,
-                        wait_s=0 if journalled_facts else 62.0,
+                        wait_s=0 if "total_cost" in journalled_facts else 62.0,
                     )
                 except Exception as exc:  # noqa: BLE001 — a cross-check, not a source
                     logger.info(
@@ -1464,7 +1469,29 @@ def _recover_budgeted_response(
                     price_policy_id=price_policy_id,
                 )
                 if recovered_cost is None:
-                    raise ValueError("no reportable cost in the journalled response")
+                    # Facts without a cost cannot settle; the generation
+                    # record still never appeared. Mirror the direct-OpenAI
+                    # recovery (#1035): settle at the reservation maximum,
+                    # which bounds the real charge from above, and refuse
+                    # the attestation so the review is not served. A journal
+                    # without a usable reservation still fails closed (#1589).
+                    try:
+                        reserved_cost = Decimal(str(attempt["reserved_usd"]))
+                    except Exception:
+                        reserved_cost = None
+                    if (
+                        reserved_cost is None
+                        or not reserved_cost.is_finite()
+                        or reserved_cost < 0
+                    ):
+                        raise ValueError(
+                            "no reportable cost in the journalled response"
+                        )
+                    recovered_cost = reserved_cost
+                    details = dict(details)
+                    details["actual_cost_usd"] = str(reserved_cost)
+                    details["cost_basis"] = RESERVATION_MAXIMUM_COST_BASIS
+                    details["attestation_valid"] = False
                 if identity.get("truncated") is True:
                     details = dict(details)
                     details["attestation_valid"] = False

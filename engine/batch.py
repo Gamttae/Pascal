@@ -550,6 +550,14 @@ def call(
         except Exception as e:  # noqa: BLE001 — poll blips are transient
             logger.warning("batch %s poll failed (%s) — retrying", batch_id, e)
             status, body = 0, None  # 0 is never a real status
+        if status in (401, 403):
+            # #170: an auth rejection is definitive — retrying this poll
+            # cannot succeed. Fail the route now instead of looping for
+            # the whole wait budget; keep the claim because the batch
+            # may exist and have billed.
+            raise BatchError(
+                f"batch {batch_id} poll rejected (HTTP {status}) — claim kept"
+            )
         if status == 410:
             # Results purged after retention: the batch billed, so a
             # resubmit would be a repeat — keep the claim forever.
@@ -634,6 +642,13 @@ def reconcile(base_url: str, api_key: str) -> list[str]:
             status, body = _http("GET", base_url, api_key, f"/batches/{batch_id}")
         except Exception as e:  # noqa: BLE001 — next pass retries
             logger.warning("batch reconcile poll failed for %s (%s)", batch_id, e)
+            continue
+        if status in (401, 403):
+            # #170: auth rejection is definitive for this pass; leave the
+            # claim in place (the batch may have billed) and stop polling.
+            logger.warning(
+                "batch %s poll rejected (HTTP %s) — claim kept", batch_id, status
+            )
             continue
         if status == 410:
             logger.warning("batch %s results are gone (410) — claim kept", batch_id)

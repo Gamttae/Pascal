@@ -630,6 +630,27 @@ def test_completed_batch_missing_result_keeps_claim(tmp_path, monkeypatch):
     assert (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_poll_auth_rejection_fails_fast_keeping_claim_170(
+    tmp_path, monkeypatch, status
+):
+    """Regression #170: a poll returning 401/403 is definitive, not a
+    transient blip — call() must raise BatchError immediately instead of
+    looping for the whole wait budget (so this wait_s=0 run raises now),
+    while keeping the claim because the batch may exist and have billed.
+    Mutation-verified: without the status guard this raises
+    BatchPendingError instead."""
+    monkeypatch.chdir(tmp_path)
+    _install(
+        monkeypatch,
+        [_submitted("b-170"), (status, {"error": {"message": "unauthorized"}})],
+    )
+    with pytest.raises(batch.BatchError, match=f"HTTP {status}") as excinfo:
+        batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=0)
+    assert not isinstance(excinfo.value, batch.BatchPendingError)
+    assert (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
+
+
 def test_purged_results_keep_claim(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _install(monkeypatch, [_submitted("b-7"), (410, {"error": {"message": "gone"}})])

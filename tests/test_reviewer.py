@@ -791,6 +791,33 @@ def test_verify_malformed_item_does_not_discard_refutation(monkeypatch, caplog):
     assert not pr.get("verify_failed")
 
 
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        lambda body: "Verdicts [verify]: " + body,
+        lambda body: body + "\nsee [1] for details",
+        lambda body: "Note [1]: " + body,
+    ],
+)
+def test_verify_verdict_extraction_tolerates_bracketed_prose_720(monkeypatch, wrapper):
+    """Regression #720: the verify parser sliced from the first '[' to
+    the last ']', so leading prose with a bracket ('Verdicts [verify]: ')
+    or trailing bracketed prose ('[1]') broke the decode and failed
+    open: refuted findings were returned unverified. Extraction must find
+    the decodable verdict array regardless of surrounding brackets."""
+    verdicts = wrapper(
+        json.dumps(
+            [
+                {"index": 0, "verdict": "confirmed", "evidence": "yes"},
+                {"index": 1, "verdict": "refuted", "evidence": "guard exists"},
+            ]
+        )
+    )
+    pr, titles = _two_findings(monkeypatch, verdicts)
+    assert titles == ["KeepMe"]  # refuted finding dropped
+    assert not pr.get("verify_failed")
+
+
 def test_verify_tolerant_parsing_keeps_valid_verdicts(monkeypatch):
     """Regression #656: digit-string indices coerce and verdict
     case-folds; a fully usable (if sloppy) verdict set applies

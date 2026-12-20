@@ -462,6 +462,38 @@ def parse_findings_v8(text: str, pr: dict) -> list[dict]:
     return valid
 
 
+def _has_parseable_expert_output(text: object) -> bool:
+    """True when an expert pass returned a parseable findings array or
+    review envelope (#406).
+
+    ``parse_findings_v8`` degrades garbage/prose to ``[]`` — the same
+    value as a genuine clean pass. Experts mode must tell the two apart:
+    unparseable output counts as that specialist failing, so the quorum
+    check surfaces the failure instead of a false-clean approval.
+    """
+    if not isinstance(text, str):
+        return False
+    for opener, closer in (("[", "]"), ("{", "}")):
+        start = text.find(opener)
+        end = text.rfind(closer)
+        if start == -1 or end <= start:
+            continue
+        try:
+            data = _loads_first_wins(text[start : end + 1])
+        except (TypeError, ValueError, RecursionError):
+            continue
+        # Finding-shaped only (#406 review): "upstream timeout [500]" or
+        # "lines [10, 20]" slices to a JSON list of scalars and must not
+        # count as a clean findings pass; an envelope must carry a
+        # findings list too, not just a summary key.
+        if isinstance(data, list):
+            if all(isinstance(item, dict) for item in data):
+                return True
+        if isinstance(data, dict) and isinstance(data.get("findings"), list):
+            return True
+    return False
+
+
 def parse_review_v15(text: str, pr: dict) -> tuple[str, list[dict], dict]:
     """v15: object envelope {"summary", "effort"?, "merge_risk"?, "findings"}.
 
@@ -1051,6 +1083,11 @@ def review_pr_experts(pr: dict, settings: Settings, *, budget=None) -> list[Comm
         try:
             text = chat(messages, settings, settings.prompt_version, **kwargs)
             findings = parse_findings_v8(text, pr)
+            if not _has_parseable_expert_output(text):
+                # #406: garbage output is a failed specialist pass, not a
+                # clean one — quorum accounting below decides whether the
+                # review can proceed.
+                raise ValueError(f"expert pass {category} returned unparseable output")
             comments = [
                 replace(c, expert_origin=category)
                 for c in (to_comment(f) for f in findings)

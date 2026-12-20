@@ -1920,9 +1920,14 @@ def test_claim_next_dead_letters_after_max_attempts(tmp_path):
             "SELECT state FROM review_jobs WHERE job_id = ?", (job.job_id,)
         ).fetchone()[0]
     assert state == "failed"
-    for bad in (0, -1, True, 2.5):
+    for bad in (0, -1, True, 2.5, 2**63, 10**30):
+        # #1403: max_attempts above SQLite's int64 ceiling is rejected —
+        # accepting it let the attempt increment overflow at INT64_MAX
+        # and wedge the queue head with raw OverflowError.
         with pytest.raises(ValueError, match="max_attempts"):
             store.claim_next(worker_id="w", max_attempts=bad)
+    # The int64 ceiling itself remains accepted.
+    store.claim_next(worker_id="w", max_attempts=2**63 - 1)
 
 
 def test_claim_next_dead_letter_unblocks_queue(tmp_path):

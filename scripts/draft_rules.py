@@ -14,6 +14,8 @@ The ledger is opened read-only; a missing DB is a clean exit-1 error.
 
 from __future__ import annotations
 
+from scripts._cli import quiet_broken_pipe
+
 import argparse
 import glob
 import hashlib
@@ -65,6 +67,7 @@ def draft_rule_text(cluster: dict) -> str:
     )
 
 
+@quiet_broken_pipe
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="draft_rules",

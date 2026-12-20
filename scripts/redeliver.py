@@ -13,6 +13,8 @@ stored dedupe lets it queue normally.
 
 from __future__ import annotations
 
+from scripts._cli import quiet_broken_pipe
+
 import argparse
 import json
 import logging
@@ -102,6 +104,7 @@ def redeliver_failed(
     return sent
 
 
+@quiet_broken_pipe
 def main(argv=None) -> int:
     # Unknown args (incl. typos like --dry-run) exit 2 and --help prints
     # usage (exit 0) BEFORE any live redelivery POST (#1554).

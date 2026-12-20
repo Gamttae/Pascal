@@ -30,6 +30,8 @@ worker (local model included — see README "Local Model Setup").
 
 from __future__ import annotations
 
+from scripts._cli import quiet_broken_pipe
+
 import argparse
 import contextlib
 import errno
@@ -985,6 +987,7 @@ def _meets_fail_threshold(comments: list[Comment], fail_on: str | None) -> bool:
     )
 
 
+@quiet_broken_pipe
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="review",

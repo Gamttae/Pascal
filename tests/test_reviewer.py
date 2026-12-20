@@ -1151,6 +1151,26 @@ def test_verify_does_not_treat_blank_or_nontext_alias_as_evidence(monkeypatch, a
     assert pr.get("verify_failed") is True
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_verify_blank_evidence_on_plain_evidence_key_is_malformed_784(
+    monkeypatch, blank
+):
+    """Regression #784: a refuted verdict whose `evidence` is an empty or
+    whitespace-only string (and no evidence_quote) is malformed — the
+    finding must be kept and verify_failed set, not silently dropped as
+    a usable refutation. Mutation-verified: dropping the not-ev.strip()
+    arm of the verdict condition makes the refutation drop the finding."""
+    verdicts = json.dumps(
+        [
+            {"index": 0, "verdict": "confirmed", "evidence": "yes"},
+            {"index": 1, "verdict": "refuted", "evidence": blank},
+        ]
+    )
+    pr, titles = _two_findings(monkeypatch, verdicts)
+    assert titles == ["KeepMe", "RefutedOne"]
+    assert pr.get("verify_failed") is True
+
+
 def test_verify_bool_index_is_malformed(monkeypatch, caplog):
     """#926: a bool verdict index is malformed, never coerced to 1 —
     {\"index\": true} must NOT refute finding 1, and the pass flags

@@ -4631,8 +4631,38 @@ def test_worker_explain_replies_for_usage_and_out_of_range(tmp_path, monkeypatch
     bodies = [body for _, _, body in github.issue_comments]
     assert len(bodies) == 2
     assert "couldn't find finding #5" in bodies[0]
-    assert "Usage: `@pascal explain <finding-number>`" in bodies[1]
+    assert "Usage: mention `@pascal` with `explain <finding-number>`" in bodies[1]
     assert store.pending_commands() == []
+
+
+def test_explain_usage_reply_is_not_a_parseable_pascal_command_191(
+    tmp_path, monkeypatch
+):
+    """Regression #191: the usage reply text used to literally contain
+    ``@pascal explain <finding-number>``, which parse_pascal_command
+    matched as a command. If Pascal ever posts as a non-Bot identity
+    that reply would command itself into an unbounded comment loop."""
+    from delivery.webhook import parse_pascal_command
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _seed_stored_review(store, [_STORED_FINDING])
+    store.record_command(
+        repo="owner/repo", number=17, installation_id=3, command="explain", actor="bob"
+    )
+    github = ConversationalGitHub()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    assert worker.run_once(worker_id="test", now=time.time()) is None
+    assert len(github.issue_comments) == 1
+    reply = github.issue_comments[0][2]
+    assert "Usage:" in reply
+    assert parse_pascal_command(reply) is None
 
 
 def test_worker_explain_with_unicode_digit_argument_gets_usage_reply(
@@ -4659,7 +4689,10 @@ def test_worker_explain_with_unicode_digit_argument_gets_usage_reply(
     )
     assert worker.run_once(worker_id="test", now=time.time()) is None
     assert len(github.issue_comments) == 1
-    assert "Usage: `@pascal explain <finding-number>`" in github.issue_comments[0][2]
+    assert (
+        "Usage: mention `@pascal` with `explain <finding-number>`"
+        in github.issue_comments[0][2]
+    )
     assert store.pending_commands() == []
 
 

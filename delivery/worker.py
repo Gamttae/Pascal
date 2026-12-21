@@ -2036,7 +2036,10 @@ class DeliveryWorker:
                 index = None
         if index is None:
             reply = (
-                f"{prefix}Usage: `@pascal explain <finding-number>` "
+                # #191: never render a literal "@pascal explain ..."
+                # sequence — parse_pascal_command matches it, so a reply
+                # posted by a non-Bot identity would command itself.
+                f"{prefix}Usage: mention `@pascal` with `explain <finding-number>` "
                 f"(findings are numbered 1..{len(comments)} on the latest review)."
             )
         elif 1 <= index <= len(comments):

@@ -1133,6 +1133,7 @@ def _call_budgeted_route(
                 prompt_tokens is None
                 or completion_tokens is None
                 or prompt_tokens > bounds.max_prompt_tokens
+                or completion_tokens > budget.max_completion_tokens
             ):
                 # The request WAS billed, but its usage cannot be priced:
                 # the reservation is the conservative upper bound for this

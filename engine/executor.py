@@ -44,6 +44,11 @@ from engine.schema import is_finite_number
 
 DEFAULT_TIMEOUT_S = 120.0
 MAX_OUTPUT_CHARS = 4000
+# Bound on the post-kill wait (#566): the SIGKILL above can be refused
+# (PermissionError against a uid-dropping check) or not take effect at
+# once (a child in uninterruptible sleep), and an unbounded `wait()`
+# then wedges the worker forever. Mirrors scripts/review.py's 30s cap.
+KILL_WAIT_TIMEOUT_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -271,7 +276,16 @@ def run_check(
     except subprocess.TimeoutExpired:
         timed_out = True
         _kill_group(proc)
-        returncode = proc.wait()
+        # #566: never wait unbounded here. A refused or ineffective
+        # SIGKILL leaves a live child, and a bare wait() would block
+        # this worker thread forever (the scripts/review.py twin
+        # already bounds the same wait). On expiry the check is still
+        # reported as timed out — the reader joins below stop waiting
+        # shortly after on their own bounds.
+        try:
+            returncode = proc.wait(timeout=KILL_WAIT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            returncode = None
     # Kill the group on BOTH paths: a child that exits while leaving a
     # background descendant holding the pipes would otherwise block the
     # readers forever and leak the descendant past the check.

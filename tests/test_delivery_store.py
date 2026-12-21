@@ -4844,6 +4844,20 @@ def test_unhashable_enum_params_and_decimal_lease_take_value_error(tmp_path):
     assert store.renew_lease(job.job_id, "tok", now=100.0, lease_seconds=60.0) is False
 
 
+def test_claim_next_rejects_bool_and_non_numeric_lease_seconds_640(tmp_path):
+    """Regression #640: bool lease_seconds passed the isfinite/<=0 guard
+    (math.isfinite(True) is True, True > 0), writing a 1-second lease —
+    claim_next must reject bool like renew_lease and the worker ctor do."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _enqueue(store, number=640, head_sha="d" * 40, delivery_id="delivery-640")
+    for bad in (True, False, "60", None):
+        with pytest.raises(ValueError):
+            store.claim_next(worker_id="w", now=1000.0, lease_seconds=bad)
+    claimed = store.claim_next(worker_id="w", now=1000.0, lease_seconds=60.0)
+    assert claimed is not None
+    assert claimed.lease_until == pytest.approx(1060.0)
+
+
 def test_renew_lease_after_lock_wait_refuses_expired_lease_794(tmp_path):
     """Regression #794: now must be sampled inside the write transaction;
     a lock wait past the lease expiry must not commit an expired lease

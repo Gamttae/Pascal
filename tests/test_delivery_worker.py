@@ -4459,6 +4459,70 @@ def test_worker_explain_with_unicode_digit_argument_gets_usage_reply(
     assert store.pending_commands() == []
 
 
+@pytest.mark.parametrize("argument", ["1.", "#1", "1:", "1)", "(1)", "**1**"])
+def test_worker_explain_accepts_natural_punctuation_648(tmp_path, argument):
+    """Regression #648: sentence-natural finding references like `1.`,
+    `#1`, `(1)` and `**1**` got the usage reply because the argument was
+    passed raw to int(). Surrounding punctuation/markdown must be stripped
+    before parsing so they explain finding 1."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _seed_stored_review(store, [_STORED_FINDING])
+    store.record_command(
+        repo="owner/repo",
+        number=17,
+        installation_id=3,
+        command="explain",
+        argument=argument,
+        actor="bob",
+    )
+    github = ConversationalGitHub()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    assert worker.run_once(worker_id="test", now=time.time()) is None
+    assert len(github.issue_comments) == 1
+    body = github.issue_comments[0][2]
+    assert "Usage:" not in body, body
+    assert "Finding #1 of 1" in body, body
+    assert store.pending_commands() == []
+
+
+@pytest.mark.parametrize("argument", ["1_0", "\u0661", "+1", "-1", "0x1"])
+def test_worker_explain_rejects_underscore_and_non_ascii_digits_648(tmp_path, argument):
+    """Regression #648: int() accepted underscores, signs, prefixes and
+    non-ASCII digits (`1_0` silently meant finding 10, Arabic-Indic `١`
+    meant 1). Only a plain ASCII-digit string (after surrounding
+    punctuation is stripped) may name a finding."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _seed_stored_review(store, [_STORED_FINDING])
+    store.record_command(
+        repo="owner/repo",
+        number=17,
+        installation_id=3,
+        command="explain",
+        argument=argument,
+        actor="bob",
+    )
+    github = ConversationalGitHub()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+    )
+    assert worker.run_once(worker_id="test", now=time.time()) is None
+    assert len(github.issue_comments) == 1
+    assert "Usage: `@pascal explain <finding-number>`" in github.issue_comments[0][2]
+    assert store.pending_commands() == []
+
+
 def test_worker_explain_dry_run_posts_nothing_but_consumes_command(
     tmp_path, monkeypatch
 ):

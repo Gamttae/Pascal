@@ -1991,12 +1991,21 @@ class DeliveryWorker:
         actor = command.get("actor") if isinstance(command.get("actor"), str) else ""
         prefix = f"@{actor} " if actor else ""
         argument = command.get("argument")
-        try:
-            # int() rejects some str.isdigit() characters (e.g. "²"), so
-            # parse defensively: unparsable arguments get the usage reply.
-            index = int(argument) if isinstance(argument, str) else None
-        except ValueError:
-            index = None
+        # #648: strip surrounding sentence punctuation and markdown so
+        # natural references (`1.`, `#1`, `(1)`, `**1**`) work, then
+        # require plain ASCII digits — int() would otherwise accept
+        # underscores/signs/non-ASCII digits (`1_0` silently meant 10).
+        normalized = (
+            argument.strip(" \t\r\n.,:;()[]{}#*`\"'")
+            if isinstance(argument, str)
+            else ""
+        )
+        index = None
+        if re.fullmatch(r"[0-9]+", normalized):
+            try:
+                index = int(normalized)
+            except ValueError:  # digit string above the int() digit limit
+                index = None
         if index is None:
             reply = (
                 f"{prefix}Usage: `@pascal explain <finding-number>` "

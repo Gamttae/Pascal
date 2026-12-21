@@ -924,6 +924,11 @@ class GitHubApp:
         """
         if not isinstance(query, str) or not query.strip():
             raise ValueError("search query is required")
+        # #306: validate the repo like every sibling method before the
+        # repo: qualifier is interpolated — an unvalidated string could
+        # inject extra search qualifiers (e.g. "user:org") or silently
+        # search the wrong repo ("None", non-owner/name strings).
+        self._repo_path(repo)
         search_query = f"{query.strip()} repo:{repo}"
         # text_matches fragments are only returned with this media type.
         result = self._api_json(

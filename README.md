@@ -305,7 +305,7 @@ Pascal uses a **route chain** — each entry in `engine/config.py:ROUTES` define
 | `REVIEW_VERIFY` | false | Adversarial verification pass over findings (separate model call per review) |
 | `REVIEW_VERIFY_EXEC_CMD` | — | Optional operator check command run in an ephemeral workspace during verification; output is evidence only, never auto-approval. NOT a security sandbox (runs with worker UID + network) — enable only for trusted repos (env-only, never repo config) |
 | `REVIEW_PASS_MODE` | single | `single` \| `per_file` \| `checklist` \| `experts` (specialist deep mode: correctness/security/performance passes, findings must be agreed by ≥2 specialists) |
-| `REVIEW_EXPERT_CATEGORIES` | correctness,security,performance | Specialists for `experts` mode (subset of correctness/security/performance/style/documentation/maintainability) |
+| `REVIEW_EXPERT_CATEGORIES` | correctness,security,performance | Specialists for `experts` mode (comma list of known specialists: correctness/security/performance/style/documentation/maintainability). Unknown or duplicate entries are dropped; fewer than two valid entries falls back to the default correctness,security,performance trio because the agreement gate needs at least two specialists to pass a finding |
 | `REVIEW_MAX_BLENDED_RATE` | 0.3 | $/Mtok cap (OpenRouter only) |
 | `REVIEW_BATCH_WAIT_S` | 1800 | Batch timeout seconds |
 | `REVIEW_TIMEOUT_S` | 1200 | Per-request timeout in seconds (maximum 86400) |

@@ -639,3 +639,41 @@ def test_run_check_rejects_invalid_workspace_shape_and_absolutises_home_1437(
     assert result.error is None and result.returncode == 0
     lines = result.stdout_tail.strip().splitlines()
     assert lines == [str((tmp_path / "ws").resolve())] * 2, lines
+
+
+def test_run_check_post_kill_wait_is_bounded_566(tmp_path, monkeypatch):
+    """Regression #566: a refused SIGKILL (PermissionError against a
+    uid-dropping check) must not leave the post-timeout wait unbounded —
+    the scripts/review.py twin already caps it, the engine copy did not."""
+    import io
+    import subprocess
+
+    from engine import executor as executor_mod
+
+    class _StubProc:
+        def __init__(self):
+            self.pid = 999999
+            self.returncode = None
+            self.stdout = io.StringIO("")
+            self.stderr = io.StringIO("")
+            self.wait_calls: list[float | None] = []
+
+        def wait(self, timeout=None):
+            self.wait_calls.append(timeout)
+            raise subprocess.TimeoutExpired("cmd", timeout)
+
+    stub = _StubProc()
+    monkeypatch.setattr(executor_mod.subprocess, "Popen", lambda *a, **k: stub)
+    monkeypatch.setattr(
+        executor_mod.os,
+        "killpg",
+        lambda *a, **k: (_ for _ in ()).throw(PermissionError("uid-dropping")),
+    )
+    result = executor_mod.run_check(["x"], workspace=tmp_path, timeout_s=0.5)
+    assert result.timed_out is True
+    assert result.returncode is None
+    # The second wait (after the kill attempt) must carry a finite bound,
+    # never None (the old unbounded `proc.wait()`).
+    assert stub.wait_calls[0] == 0.5
+    assert stub.wait_calls[1] is not None
+    assert 0 < stub.wait_calls[1] <= executor_mod.KILL_WAIT_TIMEOUT_S

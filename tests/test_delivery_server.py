@@ -226,6 +226,44 @@ def test_dashboard_backup_model_persists_to_env(tmp_path):
         server.server_close()
 
 
+def test_post_routes_accept_query_strings_277(tmp_path):
+    """Regression #277: do_POST compared raw self.path, so any query
+    string 404ed the webhook and backup-model routes."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    env_path = tmp_path / ".env"
+    env_path.write_text("REVIEW_MODEL=model-a\n")
+    server, _thread = _serve(
+        store, SECRET, settings=_dashboard_settings(), env_path=env_path
+    )
+    try:
+        headers, body = _request()
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        connection.request("POST", "/github/webhook?x=1", body=body, headers=headers)
+        response = connection.getresponse()
+        payload = response.read()
+        connection.close()
+        assert response.status == 202, payload
+        assert json.loads(payload) == {"status": "queued"}
+
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        connection.request(
+            "POST",
+            "/api/backup-model?x=1",
+            json.dumps({"model": "model-b"}),
+            headers={
+                "X-Pascal-Secret": SECRET,
+                "Content-Type": "application/json",
+            },
+        )
+        response = connection.getresponse()
+        payload = response.read()
+        connection.close()
+        assert response.status == 200, payload
+        assert env_path.read_text() == "REVIEW_MODEL=model-b\n"
+    finally:
+        server.server_close()
+
+
 def test_dashboard_backup_model_rejects_truncated_body(tmp_path):
     """Regression #348: Content-Length promises more than the client
     sends before half-closing; the route must 400 truncated_body

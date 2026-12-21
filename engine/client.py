@@ -237,7 +237,13 @@ def _resolve_target(
             bounds = providers.direct_cost_bounds(
                 route.provider, route.base_url, route.model, messages
             )
-            rate = float((bounds.prompt_rate + bounds.completion_rate) / 2)
+            # #342: price the cap rate at the request's conservative
+            # prompt bound so the high-context tier multipliers apply to
+            # the blended-rate cap just like they do to maximum_charge.
+            prompt_rate, completion_rate = bounds.rates_for_prompt_tokens(
+                bounds.max_prompt_tokens
+            )
+            rate = float((prompt_rate + completion_rate) / 2)
             return route.model, route.provider, rate
         models = [m for m in route.models if not m.endswith(":batch")]
         if not models:

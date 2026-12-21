@@ -6940,3 +6940,42 @@ def test_recovery_tolerates_non_dict_journalled_facts_1589(tmp_path, monkeypatch
     attempt = store.spend_attempts(job.job_id)[-1]
     assert attempt["state"] == "settled"
     assert Decimal(attempt["actual_usd"]) == Decimal("0.0003")
+
+
+def test_direct_openai_rate_cap_uses_high_context_tier_342():
+    """Regression #342: _resolve_target priced a direct route's blended
+    cap rate from the base prompt/completion rates, ignoring the
+    high-context tier that rates_for_prompt_tokens / maximum_charge
+    apply above 272k tokens. A large prompt whose conservative bound
+    crosses the threshold must report the tier blend ($0.475/Mtok for
+    gpt-6-luna, not $0.30) so REVIEW_MAX_BLENDED_RATE cannot be bypassed
+    for exactly the largest prompts."""
+    from engine import providers
+
+    route = Route(
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        api_key="k",
+        models=("gpt-6-luna",),
+    )
+    messages = [{"role": "user", "content": "x" * 300_000}]
+    bounds = providers.direct_cost_bounds(
+        "openai", "https://api.openai.com/v1", "gpt-6-luna", messages
+    )
+    assert bounds.max_prompt_tokens > bounds.high_context_threshold
+    model, slug, rate = client_mod._resolve_target(route, messages, budget=object())
+    assert (model, slug) == ("gpt-6-luna", "openai")
+    prompt_rate, completion_rate = bounds.rates_for_prompt_tokens(
+        bounds.max_prompt_tokens
+    )
+    assert rate == pytest.approx(float((prompt_rate + completion_rate) / 2))
+    assert rate > 3e-7  # base blend would have been exactly $0.30/Mtok
+
+    # Small prompts stay on the base rates (unchanged behavior).
+    small = [{"role": "user", "content": "hi"}]
+    small_bounds = providers.direct_cost_bounds(
+        "openai", "https://api.openai.com/v1", "gpt-6-luna", small
+    )
+    assert small_bounds.max_prompt_tokens <= small_bounds.high_context_threshold
+    _m, _s, small_rate = client_mod._resolve_target(route, small, budget=object())
+    assert small_rate == pytest.approx(3e-7)  # $0.30/Mtok base blend

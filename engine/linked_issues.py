@@ -555,14 +555,23 @@ def fetch_linked_issues(
     # every byte value would become a "requested" issue number and
     # silently fetch unrelated issues (#1722). It never means that --
     # mirrors the str outcome below (no numbers -> no context).
-    if isinstance(numbers, (bytes, bytearray)) or not numbers:
+    # A non-iterable container (int/None/object) previously escaped raw
+    # TypeError at the loop below (#1439): anything that cannot be
+    # iterated means no numbers -> no context. Keep accepting arbitrary
+    # iterables (generators, dict_keys, range, custom sequences), not
+    # just concrete collections (Pascal review).
+    if isinstance(numbers, (str, bytes, bytearray)) or not numbers:
+        return []
+    try:
+        iterator = iter(numbers)
+    except TypeError:
         return []
     # Input hygiene (#1251): only real positive ints, deduped in
     # order — bools (True == 1), floats and duplicates previously
     # passed straight through, triple-charging the total budget.
     seen: set[int] = set()
     cleaned: list[int] = []
-    for n in numbers:
+    for n in iterator:
         if isinstance(n, bool) or not isinstance(n, int) or n <= 0 or n in seen:
             continue
         seen.add(n)

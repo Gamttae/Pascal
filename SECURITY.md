@@ -51,6 +51,11 @@ Pascal is designed with strict trust boundaries. The key invariants (from
   queue wedge presents as a live run making zero progress
 - **Never two batch submissions for one review request** — the batch ledger
   claims each response-cache key once with an atomic `O_EXCL` create
+- **Reaction feedback memory is untrusted prompt context** — 👍/👎 counts come
+  from GitHub's aggregate summaries, which include the PR author and
+  sockpuppets on public repos, and carry a model-generated finding title. It
+  is advisory calibration only: it never changes routing, budgets, or the
+  precision gate, and operators must not treat it as a trusted signal
 
 ## Secrets & Configuration
 

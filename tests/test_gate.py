@@ -170,6 +170,44 @@ def test_apply_gate_filters_then_dedupes():
     assert out == [keep]
 
 
+def test_added_line_filter_computes_only_commented_paths_775(monkeypatch):
+    """Regression #775: changed_right_lines ran for every file in the
+    diff on every gate pass regardless of which paths comments target.
+    A comment on one file of a 50-file diff must parse only that
+    file's patch (duplicate entries for the path still union)."""
+    from engine import gate as gate_mod
+
+    calls: list[str] = []
+    real = gate_mod.changed_right_lines
+
+    def counting(patch):
+        calls.append(patch)
+        return real(patch)
+
+    monkeypatch.setattr(gate_mod, "changed_right_lines", counting)
+    files = [
+        {"path": f"f{i}.py", "patch": f"@@ -1 +1,2 @@\n+x{i}\n+y{i}"} for i in range(50)
+    ]
+    kept, rejected = filter_added_line_comments(
+        [_c(path="f7.py", line=1, title="anchored")], files
+    )
+    assert [c.path for c in kept] == ["f7.py"]
+    assert rejected == []
+    assert calls == [files[7]["patch"]]
+    # Duplicate entries for a targeted path still union their hunks.
+    dup_files = [
+        {"path": "a.py", "patch": "@@ -1 +1 @@\n+first"},
+        {"path": "a.py", "patch": "@@ -5 +5 @@\n+second"},
+        {"path": "b.py", "patch": "@@ -1 +1 @@\n+other"},
+    ]
+    calls.clear()
+    kept, rejected = filter_added_line_comments(
+        [_c(path="a.py", line=5, title="second entry")], dup_files
+    )
+    assert [c.line for c in kept] == [5]
+    assert calls == [dup_files[0]["patch"], dup_files[1]["patch"]]
+
+
 def test_added_line_filter_is_shared_and_rejects_unanchored_comments():
     files = [{"path": "src/a.py", "patch": "@@ -1,2 +1,3 @@\n context\n+added\n old"}]
     added = _c(path="src/a.py", line=2, title="on added line")

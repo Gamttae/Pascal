@@ -1414,17 +1414,20 @@ def test_reconcile_uses_claim_filename_not_internal_custom_id_424(
     monkeypatch.chdir(tmp_path)
     d = tmp_path / "data" / "batch"
     d.mkdir(parents=True)
+    # A real custom_id is the 40-hex cache key (#1296: cache.write raises
+    # for anything else), so the mismatched-stem claim keeps a valid key.
+    key = "f" * 40
     bad = d / "abc.json"
-    bad.write_text(json.dumps({"custom_id": "xyz", "batch_id": "b1", "created_at": 0}))
-    good = d / "xyz.json"
+    bad.write_text(json.dumps({"custom_id": key, "batch_id": "b1", "created_at": 0}))
+    good = d / f"{key}.json"
     good.write_text(
-        json.dumps({"custom_id": "xyz", "batch_id": "b-LEGIT", "created_at": 0})
+        json.dumps({"custom_id": key, "batch_id": "b-LEGIT", "created_at": 0})
     )
-    fake = _install(monkeypatch, [_completed("xyz", "ANSWER")])
-    assert batch.reconcile(OR, "k") == ["xyz"]
+    fake = _install(monkeypatch, [_completed(key, "ANSWER")])
+    assert batch.reconcile(OR, "k") == [key]
     assert bad.exists()
     assert not good.exists()
-    assert cache.read("xyz") == "ANSWER"
+    assert cache.read(key) == "ANSWER"
     assert fake.calls == [("GET", "/batches/b-LEGIT", None)]
 
 
@@ -1434,10 +1437,35 @@ def test_reconcile_mismatched_claim_is_skipped_without_polling_424(
     monkeypatch.chdir(tmp_path)
     d = tmp_path / "data" / "batch"
     d.mkdir(parents=True)
+    key = "f" * 40
     bad = d / "abc.json"
-    bad.write_text(json.dumps({"custom_id": "xyz", "batch_id": "b1", "created_at": 0}))
+    bad.write_text(json.dumps({"custom_id": key, "batch_id": "b1", "created_at": 0}))
     fake = _install(monkeypatch, [])
     assert batch.reconcile(OR, "k") == []
     assert bad.exists()
-    assert cache.read("xyz") is None
+    assert cache.read(key) is None
     assert fake.calls == []
+
+
+def test_reconcile_skips_claim_with_non_cache_key_stem_1296(tmp_path, monkeypatch):
+    """Regression #1296/#424 interaction: cache.write raises for a key
+    that is not the 40-hex sha1 shape, so a corrupt claim file whose stem
+    is not a cache key (matched by its own custom_id) must be skipped
+    instead of crashing the reconcile sweep for every later claim."""
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "data" / "batch"
+    d.mkdir(parents=True)
+    bad = d / "notakey.json"
+    bad.write_text(
+        json.dumps({"custom_id": "notakey", "batch_id": "b1", "created_at": 0})
+    )
+    key = "e" * 40
+    good = d / f"{key}.json"
+    good.write_text(
+        json.dumps({"custom_id": key, "batch_id": "b-GOOD", "created_at": 0})
+    )
+    fake = _install(monkeypatch, [_completed(key, "ANSWER")])
+    assert batch.reconcile(OR, "k") == [key]
+    assert bad.exists()
+    assert cache.read(key) == "ANSWER"
+    assert fake.calls == [("GET", "/batches/b-GOOD", None)]

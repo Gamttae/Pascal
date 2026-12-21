@@ -285,9 +285,30 @@ def test_fetch_diff_builds_expected_git_args():
         # Default surface probes for unborn HEAD first (#694); the
         # fake runner resolves it, so the diff itself is unchanged.
         ["git", "rev-parse", "--verify", "HEAD"],
-        ["git", "diff", "--submodule=short", "HEAD"],
-        ["git", "diff", "--submodule=short", "--staged"],
-        ["git", "diff", "--submodule=short", "main...HEAD"],
+        [
+            "git",
+            "diff",
+            "--submodule=short",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+        ],
+        [
+            "git",
+            "diff",
+            "--submodule=short",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--staged",
+        ],
+        [
+            "git",
+            "diff",
+            "--submodule=short",
+            "--no-ext-diff",
+            "--no-textconv",
+            "main...HEAD",
+        ],
     ]
 
 
@@ -310,7 +331,14 @@ def test_fetch_diff_unborn_head_diffs_against_empty_tree():
     assert calls == [
         ["git", "rev-parse", "--verify", "HEAD"],
         ["git", "hash-object", "-t", "tree", os.devnull],
-        ["git", "diff", "--submodule=short", cli._EMPTY_TREE_HASH],
+        [
+            "git",
+            "diff",
+            "--submodule=short",
+            "--no-ext-diff",
+            "--no-textconv",
+            cli._EMPTY_TREE_HASH,
+        ],
     ]
 
 
@@ -329,7 +357,14 @@ def test_fetch_diff_unborn_head_uses_sha256_empty_tree_from_probe():
         return _FakeResult(stdout=SAMPLE_DIFF)
 
     assert cli.fetch_diff(runner=runner) == SAMPLE_DIFF
-    assert calls[-1] == ["git", "diff", "--submodule=short", sha256_empty]
+    assert calls[-1] == [
+        "git",
+        "diff",
+        "--submodule=short",
+        "--no-ext-diff",
+        "--no-textconv",
+        sha256_empty,
+    ]
 
 
 def test_fetch_diff_unborn_head_probe_failure_falls_back_to_sha1():
@@ -345,7 +380,14 @@ def test_fetch_diff_unborn_head_probe_failure_falls_back_to_sha1():
         return _FakeResult(stdout=SAMPLE_DIFF)
 
     assert cli.fetch_diff(runner=runner) == SAMPLE_DIFF
-    assert calls[-1] == ["git", "diff", "--submodule=short", cli._EMPTY_TREE_HASH]
+    assert calls[-1] == [
+        "git",
+        "diff",
+        "--submodule=short",
+        "--no-ext-diff",
+        "--no-textconv",
+        cli._EMPTY_TREE_HASH,
+    ]
 
 
 def test_fetch_diff_unborn_head_real_sha256_repo(tmp_path):
@@ -382,7 +424,14 @@ def test_fetch_diff_existing_head_keeps_default_surface():
     assert cli.fetch_diff(runner=runner) == SAMPLE_DIFF
     assert calls == [
         ["git", "rev-parse", "--verify", "HEAD"],
-        ["git", "diff", "--submodule=short", "HEAD"],
+        [
+            "git",
+            "diff",
+            "--submodule=short",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+        ],
     ]
 
 
@@ -1808,3 +1857,42 @@ def test_fetch_diff_pins_submodule_short_against_diff_submodule_config(tmp_path)
     assert "sub/s.py" not in diff
     files = cli.parse_unified_diff(diff)
     assert all(f["filename"] == "sub" for f in files), files
+
+
+def test_fetch_diff_ignores_repo_textconv_and_ext_diff_drivers(tmp_path):
+    """Regression #1658: a repo-configured textconv driver transforms the
+    diff content into different line coordinates than the real file, so
+    --fix applying suggestions by line number corrupted the wrong line.
+    Every surface must pass --no-textconv and --no-ext-diff."""
+    import subprocess as _sp
+
+    def git(*args):
+        _sp.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        )
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "T")
+    # Textconv driver that prefixes a header line, shifting all line
+    # numbers by one in the transformed output.
+    git("config", "diff.upper.textconv", "sed 's/^/X:/'")
+    (tmp_path / ".gitattributes").write_text("*.txt diff=upper\n")
+    (tmp_path / "a.txt").write_text("first\nsecond\nthird\n")
+    git("add", ".gitattributes", "a.txt")
+    git("commit", "-qm", "init")
+    (tmp_path / "a.txt").write_text("first\nsecond-FIXED\nthird\n")
+
+    diff = cli.fetch_diff(cwd=str(tmp_path))
+    assert "second-FIXED" in diff
+    assert "X:" not in diff
+
+    # Ext-diff driver: configured but must never be invoked.
+    marker = tmp_path / "ext-diff-called"
+    driver = tmp_path / "extdiff.sh"
+    driver.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 0\n")
+    driver.chmod(0o755)
+    git("config", "diff.external", str(driver))
+    diff = cli.fetch_diff(cwd=str(tmp_path))
+    assert "second-FIXED" in diff
+    assert not marker.exists()

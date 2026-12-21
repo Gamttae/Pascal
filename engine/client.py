@@ -1943,6 +1943,11 @@ def chat(
                 not_sent_err = exc
                 continue
             raise
+        except SpendBreachError:
+            # #668: a committed breach is terminal and accounted for — it
+            # must not fall through to the next route (which would only be
+            # reclassified/refused from the breached ledger state).
+            raise
         except Exception as e:  # noqa: BLE001 — try the next route in the chain
             last_err = e
             logger.warning(

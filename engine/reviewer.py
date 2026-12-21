@@ -8,7 +8,7 @@ import math
 import re
 from dataclasses import replace
 
-from .budget import SpendAttemptUnsettled
+from .budget import SpendAttemptUnsettled, SpendBreachError
 from .client import chat
 from .config import Settings
 from .gate import (
@@ -779,6 +779,10 @@ def _apply_verification(
 
     try:
         text = chat(messages, settings, VERIFY_PROMPT_VERSION, budget=budget)
+    except (SpendAttemptUnsettled, SpendBreachError):
+        # Spend-integrity failures are terminal/deliberate state, never an
+        # ordinary verify failure (#337, #668): let the worker map them.
+        raise
     except Exception:
         return fail("verify chat failed")
     if "[" not in text:
@@ -1053,7 +1057,9 @@ def review_pr_experts(pr: dict, settings: Settings, *, budget=None) -> list[Comm
                 for c in (to_comment(f) for f in findings)
                 if c is not None
             ]
-        except SpendAttemptUnsettled:
+        except (SpendAttemptUnsettled, SpendBreachError):
+            # Spend-integrity failures must not be swallowed as an ordinary
+            # failed specialist pass (#337, #668).
             raise
         except Exception as exc:  # noqa: BLE001 — one specialist down ≠ review down
             logger.warning("expert pass %s failed (%s)", category, type(exc).__name__)

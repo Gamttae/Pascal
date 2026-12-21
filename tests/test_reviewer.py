@@ -372,6 +372,53 @@ def test_review_pr_experts_all_failures_propagate(monkeypatch):
         reviewer.review_pr(_expert_pr(), _settings(pass_mode="experts"))
 
 
+def test_verify_re_raises_spend_breach_668(monkeypatch):
+    """Regression #668: _apply_verification caught every Exception from
+    the verify chat, including the terminal SpendBreachError committed
+    by settlement, and treated it as an ordinary verify failure — the
+    breach never reached the worker's blocked mapping."""
+    from engine.budget import SpendBreachError
+
+    calls = {"n": 0}
+
+    def fake_chat(messages, settings, prompt_version, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _finding(10, "bug", 0.9)
+        raise SpendBreachError("settlement committed a breach")
+
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    pr = _pr()
+    with pytest.raises(SpendBreachError):
+        reviewer.review_pr(pr, _settings(verify=True), budget=object())
+    assert calls["n"] == 2
+    assert not pr.get("verify_failed")
+
+
+@pytest.mark.parametrize("fail_on", [1, 3])
+def test_experts_re_raises_spend_breach_668(monkeypatch, fail_on):
+    """Regression #668: review_pr_experts only re-raised
+    SpendAttemptUnsettled around specialist passes; SpendBreachError
+    was swallowed as a failed pass (leaking findings when the last pass
+    breached, or returning unverified results below quorum)."""
+    from engine.budget import SpendBreachError
+
+    calls = {"n": 0}
+
+    def fake_chat(messages, settings, prompt_version, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == fail_on:
+            raise SpendBreachError("settlement committed a breach")
+        return "[]"
+
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    with pytest.raises(SpendBreachError):
+        reviewer.review_pr_experts(
+            _expert_pr(), _settings(pass_mode="experts", verify=False)
+        )
+    assert calls["n"] == fail_on
+
+
 def test_review_pr_experts_degenerate_categories_raise_clear_error(monkeypatch):
     import pytest
 

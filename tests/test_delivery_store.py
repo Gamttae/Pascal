@@ -7142,3 +7142,23 @@ def test_posted_readers_order_by_post_time_not_creation_time_400(tmp_path):
     assert store.previous_review_result(
         "owner/repo", 17, exclude_head_sha="c" * 40
     ) == {"head_sha": "b" * 40, "result": {"comments": [{"body": "from B"}]}}
+
+
+def test_connect_enables_full_synchronous_durability_1324(tmp_path):
+    """Regression #1324: writable connections left PRAGMA synchronous at
+    SQLite's WAL default NORMAL (1), which can lose the last committed
+    reservation/settlement/dedupe rows on OS/power loss. _connect() must
+    pin synchronous=FULL (2) on every writable connection, not only the
+    init connection."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    conn = store._connect()
+    try:
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        second = store._connect()
+        try:
+            assert second.execute("PRAGMA synchronous").fetchone()[0] == 2
+        finally:
+            second.close()
+    finally:
+        conn.close()

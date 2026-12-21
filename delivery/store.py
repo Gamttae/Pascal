@@ -1943,6 +1943,14 @@ class DeliveryStore:
         conn.text_factory = lambda raw: raw.decode("utf-8", "replace")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=10000")
+        if not self.read_only:
+            # #1324: WAL's default synchronous=NORMAL is crash-safe but
+            # not power-loss durable — the last committed reservation/
+            # settlement/dedupe rows could vanish on a host power cut,
+            # reopening the double-bill / duplicate-POST windows the
+            # ledger exists to close. FULL fsyncs the WAL per commit on
+            # this queue-driven, far-from-fsync-bound workload.
+            conn.execute("PRAGMA synchronous=FULL")
         return conn
 
     def _ensure_writable(self):

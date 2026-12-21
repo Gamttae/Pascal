@@ -1436,6 +1436,41 @@ def test_readme_prerequisites_list_all_required_permissions():
         assert permission in prereq, permission
 
 
+def test_env_example_and_landing_page_list_all_app_permissions():
+    """Regression #765: the .env.example GitHub App credentials comment and
+    the landing page quick-start line only mentioned Pull requests and
+    Contents, omitting Commit statuses (pascal/review status) and Issues
+    (@pascal replies) that the README's permission list requires. An
+    operator following either list creates an under-permissioned App."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    env_lines = (root / ".env.example").read_text().splitlines()
+    start = next(
+        i for i, line in enumerate(env_lines) if "GitHub App credentials" in line
+    )
+    env_block = "\n".join(env_lines[start : start + 6])
+    for permission in (
+        "Pull requests",
+        "Contents",
+        "Commit statuses",
+        "Issues",
+        "Webhooks",
+    ):
+        assert permission in env_block, permission
+
+    landing = (root / "index.html").read_text()
+    line = next(line for line in landing.splitlines() if "GitHub App with" in line)
+    for permission in (
+        "Pull requests",
+        "Contents",
+        "Commit statuses",
+        "Issues",
+        "Webhooks",
+    ):
+        assert permission in line, permission
+
+
 def test_readme_local_model_prerequisite_uses_model_port_not_webhook_port():
     """Regression #2061: the Quick Start Prerequisites line told
     operators to run the local model on localhost:8765 — the webhook

@@ -6973,6 +6973,30 @@ def test_valid_spend_attempt_rejects_unhashable_limit_parameter():
     )
 
 
+@pytest.mark.parametrize(
+    "overrides, actual_usd, expected",
+    [
+        ({"prompt_tokens": 1001}, "0.0005", False),  # prompt > max_prompt
+        ({"completion_tokens": 101}, "0.0005", False),  # completion > max
+        ({}, "0.0006", False),  # reported detail cost != settled actual
+        ({"prompt_tokens": 1000, "completion_tokens": 100}, "0.0005", True),
+    ],
+)
+def test_valid_spend_attempt_rejects_bound_and_cost_mismatch_780(
+    overrides, actual_usd, expected
+):
+    """Regression #780: the attestation's bound and cost conjuncts
+    (prompt_tokens <= max_prompt_tokens, completion_tokens <=
+    max_completion_tokens, reported == actual) are each load-bearing.
+    Mutation-verified: deleting any one of the three conjuncts flips
+    its case from False to True."""
+    from delivery.worker import _valid_spend_attempt
+
+    attempt = _valid_attempt_details(**overrides)
+    attempt["actual_usd"] = actual_usd
+    assert _valid_spend_attempt(attempt) is expected
+
+
 def test_valid_spend_attempt_rejects_non_dict_details():
     """Regression #699: non-dict details crashed with AttributeError
     instead of returning False."""

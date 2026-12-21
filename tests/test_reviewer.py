@@ -367,6 +367,95 @@ def test_review_pr_experts_below_quorum_success_propagates_failure(monkeypatch):
         reviewer.review_pr(_expert_pr(), _settings(pass_mode="experts"))
 
 
+def test_review_pr_experts_garbage_output_is_a_failed_pass_406(monkeypatch):
+    """Regression #406: an expert pass returning unparseable prose was
+    counted as a successful pass, letting a below-quorum review return a
+    false-clean []. Garbage must count as that pass failing, so quorum
+    logic propagates the failure (reproduction: 2 categories, one valid
+    finding + one 'not json at all')."""
+    import pytest
+
+    def fake_chat(messages, settings, prompt_version, **kwargs):
+        system = messages[0]["content"]
+        if "specializing in CORRECTNESS" in system:
+            return _finding(10, "lone finding", 0.9)
+        return "not json at all"
+
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    settings = _settings(
+        pass_mode="experts", expert_categories=("correctness", "security")
+    )
+    with pytest.raises(ValueError, match="unparseable"):
+        reviewer.review_pr_experts(_expert_pr(), settings)
+
+
+def test_review_pr_experts_garbage_above_quorum_does_not_sink_review_406(monkeypatch):
+    """#406 control: when two other experts meet the agreement quorum, a
+    third expert's garbage output is just its pass failing and the
+    agreed finding still posts."""
+
+    def fake_chat(messages, settings, prompt_version, **kwargs):
+        system = messages[0]["content"]
+        if "specializing in CORRECTNESS" in system:
+            return _finding(10, "same bug", 0.9)
+        if "specializing in SECURITY" in system:
+            return _finding(10, "same bug", 0.85)
+        return "not json at all"
+
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    out = reviewer.review_pr_experts(
+        _expert_pr(),
+        _settings(
+            pass_mode="experts",
+            expert_categories=("correctness", "security", "performance"),
+        ),
+    )
+    assert [(c.title, c.expert_origin) for c in out] == [("same bug", "correctness")]
+
+
+def test_review_pr_experts_parseable_empty_and_envelope_count_as_success_406(
+    monkeypatch,
+):
+    """#406 boundary: parseable '[]' and a valid v15 envelope with an
+    empty findings list are clean passes (quorum met), unlike garbage."""
+
+    def fake_chat(messages, settings, prompt_version, **kwargs):
+        system = messages[0]["content"]
+        if "specializing in CORRECTNESS" in system:
+            return "[]"
+        return '{"summary": "clean", "findings": []}'
+
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    settings = _settings(
+        pass_mode="experts", expert_categories=("correctness", "security")
+    )
+    assert reviewer.review_pr_experts(_expert_pr(), settings) == []
+
+
+def test_review_pr_experts_scalar_bracket_prose_is_a_failed_pass_406(monkeypatch):
+    """Regression #406 review: bracketed scalars in prose ("upstream
+    timeout [500]", "lines [10, 20]") parsed as a JSON list and counted
+    as a clean findings pass — the exact false-clean this PR fixes.
+    Only finding-shaped lists (dict items) and envelopes carrying a
+    findings list may count as a parsed pass."""
+
+    def fake_chat(messages, settings, prompt_version, **kwargs):
+        system = messages[0]["content"]
+        if "specializing in CORRECTNESS" in system:
+            return "upstream timeout [500]"
+        return '{"summary": "clean"}'
+
+    monkeypatch.setattr(reviewer, "chat", fake_chat)
+    settings = _settings(
+        pass_mode="experts", expert_categories=("correctness", "security")
+    )
+    assert reviewer._has_parseable_expert_output("issues at lines [10, 20]") is False
+    assert reviewer._has_parseable_expert_output('{"summary": "clean"}') is False
+    assert reviewer._has_parseable_expert_output("[]") is True
+    with __import__("pytest").raises(ValueError, match="unparseable"):
+        reviewer.review_pr_experts(_expert_pr(), settings)
+
+
 def test_review_pr_experts_all_failures_propagate(monkeypatch):
     from delivery.store import BudgetExceeded
 

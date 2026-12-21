@@ -7097,3 +7097,48 @@ def test_mark_review_posted_rejects_review_id_beyond_int64(tmp_path):
     assert store.get_review_result(job.job_id)["state"] == "ready"
     # The int64 ceiling itself remains accepted.
     assert store.mark_review_posted(job.job_id, "marker-x", 2**63 - 1) is True
+
+
+def test_posted_readers_order_by_post_time_not_creation_time_400(tmp_path):
+    """Regression #400: latest_review_comments / previous_review_result
+    ordered posted rows by created_at (when the result was saved), not by
+    updated_at (when it was actually posted). When two heads' posting
+    order inverts creation order, the readers returned the review users
+    did NOT see last. They now order by updated_at DESC with created_at
+    as tiebreak (and guard corrupt updated_at like created_at, #2040)."""
+    path = tmp_path / "delivery.sqlite3"
+    store = DeliveryStore(path)
+    # A created first (t=1000) but posted last (t=3000); B created later
+    # (t=2000) and posted earlier (t=2000).
+    job_a = _enqueue(store, delivery_id="d-a", digest="b" * 64, head_sha="a" * 40)
+    job_b = _enqueue(store, delivery_id="d-b", digest="c" * 64, head_sha="b" * 40)
+    _save_posted(store, job_a, "marker-a", {"comments": [{"body": "from A"}]})
+    _save_posted(store, job_b, "marker-b", {"comments": [{"body": "from B"}]})
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE review_results SET created_at = 1000, updated_at = 3000 "
+            "WHERE job_id = ?",
+            (job_a.job_id,),
+        )
+        conn.execute(
+            "UPDATE review_results SET created_at = 2000, updated_at = 2000 "
+            "WHERE job_id = ?",
+            (job_b.job_id,),
+        )
+        conn.commit()
+    assert store.latest_review_comments("owner/repo", 17) == [{"body": "from A"}]
+    prior = store.previous_review_result("owner/repo", 17, exclude_head_sha="c" * 40)
+    assert prior == {"head_sha": "a" * 40, "result": {"comments": [{"body": "from A"}]}}
+
+    # A corrupt updated_at must not win the ORDER BY updated_at; the
+    # valid row B is returned instead.
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE review_results SET updated_at = 'zzz-corrupt' WHERE job_id = ?",
+            (job_a.job_id,),
+        )
+        conn.commit()
+    assert store.latest_review_comments("owner/repo", 17) == [{"body": "from B"}]
+    assert store.previous_review_result(
+        "owner/repo", 17, exclude_head_sha="c" * 40
+    ) == {"head_sha": "b" * 40, "result": {"comments": [{"body": "from B"}]}}

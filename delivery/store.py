@@ -4508,9 +4508,14 @@ class DeliveryStore:
                 "SELECT r.result_json FROM review_results r "
                 "JOIN review_jobs j ON j.job_id = r.job_id "
                 "WHERE j.repo = ? AND j.number = ? AND r.state = 'posted' "
+                # #400: posted rows order by updated_at (the posting
+                # time set by mark_review_posted), not created_at (when
+                # the result was saved); created_at is the tiebreak.
+                "AND typeof(r.updated_at) IN ('integer', 'real') "
+                "AND r.updated_at > -9e999 AND r.updated_at < 9e999 "
                 "AND typeof(r.created_at) IN ('integer', 'real') "
                 "AND r.created_at > -9e999 AND r.created_at < 9e999 "
-                "ORDER BY r.created_at DESC LIMIT 1",
+                "ORDER BY r.updated_at DESC, r.created_at DESC LIMIT 1",
                 (repo, number),
             ).fetchone()
         if row is None:
@@ -4820,9 +4825,13 @@ class DeliveryStore:
                 "JOIN review_jobs j ON j.job_id = r.job_id "
                 "WHERE j.repo = ? AND j.number = ? AND LOWER(j.head_sha) != ? "
                 "AND r.state = 'posted' "
+                # #400: newest POSTED, same ordering/guards as
+                # latest_review_comments.
+                "AND typeof(r.updated_at) IN ('integer', 'real') "
+                "AND r.updated_at > -9e999 AND r.updated_at < 9e999 "
                 "AND typeof(r.created_at) IN ('integer', 'real') "
                 "AND r.created_at > -9e999 AND r.created_at < 9e999 "
-                "ORDER BY r.created_at DESC LIMIT 1",
+                "ORDER BY r.updated_at DESC, r.created_at DESC LIMIT 1",
                 (repo, number, exclude_head_sha),
             ).fetchone()
         if row is None:

@@ -535,6 +535,12 @@ class GitLabClient:
             raise ValueError(
                 "review event must be COMMENT, APPROVE, or REQUEST_CHANGES"
             )
+        # #302: mirror the GitHub container guard. Without it `None`
+        # fell through `if comments:` and posted a marker-only review
+        # the worker marked posted (findings silently lost), while
+        # non-iterables escaped as TypeError/AttributeError.
+        if not isinstance(comments, list):
+            raise ValueError("comments must be a list")
         # Zero inline comments is a legitimate summary-only review (e.g.
         # every diff degraded to an empty patch): the summary note alone
         # carries the idempotency marker, so post it regardless. GitLab

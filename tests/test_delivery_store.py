@@ -2394,6 +2394,46 @@ def test_unbound_legacy_budget_cannot_reserve_on_benchmark_cap(tmp_path):
     assert migrated.spend_state(job.job_id)["reserved_usd"] == "0"
 
 
+def test_shared_cap_cannot_be_bound_after_review_spend_268(tmp_path):
+    """Regression #268: unlike the benchmark branch, spend_cap_id could
+    be bound for the first time after attempts already existed,
+    retroactively rewriting spend attribution to the shared cap."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    store.register_spend_cap("cap-1", "5.00")
+    job = _enqueue(store)
+    store.set_review_budget(job.job_id, "5.00")
+    assert store.reserve_attempt(job.job_id, "attempt-1", "0.10") is True
+    assert store.settle_attempt(job.job_id, "attempt-1", "0.05", details={}) is True
+    with pytest.raises(SpendSettlementConflict, match="after review spend"):
+        store.set_review_budget(job.job_id, "5.00", spend_cap_id="cap-1")
+    conn = store._connect()
+    try:
+        row = conn.execute(
+            "SELECT cap_id FROM review_spend_caps WHERE job_id = ?", (job.job_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is None
+
+    # Binding before any spend is still allowed.
+    fresh = _enqueue(
+        store,
+        delivery_id="d-cap-fresh",
+        digest="a" * 63 + "b",
+        number=18,
+        head_sha="c" * 40,
+    )
+    assert store.set_review_budget(fresh.job_id, "5.00", spend_cap_id="cap-1") is True
+    conn = store._connect()
+    try:
+        row = conn.execute(
+            "SELECT cap_id FROM review_spend_caps WHERE job_id = ?", (fresh.job_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row == ("cap-1",)
+
+
 def test_only_proven_unsent_attempt_can_release_reservation(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     job = _enqueue(store)

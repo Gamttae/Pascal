@@ -552,9 +552,15 @@ CREATE TABLE IF NOT EXISTS review_jobs (
     -- the spawn time; a retired incarnation keeps the time it was
     -- superseded. Rows with a value live outside the per-head unique
     -- tuple, so a spawn can never collide with the row it replaces.
-    received_at     REAL,
-    UNIQUE (repo, number, head_sha, prompt_version, pass_mode)
+    received_at     REAL
 );
+-- #2272: the per-head uniqueness is the #2101 PARTIAL index (delivery
+-- rows only), created here so a fresh database never enters the
+-- #2101 rebuild migration. Spawn rows carry received_at and live
+-- outside the tuple; delivery rows (received_at IS NULL) still dedupe.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_review_jobs_head
+    ON review_jobs(repo, number, head_sha, prompt_version, pass_mode)
+    WHERE received_at IS NULL;
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
     delivery_id    TEXT PRIMARY KEY,
     payload_sha256 TEXT NOT NULL,
@@ -765,6 +771,21 @@ def _rescue_indexed_columns(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(pascal_commands)")}
     if columns and "processed_at" not in columns:
         conn.execute("ALTER TABLE pascal_commands ADD COLUMN processed_at REAL")
+    # #2272: _SCHEMA's partial per-head index over (repo, number,
+    # head_sha, prompt_version, pass_mode) references these columns;
+    # add any legacy-missing ones before the schema runs. SQLite fills
+    # existing rows with the DEFAULT when adding a NOT NULL column, so
+    # pass_mode='single' (matching the #969 ALTER) cannot fail on a
+    # populated legacy table; received_at stays NULL for legacy
+    # live-incarnation rows.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(review_jobs)")}
+    if columns and "pass_mode" not in columns:
+        conn.execute(
+            "ALTER TABLE review_jobs "
+            "ADD COLUMN pass_mode TEXT NOT NULL DEFAULT 'single'"
+        )
+    if columns and "received_at" not in columns:
+        conn.execute("ALTER TABLE review_jobs ADD COLUMN received_at REAL")
 
 
 def _marker_text(marker) -> str:
@@ -1703,11 +1724,24 @@ class DeliveryStore:
         # per-head dedup guarantee moves to idx_review_jobs_head.
         with closing(self._connect()) as conn:
             columns = [row[1] for row in conn.execute("PRAGMA table_info(review_jobs)")]
-            has_partial = any(
-                row[1] == "idx_review_jobs_head"
-                for row in conn.execute("PRAGMA index_list(review_jobs)")
+            index_rows = list(conn.execute("PRAGMA index_list(review_jobs)"))
+            has_partial = any(row[1] == "idx_review_jobs_head" for row in index_rows)
+            # #2272: _SCHEMA creates the partial index before this
+            # migration runs, so its presence alone no longer proves the
+            # table was rebuilt. A legacy table-level 5-col UNIQUE still
+            # blocks spawn rows and must be rebuilt away.
+            has_table_unique = any(
+                row[3] == "u"
+                and [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM pragma_index_info(?)", (row[1],)
+                    )
+                ]
+                == ["repo", "number", "head_sha", "prompt_version", "pass_mode"]
+                for row in index_rows
             )
-            if columns and not has_partial:
+            if columns and (not has_partial or has_table_unique):
                 # The 5-col UNIQUE predicates below are replaced by the
                 # partial index, so none of them may be replayed.
                 index_sql = [

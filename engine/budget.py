@@ -190,6 +190,7 @@ class ReviewBudget:
     def cached_response(self) -> str | None:
         """Recover a durably settled answer or fail closed on an open attempt."""
         attempts = self.ledger.spend_attempts(self.job_id)
+        invalid_settled: SpendAttemptUnsettled | None = None
         for attempt in reversed(attempts):
             # Shape-check persisted details (#864): the store
             # sanitizes non-dict rows to {} on read (#1042), but a
@@ -223,10 +224,18 @@ class ReviewBudget:
                     content, str
                 ):
                     return content
-                raise SpendAttemptUnsettled(
-                    "settled attempt lacks verified serving attestation",
-                    recoverable=False,
-                )
+                # #687: an invalid settlement may belong to a different
+                # request in a shared job budget (verify pass, another
+                # batch/expert). Remember the refusal but keep scanning;
+                # an older valid attested answer is still reusable.
+                if invalid_settled is None:
+                    invalid_settled = SpendAttemptUnsettled(
+                        "settled attempt lacks verified serving attestation",
+                        recoverable=False,
+                    )
+                continue
+        if invalid_settled is not None:
+            raise invalid_settled
         return None
 
     def for_batch(self, num_batches: int) -> "ReviewBudget":

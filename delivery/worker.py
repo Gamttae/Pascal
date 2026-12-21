@@ -219,6 +219,11 @@ _CONTEXT_MAX_TOTAL_CHARS = 262144
 # the burst now runs in parallel under this deadline.
 _CONTEXT_FETCH_DEADLINE_S = 15.0
 _CONTEXT_FETCH_WORKERS = 5
+# Overall wall-clock bound for linked-repo code-search fan-out (#221):
+# 10 changed symbols x N linked repos ran sequentially with no deadline
+# (up to ~300s of pre-review waits). Best-effort context must never
+# dominate review latency; check the deadline before every search call.
+_CROSS_REPO_FETCH_DEADLINE_S = 15.0
 # How often a configured retention sweep may run (#455): the deletes
 # are cheap indexed scans, but there is no reason to take the write
 # lock more than hourly.
@@ -3278,11 +3283,12 @@ class DeliveryWorker:
             return []
         entries: list[dict] = []
         budget = 4000
+        deadline = time.monotonic() + _CROSS_REPO_FETCH_DEADLINE_S
         for symbol in _changed_symbols(files):
             if len(symbol) > _MAX_CHANGED_SYMBOL_LEN:
                 continue
             for linked_repo in config.linked_repos:
-                if budget <= 0:
+                if budget <= 0 or time.monotonic() >= deadline:
                     return entries
                 try:
                     hits = search_code(linked_repo, symbol, claim.installation_id)

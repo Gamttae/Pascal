@@ -1999,3 +1999,28 @@ def test_head_healthz_returns_200_headers_without_body(tmp_path):
         assert other.status == 404 and other_body == b""
     finally:
         server.server_close()
+
+
+def test_main_out_of_range_port_keeps_accurate_message_1310(tmp_path, monkeypatch):
+    """Regression #1310: GITHUB_WEBHOOK_PORT=70000 exited with 'must be
+    an integer', discarding _env_port's 'must be in 1..65535, got 70000'.
+    Non-integers keep the integer message."""
+    import pytest
+
+    import delivery.server as server_module
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret-for-main")
+    monkeypatch.setenv("REVIEW_DELIVERY_DB", str(tmp_path / "delivery.sqlite3"))
+    monkeypatch.setattr(server_module, "load_dotenv", lambda: None)
+    monkeypatch.setattr(server_module, "configure_logging", lambda log_to=None: None)
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_PORT", "70000")
+    with pytest.raises(SystemExit) as excinfo:
+        server_module.main()
+    message = str(excinfo.value)
+    assert "1..65535" in message and "70000" in message, message
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_PORT", "not-a-port")
+    with pytest.raises(SystemExit) as excinfo:
+        server_module.main()
+    assert str(excinfo.value) == "GITHUB_WEBHOOK_PORT must be an integer"

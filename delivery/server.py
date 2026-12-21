@@ -781,33 +781,41 @@ def create_server(
             except (UnicodeEncodeError, TypeError):
                 return False
 
+        def _healthz_payload(self) -> dict:
+            """The /healthz body shared by GET and HEAD.
+
+            #674: the unauthenticated probe used by Docker
+            HEALTHCHECK/entrypoint/monitors must expose worker liveness
+            so a dead worker is visible outside the secret-protected
+            /api/status payload. A ledger read failure must not drop
+            the health response.
+            """
+            try:
+                liveness = store.worker_liveness()
+            except Exception:
+                logger.exception("/healthz liveness read failed")
+                liveness = {
+                    "worker_alive": False,
+                    "worker_last_seen_at": None,
+                    "worker_last_seen_age_s": None,
+                }
+            return {"status": "ok", **liveness}
+
         def do_HEAD(self) -> None:
             # #418: external HEAD health monitors must see 200 for
-            # /healthz; headers only, same Content-Length as GET.
+            # /healthz; headers only, and the advertised Content-Length
+            # must be the one GET answers with (#2856: HEAD used to
+            # advertise the pre-liveness body length).
             parsed = urlparse(self.path)
             if parsed.path == "/healthz":
-                self._send(200, {"status": "ok"}, head_only=True)
+                self._send(200, self._healthz_payload(), head_only=True)
             else:
                 self._send(404, {"status": "not_found"}, head_only=True)
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path == "/healthz":
-                # #674: the unauthenticated probe used by Docker
-                # HEALTHCHECK/entrypoint/monitors must expose worker
-                # liveness so a dead worker is visible outside the
-                # secret-protected /api/status payload. A ledger read
-                # failure must not drop the health response.
-                try:
-                    liveness = store.worker_liveness()
-                except Exception:
-                    logger.exception("/healthz liveness read failed")
-                    liveness = {
-                        "worker_alive": False,
-                        "worker_last_seen_at": None,
-                        "worker_last_seen_age_s": None,
-                    }
-                self._send(200, {"status": "ok", **liveness})
+                self._send(200, self._healthz_payload())
             elif parsed.path == "/":
                 self._send_html(200, DASHBOARD_HTML)
             elif parsed.path in ("/api/status", "/api/history"):

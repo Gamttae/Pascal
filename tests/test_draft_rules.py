@@ -383,6 +383,42 @@ def test_draft_rules_survive_lone_surrogates(tmp_path):
     assert "bad" in text and "a" in text
 
 
+def test_draft_rules_cli_preserves_existing_hand_edited_draft_unless_force_208(
+    tmp_path, capsys
+):
+    """Regression #208: re-running draft_rules unconditionally overwrote
+    a draft a human had edited. Existing files are skipped by default
+    (with a notice) and only --force overwrites them."""
+    db_path = _seed(tmp_path)
+    out_dir = tmp_path / "drafts"
+    base = [
+        "--db",
+        str(db_path),
+        "--repo",
+        "owner/repo",
+        "--out-dir",
+        str(out_dir),
+    ]
+    assert draft_rules.main(base) == 0
+    files = list(out_dir.glob("*.md"))
+    assert len(files) == 1
+    hand_edited = '--- paths: ["src/a.py"] ---\n# my careful edit\n'
+    files[0].write_text(hand_edited, encoding="utf-8")
+    capsys.readouterr()
+
+    assert draft_rules.main(base) == 0
+    captured = capsys.readouterr()
+    assert files[0].read_text(encoding="utf-8") == hand_edited
+    assert "skipped" in captured.err and "--force" in captured.err
+    assert "wrote 0 draft rule(s)" in captured.err
+
+    assert draft_rules.main(base + ["--force"]) == 0
+    regenerated = files[0].read_text(encoding="utf-8")
+    assert regenerated != hand_edited
+    assert "Never auto-enabled" in regenerated
+    assert "wrote 1 draft rule(s)" in capsys.readouterr().err
+
+
 def test_draft_rules_refuses_same_run_slug_collision_and_uses_long_digest_1430(
     tmp_path, capsys, monkeypatch
 ):

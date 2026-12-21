@@ -1992,10 +1992,17 @@ class DeliveryWorker:
         # the old row retires out of the unique key untouched and the
         # new incarnation reviews under its own job id/budget. A clean
         # posted head stays deduped (#1794 marker collision).
+        # #649: bind the replay identity to the head this attempt
+        # observed. The drain is at-least-once, so a retry after a crash
+        # before mark_command_processed re-runs with a fresh head; a
+        # command-only delivery_id/hash returned the stale prior job and
+        # silently dropped the moved head. Same-head replay still hits
+        # the duplicate short-circuit.
+        replay_delivery = f"command:{command['command_id']}:{head['sha']}"
         self.store.enqueue_review(
-            delivery_id=f"command:{command['command_id']}",
+            delivery_id=replay_delivery,
             payload_sha256=hashlib.sha256(
-                command["command_id"].encode("utf-8")
+                f"{command['command_id']}:{head['sha']}".encode("utf-8")
             ).hexdigest(),
             repo=command["repo"],
             number=command["number"],

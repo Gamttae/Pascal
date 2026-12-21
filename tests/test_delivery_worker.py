@@ -8232,6 +8232,61 @@ def test_review_command_resurrects_blocked_no_result_head(tmp_path):
     assert worker._current_pr(claim)["head"]["sha"] == "a" * 40
 
 
+def test_command_retry_at_new_head_enqueues_moved_head_649(tmp_path):
+    """Regression #649: the drain is at-least-once; a crash before
+    mark_command_processed retries the command. With the replay
+    delivery_id/payload hash bound only to command_id, enqueue_review
+    returned the stale prior job and the new head was never queued.
+    Same-head replay must still dedupe."""
+    import sqlite3
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    store.record_command(
+        repo="owner/repo",
+        number=17,
+        installation_id=3,
+        command="review",
+        actor="alice",
+    )
+    command = store.pending_commands()[0]
+    github = FakeGitHub("a" * 40)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+    )
+    worker._handle_command(command)
+    # Same-head replay (crash retry at the same head) still dedupes.
+    worker._handle_command(command)
+    conn = sqlite3.connect(store.path)
+    try:
+        heads = [
+            row[0]
+            for row in conn.execute(
+                "SELECT head_sha FROM review_jobs ORDER BY created_at, head_sha"
+            )
+        ]
+    finally:
+        conn.close()
+    assert heads == ["a" * 40]
+    # Head moved before the retry: the new head must be enqueued too.
+    github.head_sha = "b" * 40
+    worker._handle_command(command)
+    conn = sqlite3.connect(store.path)
+    try:
+        heads = [
+            row[0]
+            for row in conn.execute(
+                "SELECT head_sha FROM review_jobs ORDER BY head_sha"
+            )
+        ]
+    finally:
+        conn.close()
+    assert heads == ["a" * 40, "b" * 40]
+
+
 def test_review_command_with_non_bool_draft_is_dropped(tmp_path):
     """#1747 (Pascal review): draft=1 (int, == True) must be
     rejected by identity, not equality — no doomed job enqueued."""

@@ -112,6 +112,26 @@ def test_blended_rate_unpriced_returns_none(pricing):
     assert providers.blended_rate(pricing) is None
 
 
+@pytest.mark.parametrize(
+    "pricing",
+    [
+        {"prompt": "-0.001", "completion": "-0.001"},
+        {"prompt": "-0.001", "completion": "0.001"},
+        {"prompt": "0.001", "completion": "-0.001"},
+        {"prompt": True, "completion": True},
+        {"prompt": True, "completion": "0.001"},
+        {"prompt": "0.001", "completion": False},
+    ],
+)
+def test_blended_rate_rejects_negative_and_bool_prices_177(pricing):
+    """Regression #177: negative catalog prices must not produce a negative
+    blended rate (they would win cheapest selection and pass any cap), and
+    JSON booleans must not coerce via float(True)==1.0. Both are unusable
+    pricing → None. Mutation-verified: without the <0 / bool guards the
+    negative rows return a negative rate and bool rows return 1.0."""
+    assert providers.blended_rate(pricing) is None
+
+
 @pytest.mark.parametrize("rate", ["NaN", "Infinity", "-Infinity", 10**400])
 def test_blended_rate_rejects_non_finite_and_overflow(rate):
     """NaN compares false against everything, so a NaN-priced candidate

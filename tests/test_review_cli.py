@@ -1117,6 +1117,21 @@ def test_run_check_command_malformed_command_is_clean_error():
     assert "invalid check command" in output
 
 
+def test_run_check_command_empty_or_whitespace_is_clean_error_574(monkeypatch):
+    """Regression #574: empty/whitespace check commands (reachable via
+    --fix --check-command "   ") must return (2, "empty check command")
+    without attempting Popen. Mutation-verified: deleting the
+    ``if not argv`` guard makes Popen([]) raise IndexError."""
+    import subprocess as _sp
+
+    def _popen_should_not_run(*args, **kwargs):
+        raise AssertionError("Popen must not be called for an empty command")
+
+    monkeypatch.setattr(_sp, "Popen", _popen_should_not_run)
+    for raw in ("", "   ", "\t\n"):
+        assert cli._run_check_command(raw) == (2, "empty check command")
+
+
 @pytest.mark.skipif(
     __import__("os").name == "nt",
     reason="POSIX-only check primitives (killpg/SIGKILL); shlex mangles spaced exe",

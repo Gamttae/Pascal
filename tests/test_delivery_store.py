@@ -4294,6 +4294,26 @@ def test_claim_next_rejects_non_list_dead_lettered_up_front(tmp_path):
     assert [d.job_id for d in out] == [job.job_id]
 
 
+def test_spend_cap_state_validates_cap_id_like_siblings(tmp_path):
+    """Regression #677: spend_cap_state took any cap_id straight into
+    sqlite (or raised KeyError for non-str via #854), while its siblings
+    register_spend_cap/close_spend_cap validate first and raise ValueError.
+    Use the same non-empty-str/bounded validator so all three agree, while
+    a valid but unknown id still reports KeyError."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    for bad in (["x"], 10**30, None, "", "   ", "x" * 129):
+        with pytest.raises(ValueError, match="spend cap id"):
+            store.spend_cap_state(bad)
+        # Siblings must agree on EVERY rejected input, not just one:
+        # same bad set through register/close proves the parity claim.
+        with pytest.raises(ValueError, match="spend cap id"):
+            store.register_spend_cap(bad, "1")
+        with pytest.raises(ValueError, match="spend cap id"):
+            store.close_spend_cap(bad)
+    with pytest.raises(KeyError, match="unknown shared spend cap"):
+        store.spend_cap_state("missing-cap")
+
+
 def test_webhook_deliveries_received_at_index_covers_prune(tmp_path):
     """Regression #858: the retention sweep DELETE full-scanned
     webhook_deliveries (no received_at index existed; only the PK
@@ -4378,7 +4398,6 @@ def test_unbindable_identity_params_take_unknown_id_surface(tmp_path):
             lambda b=bad: store.block_review_result(b, "m854", "r"),
             lambda b=bad: store.mark_review_posted(b, "m854", 1),
             lambda b=bad: store.get_review_result(b),
-            lambda b=bad: store.spend_cap_state(b),
         ):
             with pytest.raises(KeyError):
                 fn()
@@ -4387,6 +4406,10 @@ def test_unbindable_identity_params_take_unknown_id_surface(tmp_path):
             store.reserve_attempt(bad, "att-854z", "0.10")
         with pytest.raises(ValueError):
             store.spend_state(bad)
+        # #677: spend_cap_state now uses the sibling cap-id validator
+        # (ValueError) instead of the #854 KeyError/raw binding surface.
+        with pytest.raises(ValueError):
+            store.spend_cap_state(bad)
     # None claim_token on mark_command_processed stays valid.
     assert store.mark_command_processed("cmd-x", claim_token=None) is False
 

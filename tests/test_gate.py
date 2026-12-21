@@ -370,6 +370,17 @@ def test_expert_agreement_treats_non_string_expert_origin_as_unattributed():
     }
 
 
+def test_expert_agreement_empty_titles_do_not_agree_801():
+    """Regression #801: two findings with empty/whitespace-only titles on
+    distant lines from different experts must not "agree" via an empty
+    normalized title. Mutation-verified: letting the empty title into the
+    by-title index (dropping the ``if t`` guards) forge-agrees them."""
+    a = _c(line=10, title="", expert_origin="correctness")
+    b = _c(line=200, title="   ", expert_origin="security")
+
+    assert filter_expert_agreement([a, b], min_experts=2) == []
+
+
 def test_expert_agreement_distant_lines_different_titles_disagree():
     from engine.gate import filter_expert_agreement
 

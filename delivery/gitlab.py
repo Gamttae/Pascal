@@ -33,7 +33,7 @@ import re
 import sqlite3
 import urllib.error
 import urllib.request
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from engine.gate import path_skipped
 from engine.prompt import PROMPT_VERSION
@@ -67,6 +67,25 @@ class GitLabClient:
         # token was stored, sending `PRIVATE-TOKEN: <tok>\n` in the
         # request headers (InvalidHeader / 401). Store the trimmed form.
         self._token = token.strip()
+        # #309: validate the base URL at construction like the worker's
+        # env check (#1595) — an empty/scheme-less/whitespace value used
+        # to construct fine and then fail every call with a transport
+        # "unknown url type", poisoning every job after a healthy boot.
+        if not isinstance(base_url, str) or any(c.isspace() for c in base_url):
+            raise ValueError("GitLab base_url must be an http(s) URL with a host")
+        try:
+            parts = urlsplit(base_url)
+            parts.port  # noqa: B018 — property raises on a malformed port
+        except ValueError as exc:
+            raise ValueError(
+                "GitLab base_url must be an http(s) URL with a valid host and port"
+            ) from exc
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.netloc
+            or not parts.hostname
+        ):
+            raise ValueError("GitLab base_url must be an http(s) URL with a host")
         self._base = base_url.rstrip("/")
         self._timeout_s = float(timeout_s)
         self._opener = urllib.request.build_opener(_NoRedirectHandler())

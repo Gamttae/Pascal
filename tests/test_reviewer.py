@@ -54,6 +54,19 @@ def test_to_comment_clamps_and_defaults():
     assert reviewer.to_comment({"line": 3, "confidence": 0.9}) is None  # no path
 
 
+@pytest.mark.parametrize("raw", [[], {}, ""])
+def test_to_comment_rejects_falsy_malformed_line_and_confidence_639(raw):
+    """Regression #639: `raw or 0` / `raw or 0.0` coerced falsy malformed
+    shapes ([], {}, "") into line 0 / confidence 0.0, unlike their
+    non-empty siblings which are dropped."""
+    assert reviewer.to_comment({"path": "a.py", "line": raw, "confidence": 0.9}) is None
+    assert reviewer.to_comment({"path": "a.py", "line": 5, "confidence": raw}) is None
+    # Absent fields still take the documented defaults.
+    c = reviewer.to_comment({"path": "a.py", "title": "t", "body": "b"})
+    assert c is not None
+    assert (c.line, c.confidence) == (0, 0.0)
+
+
 @pytest.mark.parametrize(
     "confidence", [True, False, float("inf"), float("-inf"), float("nan")]
 )

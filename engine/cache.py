@@ -288,7 +288,9 @@ def read(key: str) -> str | None:
     except OSError:
         # Missing, directory, or unreadable entry is a cache miss (#180).
         return None
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        # #426: JSONDecodeError plus the int-digit-limit ValueError and
+        # deeply-nested RecursionError are all corrupt-entry misses.
         return None
     if not isinstance(payload, dict):
         return None

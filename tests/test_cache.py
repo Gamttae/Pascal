@@ -470,3 +470,21 @@ def test_write_rejects_non_str_content_1523(tmp_path, monkeypatch):
         assert cache.read(key) is None
     assert cache.write(key, "ok") is True
     assert cache.read(key) == "ok"
+
+
+def test_read_huge_int_and_deep_nesting_json_are_misses_426(tmp_path, monkeypatch):
+    """Regression #426: int-digit ValueError and deep-nesting RecursionError
+    from json.loads must be cache misses, not crashes."""
+    monkeypatch.setenv("REVIEW_CACHE_DIR", str(tmp_path))
+    huge_key = "c" * 40
+    deep_key = "d" * 40
+    (tmp_path / f"{huge_key}.json").write_text('{"content": ' + "1" * 5000 + "}")
+    assert cache.read(huge_key) is None
+    (tmp_path / f"{deep_key}.json").write_text(
+        '{"content": ' + "[" * 5000 + "]" * 5000 + "}"
+    )
+    assert cache.read(deep_key) is None
+    # control
+    ok_key = "e" * 40
+    assert cache.write(ok_key, "answer") is True
+    assert cache.read(ok_key) == "answer"

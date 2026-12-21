@@ -1382,6 +1382,18 @@ def test_readme_documents_live_posting_as_default_dry_run_opt_in():
     assert "REVIEW_DRY_RUN=true" in quick
 
 
+def test_index_html_does_not_claim_dry_run_default_197():
+    """Regression #197: the landing page still promised reviews start in
+    dry-run mode, contradicting the worker (unset/false posts live) and
+    the README after #2063."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "index.html").read_text()
+    assert "start in dry-run mode" not in text
+    assert "dry-run by default" not in text
+    assert "REVIEW_DRY_RUN=true" in text
+
+
 def test_readme_webhook_table_lists_comment_created_and_edited():
     """Regression #2059: the webhook table documented comment commands as
     action `created` only, but delivery/webhook.py accepts `edited` too

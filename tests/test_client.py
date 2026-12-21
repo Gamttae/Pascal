@@ -14,6 +14,15 @@ from engine import providers
 from engine.config import Route, Settings
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch):
+    """#336: the legacy retry loop sleeps min(2 ** attempt, 30) + random
+    seconds between attempts. Tests that intentionally exhaust the loop
+    must not pay ~31s per route in real wall-clock time; tests that assert
+    the backoff sequence still override this with their own sleep patch."""
+    monkeypatch.setattr(client_mod.time, "sleep", lambda *a, **k: None)
+
+
 def _settings(reasoning=None, routes=None, max_rate=0.3, **kwargs):
     if routes is None:
         routes = (

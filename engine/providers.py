@@ -700,8 +700,12 @@ def _meta_float(value) -> float | None:
 
     Non-finite or negative values are nonsense for a rate/time and are
     treated as absent, so garbage can never win a tie-break it should
-    not even enter.
+    not even enter. Booleans are rejected explicitly (#691/#241):
+    float(True/False) would turn catalog JSON booleans into 1.0/0.0,
+    and 0.0 is the optimum for both latency and throughput tie-breaks.
     """
+    if isinstance(value, bool):
+        return None
     try:
         v = float(value)
     except (TypeError, ValueError, OverflowError):

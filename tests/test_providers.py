@@ -553,6 +553,8 @@ def test_is_openrouter_requires_the_official_https_host(base_url, expected):
         (12, 12.0),
         (0, 0.0),
         (None, None),
+        (True, None),
+        (False, None),
         ("x", None),
         ("NaN", None),
         ("-1", None),
@@ -648,6 +650,31 @@ def test_equal_price_and_latency_breaks_on_higher_throughput():
         _ep("Faster", "0.0000001", "0.0000001", latency=1.0, throughput=80.0),
     ]
     assert providers.cheapest_provider_slug(eps) == "Faster"
+
+
+def test_boolean_metadata_never_wins_tie_break_691():
+    """Regression #691 (and #241): JSON booleans in latency/throughput
+    metadata passed float() (True->1.0, False->0.0), making a False row
+    look instant and win every equal-price tie-break. Booleans are not
+    numbers here and must read as absent."""
+    for endpoint in (
+        {"latency": False},
+        {"latency": True},
+        {"latency_last_30m": {"p50": False}},
+        {"latency_last_30m": {"p50": True}},
+    ):
+        assert providers._endpoint_latency(endpoint) is None, endpoint
+    for endpoint in (
+        {"throughput": False},
+        {"throughput": True},
+        {"throughput_last_30m": {"p50": False}},
+        {"throughput_last_30m": {"p50": True}},
+    ):
+        assert providers._endpoint_throughput(endpoint) is None, endpoint
+
+    bool_row = _ep("BoolRow", "0.0000001", "0.0000001", latency=False, throughput=False)
+    honest = _ep("Honest", "0.0000001", "0.0000001", latency=5000.0, throughput=10.0)
+    assert providers.cheapest_provider_slug([bool_row, honest]) == "Honest"
 
 
 def test_unreported_metadata_ranks_last():

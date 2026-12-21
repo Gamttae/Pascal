@@ -921,6 +921,15 @@ def _rules_payload(rules: list | None) -> list[dict]:
     return payload
 
 
+# Prompt-boundary budgets for _linked_issues_payload (#234): the fetcher
+# caps upstream (5 issues / 8000 chars), but pr["linked_issues"] reaches
+# the builders directly from non-worker callers (JSONL/eval paths), so
+# cap count and total text bytes here too. Sequential fill mirrors
+# _contracts_payload / _memory_payload.
+MAX_LINKED_ISSUES_ENTRIES = 20
+MAX_LINKED_ISSUES_TOTAL_CHARS = 16000
+
+
 def _linked_issues_payload(linked_issues: list | None) -> list[dict]:
     """Linked-issue context (issue #19) as untrusted prompt data.
 
@@ -934,7 +943,10 @@ def _linked_issues_payload(linked_issues: list | None) -> list[dict]:
     if not isinstance(linked_issues, (list, tuple)):
         return []
     payload = []
+    remaining = MAX_LINKED_ISSUES_TOTAL_CHARS
     for issue in linked_issues:
+        if len(payload) >= MAX_LINKED_ISSUES_ENTRIES or remaining <= 0:
+            break
         if not isinstance(issue, dict):
             continue
         number = issue.get("number")
@@ -952,14 +964,21 @@ def _linked_issues_payload(linked_issues: list | None) -> list[dict]:
             body = ""
         if not isinstance(title, str) or not isinstance(body, str):
             continue
+        kept_title = _utf8_prefix(title, min(200, remaining))
+        remaining -= _utf8_len(kept_title)
+        kept_body = _utf8_prefix(body, min(4000, remaining))
+        remaining -= _utf8_len(kept_body)
         entry = {
             "number": number,
-            "title": _utf8_prefix(title, 200),
-            "body": _utf8_prefix(body, 4000),
+            "title": kept_title,
+            "body": kept_body,
         }
         state = issue.get("state")
-        if isinstance(state, str) and state:
-            entry["state"] = _utf8_prefix(state, 20)
+        if isinstance(state, str) and state and remaining > 0:
+            kept_state = _utf8_prefix(state, min(20, remaining))
+            remaining -= _utf8_len(kept_state)
+            if kept_state:
+                entry["state"] = kept_state
         payload.append(entry)
     return payload
 

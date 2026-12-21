@@ -947,6 +947,63 @@ def test_expert_agreement_matches_titles_differing_in_internal_whitespace():
     assert len(out) == 1
 
 
+def test_path_skipped_uses_combined_matcher_774(monkeypatch):
+    """Regression #774: path_skipped fanned out one fnmatch per glob per
+    file (100 globs x 3000 files = 300k calls per review). It must
+    compile one combined matcher per glob set and never call
+    fnmatch.fnmatch per file."""
+    from engine import gate as gate_mod
+    from engine.gate import path_skipped
+
+    calls = []
+    real = gate_mod.fnmatch.fnmatch
+
+    def counting(name, pat):
+        calls.append(pat)
+        return real(name, pat)
+
+    monkeypatch.setattr(gate_mod.fnmatch, "fnmatch", counting)
+    globs = tuple(f"gen{i}/**" for i in range(100))
+    files = [{"filename": f"src/f{i}.py"} for i in range(300)]
+    assert not [f for f in files if path_skipped(f, globs)]
+    assert calls == []
+
+
+def test_path_skipped_combined_matcher_matches_fnmatch_semantics_774():
+    """#774: the combined Skip matcher regex must keep fnmatch.fnmatch's
+    semantics for every glob form (star, globstar, classes, ?)."""
+    import fnmatch as fnmatch_mod
+
+    from engine.gate import path_skipped
+
+    globs = (
+        "*.lock",
+        "generated/**",
+        "src/**/test_*.py",
+        "[ab].txt",
+        "docs/*.md",
+        "?",
+    )
+    paths = [
+        "x.lock",
+        "a/b.lock",
+        "generated/a.py",
+        "generated/sub/a.py",
+        "src/test_1.py",
+        "src/x/test_a.py",
+        "src/x/y/test_b.py",
+        "a.txt",
+        "c.txt",
+        "docs/a.md",
+        "docs/sub/a.md",
+        "q",
+        "README.md",
+    ]
+    for path in paths:
+        expected = any(fnmatch_mod.fnmatch(path, g) for g in globs)
+        assert path_skipped({"filename": path}, globs) is expected, path
+
+
 def test_path_skipped_rejects_bare_string_globs():
     """Regression #2334: a bare str/bytes globs must not iterate per character."""
     from engine.gate import path_skipped

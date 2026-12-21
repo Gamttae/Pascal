@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import bisect
 import fnmatch
+import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 from .schema import Comment, is_finite_number
@@ -52,6 +54,24 @@ def file_path_key(file) -> str | None:
     return path if isinstance(path, str) and path else None
 
 
+@lru_cache(maxsize=64)
+def _combined_skip_matcher(globs: tuple[str, ...]) -> re.Pattern[str]:
+    """One alternation regex for a skip-glob set (#774).
+
+    fnmatch.translate already emits ``(?s:...)\\Z`` patterns, so the
+    alternation keeps fnmatch.fnmatch's semantics exactly; globs are
+    normcased at compile time and the path at match time so fnmatch's
+    OS-case folding is preserved (same approach as Rule._matcher, #749).
+    """
+    normcased = [os.path.normcase(g) for g in globs]
+    combined = (
+        "(?:"
+        + "|".join(fnmatch.translate(g).removesuffix("\\Z") for g in normcased)
+        + ")\\Z"
+    )
+    return re.compile(combined)
+
+
 def path_skipped(file, globs) -> bool:
     """True when this file's path matches one of the repo's skip globs.
 
@@ -71,7 +91,15 @@ def path_skipped(file, globs) -> bool:
     if not globs_list or not isinstance(file, dict):
         return False
     path = file_path_key(file)
-    return path is not None and any(fnmatch.fnmatch(path, g) for g in globs_list)
+    if path is None:
+        return False
+    # #774: match against one compiled alternation instead of fanning out
+    # fnmatch per glob per file (~115ms/review at the documented caps of
+    # 100 globs x 3000 files).
+    return (
+        _combined_skip_matcher(tuple(globs_list)).match(os.path.normcase(path))
+        is not None
+    )
 
 
 _HUNK = re.compile(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")

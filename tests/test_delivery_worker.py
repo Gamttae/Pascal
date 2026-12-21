@@ -4805,7 +4805,11 @@ def test_worker_explain_rejects_underscore_and_non_ascii_digits_648(tmp_path, ar
     )
     assert worker.run_once(worker_id="test", now=time.time()) is None
     assert len(github.issue_comments) == 1
-    assert "Usage: `@pascal explain <finding-number>`" in github.issue_comments[0][2]
+    # #191: the usage reply no longer renders a literal "@pascal explain ..."
+    assert (
+        "Usage: mention `@pascal` with `explain <finding-number>`"
+        in github.issue_comments[0][2]
+    )
     assert store.pending_commands() == []
 
 

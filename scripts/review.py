@@ -111,6 +111,9 @@ def parse_unified_diff(diff: str) -> list[dict]:
     files: list[dict] = []
     current: dict | None = None
     old_path = ""
+    # #313: accumulate patch lines in a list and join once per file;
+    # `current["patch"] += line` per line was quadratic on large hunks.
+    patch_lines: list[str] = []
     # Split on \n only: str.splitlines() also breaks on \x0b/\x0c/U+0085
     # etc., which git emits verbatim inside changed lines — splitting
     # there would insert spurious newlines mid-hunk.
@@ -128,8 +131,11 @@ def parse_unified_diff(diff: str) -> list[dict]:
             fallback = (
                 unquote_git_path(rest) if rest.startswith('"') else rest.strip('"')
             )
+            if current is not None:
+                current["patch"] = "".join(patch_lines)
             current = {"filename": fallback, "patch": ""}
             files.append(current)
+            patch_lines = []
             old_path = ""
             continue
         if line.startswith("diff --git "):
@@ -186,13 +192,16 @@ def parse_unified_diff(diff: str) -> list[dict]:
                                 fallback = rest[pos + 3 :].strip('"')
                                 break
                             pos = rest.find(" b/", pos + 1)
+            if current is not None:
+                current["patch"] = "".join(patch_lines)
             current = {"filename": fallback, "patch": ""}
             files.append(current)
+            patch_lines = []
             old_path = ""
             continue
         if current is None:
             continue
-        if not current["patch"]:
+        if not patch_lines:
             # Still in this file's header region: only ---/+++ (and the
             # first @@, which starts the patch) are meaningful. Once a
             # hunk has started, EVERY line is body until the next
@@ -203,9 +212,11 @@ def parse_unified_diff(diff: str) -> list[dict]:
             elif line.startswith("+++ "):
                 current["filename"] = _diff_target_path(line, old_path)
             elif line.startswith("@@"):
-                current["patch"] += line + "\n"
+                patch_lines.append(line + "\n")
             continue
-        current["patch"] += line + "\n"
+        patch_lines.append(line + "\n")
+    if current is not None:
+        current["patch"] = "".join(patch_lines)
     return [f for f in files if f["filename"]]
 
 

@@ -73,6 +73,25 @@ def test_write_prunes_overflow(tmp_path, monkeypatch):
     assert cache.read(k2) == "v2"
 
 
+def test_write_prune_exception_is_swallowed_800(tmp_path, monkeypatch):
+    """Regression #800: a prune failure after the entry was stored must
+    never break write(). Mutation-verified: unwrapping the
+    _prune_cache_dir try/except lets this OverflowError escape after a
+    successful os.replace, losing the caller's billed answer."""
+    monkeypatch.setenv("REVIEW_CACHE_DIR", str(tmp_path))
+    k = cache.cache_key("m", "v6", None, [{"role": "user", "content": "1"}])
+    calls = []
+
+    def boom(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise OverflowError("int too large to convert to float")
+
+    monkeypatch.setattr(cache, "_prune_cache_dir", boom)
+    assert cache.write(k, "hello") is True
+    assert cache.read(k) == "hello"
+    assert calls
+
+
 def test_write_directory_destination_degrades_without_raising(tmp_path, monkeypatch):
     """#1892: a directory at the entry path (or a file where the cache dir
     belongs) must not crash write() nor leak the temp file."""

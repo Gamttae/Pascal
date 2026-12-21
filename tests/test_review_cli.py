@@ -883,6 +883,49 @@ def test_apply_suggestions_never_writes_through_symlink():
     getattr(os, "geteuid", lambda: -1)() == 0,
     reason="root ignores read-only file permissions",
 )
+def test_apply_suggestions_skips_non_utf8_and_unreadable_target_539(
+    tmp_path, monkeypatch
+):
+    """Regression #539: a Latin-1 / non-UTF-8 target (or a target that
+    fails to read) must be skipped per-file, not raise out of --fix after
+    earlier files were written. Mutation-verified: narrowing the read
+    except to OSError only lets UnicodeDecodeError escape."""
+    from pathlib import Path
+
+    latin = tmp_path / "latin.py"
+    raw = b"caf\xe9 old\n"
+    latin.write_bytes(raw)
+    comments = [_comment(path="latin.py", line=1, title="x", suggestion="new")]
+    assert cli.apply_suggestions(comments, tmp_path, allowed_paths={"latin.py"}) == []
+    assert latin.read_bytes() == raw
+
+    # Unreadable sibling (I/O error on read) is skipped too, and the
+    # earlier sorted file's edit still applies cleanly.
+    good = tmp_path / "a_good.py"
+    good.write_text("old\n")
+    vanished = tmp_path / "b_vanished.py"
+    vanished.write_text("old\n")
+
+    real_open = Path.open
+
+    def flaky_open(self, *args, **kwargs):
+        if self.name == "b_vanished.py":
+            raise OSError("vanished mid-review")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky_open)
+    applied = cli.apply_suggestions(
+        [
+            _comment(path="a_good.py", line=1, title="g", suggestion="new"),
+            _comment(path="b_vanished.py", line=1, title="v", suggestion="new"),
+        ],
+        tmp_path,
+        allowed_paths={"a_good.py", "b_vanished.py"},
+    )
+    assert [(a["path"], a["line"]) for a in applied] == [("a_good.py", 1)]
+    assert good.read_text() == "new\n"
+
+
 def test_apply_suggestions_skips_unwritable_file():
     import tempfile
     from pathlib import Path as _P

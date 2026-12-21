@@ -94,6 +94,20 @@ def test_finding_clusters_threshold_and_repo_filter(tmp_path):
     assert store.finding_clusters(repo="other/repo", min_occurrences=1) == []
 
 
+def test_finding_clusters_skips_wrong_shape_comments_rows_802(tmp_path):
+    """Regression #802: a valid-JSON result whose comments field (or one
+    entry in it) has the wrong shape must be skipped like a truncated-JSON
+    row, not crash finding_clusters with TypeError/AttributeError.
+    Mutation-verified: deleting either shape guard makes this raise."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    _posted_result(store, delivery="d-int", head="a" * 40, comments=123)
+    _posted_result(store, delivery="d-list", head="b" * 40, comments=[123, "x"])
+    _posted_result(store, delivery="d-str", head="c" * 40, comments="nope")
+
+    reader = DeliveryStore(tmp_path / "delivery.sqlite3", read_only=True)
+    assert reader.finding_clusters(repo="owner/repo", min_occurrences=1) == []
+
+
 def test_finding_clusters_parse_multiline_titles(tmp_path):
     """Regression #991: titles spanning lines must cluster; ]/** inside
     the title must not truncate it. (A ] inside the *category* is no

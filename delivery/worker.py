@@ -3903,6 +3903,20 @@ class DeliveryWorker:
         event = "APPROVE" if not result.get("comments") else "COMMENT"
         return self._deliver(claim, prior["marker"], result, state, now, event=event)
 
+    def _resolved_bot_login(self) -> str | None:
+        """Bot identity for marker ownership checks (#274).
+
+        GitHub uses the configured app login; GitLab resolves the token
+        user's username (cached in the client). Unknown identity fails
+        closed so a planted marker can never suppress a real post."""
+        if not isinstance(self.github, GitLabClient):
+            return self.bot_login
+        try:
+            return self.github.current_username()
+        except Exception as exc:  # noqa: BLE001 — unknown identity fails closed
+            logger.warning("GitLab bot identity unavailable (%s)", type(exc).__name__)
+            return None
+
     def _deliver(
         self,
         claim: JobClaim,
@@ -4006,7 +4020,7 @@ class DeliveryWorker:
                 "status": "blocked",
                 "reason": "PR head changed before review submission",
             }
-        matches = [
+        candidates = [
             review
             for review in remote_reviews
             if isinstance(review, dict)
@@ -4016,16 +4030,29 @@ class DeliveryWorker:
             # forged marker anywhere earlier in the body (model text,
             # prior-head filenames) must not mark the job posted.
             and review["body"].rstrip().endswith(marker)
+        ]
+        bot_login = self._resolved_bot_login() if candidates else None
+        matches = [
+            review
+            for review in candidates
+            # #274: a dismissed (or still pending) review is not a live
+            # Pascal post and must not mark the job posted.
+            if review.get("state") not in ("DISMISSED", "PENDING")
             # #1592: the clean-PR LGTM marker is predictable from
             # repo/number/head, so anyone with PR access could plant a
             # review ending with it and suppress Pascal's real APPROVE.
             # Only Pascal's own review counts (fail closed when the bot
             # login is unknown), and an APPROVE delivery requires the
-            # review to actually be APPROVED.
-            and self.bot_login is not None
+            # review to actually be APPROVED (GitLab notes carry no
+            # approval state; the marker note is its own record).
+            and bot_login is not None
             and isinstance(review.get("user"), dict)
-            and review["user"].get("login") == self.bot_login
-            and (event != "APPROVE" or review.get("state") == "APPROVED")
+            and review["user"].get("login") == bot_login
+            and (
+                event != "APPROVE"
+                or isinstance(self.github, GitLabClient)
+                or review.get("state") == "APPROVED"
+            )
         ]
         if matches:
             review_id = matches[0].get("id") if len(matches) == 1 else None

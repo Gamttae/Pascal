@@ -2724,6 +2724,7 @@ class DeliveryStore:
             not _is_finite(current)
             or not _is_finite(lease_seconds)
             or lease_seconds <= 0
+            or not _is_finite(current + lease_seconds)
         ):
             raise ValueError(
                 "claim time and lease must be finite; lease must be positive"
@@ -2870,6 +2871,10 @@ class DeliveryStore:
             or (requested_now is not None and not _is_finite(requested_now))
             or not _is_finite(lease_seconds)
             or lease_seconds <= 0
+            or (
+                requested_now is not None
+                and not _is_finite(requested_now + lease_seconds)
+            )
         ):
             # #853: type check first — Decimal/str leases pass _is_finite
             # or crash later on `current + lease_seconds`.
@@ -2886,12 +2891,19 @@ class DeliveryStore:
             # commit an already-expired lease_until and still return True.
             conn.execute("BEGIN IMMEDIATE")
             current = time.time() if requested_now is None else requested_now
+            expiry = current + lease_seconds
+            if not _is_finite(expiry):
+                # #244: finite inputs can still sum to inf; never persist
+                # lease_until=inf (it would wedge the job forever).
+                raise ValueError(
+                    "renewal time and lease must be finite; lease must be positive"
+                )
             cursor = conn.execute(
                 "UPDATE review_jobs SET updated_at = ?, lease_until = ? "
                 "WHERE job_id = ? AND state = 'processing' AND lease_token = ? "
                 "AND typeof(lease_until) IN ('integer', 'real') "
                 "AND lease_until > ?",
-                (current, current + lease_seconds, job_id, lease_token, current),
+                (current, expiry, job_id, lease_token, current),
             )
             conn.commit()
             return cursor.rowcount == 1

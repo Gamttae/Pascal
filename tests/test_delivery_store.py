@@ -2774,6 +2774,31 @@ def test_corrupt_text_lease_until_fails_closed_across_lease_sites_1569(tmp_path)
     assert store.finish(job.job_id, claim.lease_token, now=1010.0) is False
 
 
+def test_claim_and_renew_reject_overflowing_lease_expiry_244(tmp_path):
+    """Regression #244: now and lease_seconds were each validated finite,
+    but their sum was not — lease_until=inf persisted and permanently
+    wedged the job in processing (lease_until <= now never true)."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store, delivery_id="d-244", digest="c" * 64)
+    with pytest.raises(ValueError, match="finite"):
+        store.claim_next(worker_id="w", now=1e308, lease_seconds=1e308)
+    # The job was not mutated or wedged: a normal claim still works.
+    claim = store.claim_next(worker_id="w", now=100.0, lease_seconds=60)
+    assert claim is not None and claim.job_id == job.job_id
+
+    conn = store._connect()
+    try:
+        conn.execute(
+            "UPDATE review_jobs SET lease_until = ? WHERE job_id = ?",
+            (1.5e308, job.job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(ValueError, match="finite"):
+        store.renew_lease(job.job_id, claim.lease_token, now=1e308, lease_seconds=1e308)
+
+
 @pytest.mark.parametrize("bad", ["abc", sqlite3.Binary(b"x"), 2.5])
 def test_claim_next_dead_letters_non_int_attempt_count_1568(tmp_path, bad):
     """Regression #1568: a corrupt non-int attempt_count crashed the

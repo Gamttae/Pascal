@@ -100,6 +100,32 @@ def test_run_check_timeout_preserves_stderr_evidence(tmp_path):
     assert "pre-hang-diag" in result.evidence_text()
 
 
+def test_run_check_without_killpg_still_kills_and_returns(tmp_path, monkeypatch):
+    """Regression #726: run_check called os.killpg unguarded on both the
+    timeout and clean-exit kill paths. On Windows os.killpg does not
+    exist, so every invocation raised AttributeError (breaking the
+    never-raises contract on both paths). Simulate a build without
+    killpg: both paths must fall back to killing the child and return a
+    normal ExecutionResult."""
+    from engine import executor as executor_mod
+
+    monkeypatch.delattr(executor_mod.os, "killpg", raising=False)
+    ok = run_check(
+        [sys.executable, "-c", "print('ok')"], workspace=tmp_path, timeout_s=10
+    )
+    assert ok.returncode == 0
+    assert ok.timed_out is False
+    assert ok.error is None
+    assert ok.stdout_tail.strip() == "ok"
+    slow = run_check(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        workspace=tmp_path,
+        timeout_s=0.3,
+    )
+    assert slow.timed_out is True
+    assert slow.returncode is None
+
+
 def test_run_check_env_is_scrubbed(tmp_path, monkeypatch):
     monkeypatch.setenv("SUPER_SECRET_TOKEN", "leak-me-not")
     result = run_check(

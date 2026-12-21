@@ -127,6 +127,28 @@ def _drain_stream(stream, sink: dict, key: str) -> None:
     sink[key] = "".join(chunks)[-MAX_OUTPUT_CHARS:]
 
 
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Kill the child's process group, never raising (#726).
+
+    ``os.killpg`` and ``SIGKILL`` are POSIX-only: on Windows (or any
+    build lacking ``killpg``) ``start_new_session`` is a no-op and the
+    group kill does not exist, so fall back to killing just the child
+    rather than escaping ``run_check``'s never-raises contract with an
+    AttributeError on every invocation. The scripts/review.py twin already
+    carries this guard.
+    """
+    if os.name == "nt" or not hasattr(os, "killpg"):
+        try:
+            proc.kill()
+        except (OSError, ValueError):
+            pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError, AttributeError):
+        pass
+
+
 def _usable_timeout(value: object) -> bool:
     """True for a timeout that bounds the wait: a finite number above zero.
 
@@ -248,18 +270,12 @@ def run_check(
         returncode = proc.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
         timed_out = True
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
+        _kill_group(proc)
         returncode = proc.wait()
     # Kill the group on BOTH paths: a child that exits while leaving a
     # background descendant holding the pipes would otherwise block the
     # readers forever and leak the descendant past the check.
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
+    _kill_group(proc)
     for reader in readers:
         reader.join(timeout=5)
     # A setsid descendant that escaped the kill can keep the pipes

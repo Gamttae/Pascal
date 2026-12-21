@@ -341,7 +341,9 @@ _ALLOWED_SUBPROCESS: dict[str, frozenset[str]] = {
 }
 
 _PINNED_SUBPROCESS_REFS: dict[str, dict[str, int]] = {
-    "engine/executor.py": {"Popen": 1},
+    # Popen: 2 references — the run_check call plus the
+    # `proc: subprocess.Popen` type annotation on _kill_group (#726).
+    "engine/executor.py": {"Popen": 2},
     # run: exactly 1 reference — the runner=subprocess.run default
     # in fetch_diff. Real run CALLS are pinned at 0 by this count:
     # any added call makes it 2 and fails.

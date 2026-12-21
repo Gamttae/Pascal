@@ -111,9 +111,15 @@ KNOWN_PROMPT_VERSIONS = frozenset(
 
 
 def _env_float(name: str, default: float) -> float:
-    """Float env var with the variable NAMED in the error (#93)."""
+    """Float env var with the variable NAMED in the error (#93).
+
+    A blank-but-set value (``REVIEW_TIMEOUT_S=``) is treated as unset and
+    falls back to the default (#576), matching every other knob
+    (string knobs use ``or``, booleans/containers treat blank as unset).
+    Non-blank garbage still raises the named ValueError.
+    """
     raw = os.environ.get(name)
-    if raw is None:
+    if raw is None or not raw.strip():
         return default
     try:
         return float(raw)

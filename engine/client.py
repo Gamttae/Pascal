@@ -484,7 +484,13 @@ def _call_route(
 
     client = None
     try:
-        client = OpenAI(base_url=route.base_url, api_key=route.api_key or "missing-key")
+        # #344: disable the SDK's own retries (default 2) so they do not
+        # multiply the manual MAX_ATTEMPTS loop; mirrors the budgeted path.
+        client = OpenAI(
+            base_url=route.base_url,
+            api_key=route.api_key or "missing-key",
+            max_retries=0,
+        )
         is_direct_openai = (
             route.provider == "openai"
             and providers.is_direct_openai_base_url(route.base_url)

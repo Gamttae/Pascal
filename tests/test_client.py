@@ -1685,3 +1685,38 @@ def test_legacy_non_text_content_is_deterministic_provider_error_279(
     assert isinstance(excinfo.value, client_mod._MalformedResponse)
     assert calls["n"] == 1
     assert list((tmp_path / "data/cache").glob("*.json")) == []
+
+
+def test_legacy_openai_client_disables_sdk_internal_retries_344(tmp_path, monkeypatch):
+    """Regression #344: the legacy path constructed OpenAI() without
+    max_retries=0, so the SDK's default 2 internal retries multiplied the
+    manual MAX_ATTEMPTS=6 loop into up to 18 sends per route. The budgeted
+    path already passes max_retries=0; the legacy path must too."""
+    monkeypatch.chdir(tmp_path)
+    captured = {}
+    fake_openai = types.ModuleType("openai")
+
+    class _FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.chat = types.SimpleNamespace(
+                completions=types.SimpleNamespace(
+                    create=lambda **k: types.SimpleNamespace(
+                        choices=[
+                            types.SimpleNamespace(
+                                message=types.SimpleNamespace(content="[]")
+                            )
+                        ]
+                    )
+                )
+            )
+
+        def close(self):
+            pass
+
+    fake_openai.OpenAI = _FakeClient
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    assert (
+        client_mod.chat([{"role": "user", "content": "hi"}], _settings(), "v1") == "[]"
+    )
+    assert captured.get("max_retries") == 0

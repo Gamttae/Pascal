@@ -949,6 +949,22 @@ def test_env_example_documents_gitlab_delivery_settings():
     assert "Must match on both the" in text
 
 
+def test_security_and_review_docs_describe_direct_budgeted_bounds_321():
+    """Regression #321: SECURITY.md and REVIEW.md claimed a budgeted job
+    required a pinned OpenRouter provider, but engine.client._resolve_target
+    admits non-OpenRouter (direct) routes through providers.direct_cost_bounds
+    (verified OpenAI/NVIDIA/Nous/local bounds) with the same fail-closed
+    bounds/token-limit requirements. Docs must describe both paths."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for name in ("SECURITY.md", "REVIEW.md"):
+        text = (root / name).read_text()
+        assert "requires a pinned OpenRouter provider" not in text, name
+        assert "direct_cost_bounds" in text, name
+        assert "direct" in text.lower(), name
+
+
 def test_env_example_model_examples_name_served_models():
     """Regression #771: .env.example advertised kimi-k3 / nemotron-3-ultra
     examples that the router refuses as not in the Hermes model set.

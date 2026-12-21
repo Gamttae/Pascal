@@ -441,6 +441,19 @@ def _finite_or_none(value):
     return value
 
 
+def _has_retry_after(error: HTTPError) -> bool:
+    """True when the rejection carries a non-empty Retry-After header (#246).
+
+    GitHub signals its secondary rate limit with HTTP 403 + Retry-After
+    (and 429), both definite rejections: no review was created.
+    """
+    headers = error.headers
+    if headers is None:
+        return False
+    value = headers.get("Retry-After")
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _retry_after_seconds(error: HTTPError, now: float) -> float:
     headers = error.headers
     retry_after = headers.get("Retry-After") if headers is not None else None
@@ -4115,7 +4128,14 @@ class DeliveryWorker:
             # adapters raise it both pre-send (validation) and
             # post-send (malformed response id), and only the
             # worker cannot tell which — that stays uncertain.)
-            if exc.code in (400, 401, 403, 404, 422):
+            # #246: 403 + Retry-After is GitHub's secondary rate limit —
+            # a definite rejection exactly like 429, so rearm it below
+            # instead of blocking it as a permanent validation/permission
+            # failure.
+            rate_limited = exc.code == 429 or (
+                exc.code == 403 and _has_retry_after(exc)
+            )
+            if not rate_limited and exc.code in (400, 401, 403, 404, 422):
                 reason = f"GitHub rejected review POST (HTTP {exc.code})"
                 logger.warning(
                     "GitHub review POST rejected definitively (HTTP %s); blocking",
@@ -4129,7 +4149,7 @@ class DeliveryWorker:
                     "status": "blocked",
                     "reason": reason,
                 }
-            if exc.code == 429:
+            if rate_limited:
                 rejected_at = time.time()
                 if self.store.rearm_review_post(
                     claim.job_id,

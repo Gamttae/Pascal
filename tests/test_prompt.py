@@ -1113,6 +1113,49 @@ def test_memory_payload_drops_negative_counts():
     assert _memory_payload([dict(good, positive=0, negative=0)])[0]["positive"] == 0
 
 
+def test_linked_and_memory_payload_drop_huge_digit_int_fields_300():
+    """Regression #300: linked-issue numbers and memory counts were only
+    range-checked with isinstance(int)/>0, so a >4300-digit int passed the
+    prompt boundary and crashed json.dumps with CPython's int-digit-limit
+    ValueError. Out-of-int64 ints are dropped like any malformed field."""
+    from engine.prompt import _linked_issues_payload, _memory_payload
+
+    huge = 10**5000
+    limit = 2**63 - 1
+    good_issue = {"number": 5, "title": "t", "body": "b"}
+    assert _linked_issues_payload([dict(good_issue, number=huge)]) == []
+    assert _linked_issues_payload([dict(good_issue, number=limit + 1)]) == []
+    assert _linked_issues_payload([dict(good_issue, number=limit)]) == [
+        {"number": limit, "title": "t", "body": "b"}
+    ]
+    good_mem = {
+        "signal": "confirmed-useful",
+        "path": "a.py",
+        "finding_title": "t",
+        "positive": 1,
+        "negative": 0,
+    }
+    for kw in (
+        {"positive": huge},
+        {"negative": huge},
+        {"positive": limit + 1},
+        {"negative": limit + 1},
+    ):
+        assert _memory_payload([dict(good_mem, **kw)]) == []
+    kept = _memory_payload([dict(good_mem, positive=limit, negative=limit)])
+    assert kept[0]["positive"] == limit and kept[0]["negative"] == limit
+    msgs = build_messages(
+        "t",
+        "b",
+        [{"path": "src/a.py", "patch": "+x"}],
+        linked_issues=[dict(good_issue, number=huge)],
+        memory=[dict(good_mem, positive=huge)],
+    )
+    payload = _payload(msgs[1]["content"])
+    assert "linked_issues" not in payload
+    assert "feedback_memory" not in payload
+
+
 def test_payload_helpers_reject_non_iterable_containers():
     """Regression #868: _linked_issues_payload, _memory_payload
     and _contracts_payload guarded only `if not x: return []`

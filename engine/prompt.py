@@ -930,6 +930,14 @@ MAX_LINKED_ISSUES_ENTRIES = 20
 MAX_LINKED_ISSUES_TOTAL_CHARS = 16000
 
 
+# Upper bound for integer fields in the prompt payload (#300): CPython
+# refuses int->str past 4300 digits (json.dumps raises ValueError), so an
+# out-of-range issue number/count from a direct caller crashed prompt
+# building. GitHub issue numbers and reaction counts sit far below the
+# SQLite int64 ceiling; out-of-range entries drop like any malformed field.
+_MAX_PROMPT_INT = 2**63 - 1
+
+
 def _linked_issues_payload(linked_issues: list | None) -> list[dict]:
     """Linked-issue context (issue #19) as untrusted prompt data.
 
@@ -950,7 +958,12 @@ def _linked_issues_payload(linked_issues: list | None) -> list[dict]:
         if not isinstance(issue, dict):
             continue
         number = issue.get("number")
-        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        if (
+            isinstance(number, bool)
+            or not isinstance(number, int)
+            or number <= 0
+            or number > _MAX_PROMPT_INT
+        ):
             continue
         title = issue.get("title")
         body = issue.get("body")
@@ -1007,9 +1020,11 @@ def _memory_payload(memory: list | None) -> list[dict]:
             isinstance(positive, bool)
             or not isinstance(positive, int)
             or positive < 0
+            or positive > _MAX_PROMPT_INT
             or isinstance(negative, bool)
             or not isinstance(negative, int)
             or negative < 0
+            or negative > _MAX_PROMPT_INT
         ):
             continue
         # (#1045) Same boundary rule as linked issues: non-string

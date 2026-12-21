@@ -6757,6 +6757,45 @@ def test_review_body_prefers_prose_update_summary_over_file_list():
     assert "<!-- pascal:" not in safe
 
 
+def test_review_body_caps_update_files_name_and_segment_length_676():
+    """Regression #676: update_files names are PR-controlled and were
+    uncapped; a single 5000-char name or fifty long paths pushed the
+    review body past GitHub's limit (422, losing the follow-up review).
+    Each rendered name and the whole Changes segment must be bounded."""
+    worker = DeliveryWorker.__new__(DeliveryWorker)
+    worker.review_body = "Approved."
+    worker.comment_body = "Review posted."
+    huge = ["y" * 5000] + [f"file{i}-" + "z" * 500 for i in range(49)]
+    body = worker._review_body({"update_files": huge}, "COMMENT")
+    assert "## Changes since last review" in body
+    assert len(body) < 6000
+    segment = body.split("## Changes since last review", 1)[1]
+    for line in segment.splitlines():
+        if line.startswith("- `"):
+            assert len(line) < 300
+    # A lone huge name is capped, not emitted verbatim.
+    body_one = worker._review_body({"update_files": ["q" * 5000]}, "COMMENT")
+    assert "q" * 1000 not in body_one
+    assert len(body_one) < 1000
+
+
+def test_compose_explain_reply_caps_and_strips_control_chars_in_path_676():
+    """Regression #676: compose_explain_reply rendered stored paths with
+    no length cap and left control characters intact; both must be
+    bounded/normalised like update_files names."""
+    from delivery.worker import compose_explain_reply
+
+    poison = "a\x00b\x1bc" + "p" * 5000
+    reply = compose_explain_reply({"path": poison, "line": 3, "body": "b"}, 1, 1)
+    first_line = reply.split("\n", 1)[0]
+    assert first_line.startswith("Finding #1 of 1 at `")
+    assert first_line.endswith("`:")
+    assert "\x00" not in reply
+    assert "\x1b" not in reply
+    assert len(first_line) < 500
+    assert "p" * 1000 not in reply
+
+
 def test_review_body_sanitizes_update_files_names():
     """Regression #1932: update_files names come from PR-controlled
     filenames and must get the same newline/backtick/marker

@@ -1025,6 +1025,26 @@ def test_ci_smoke_healthz_curls_bypass_proxy():
         assert '--noproxy "127.0.0.1"' in line, line
 
 
+def test_ci_smoke_healthz_curls_are_bounded():
+    """Regression #330: the CI docker smoke-test curl calls had no
+    --max-time, so an accepted-but-silent listener hung until the
+    15-minute job timeout instead of failing in ~30s. Every healthz
+    curl in the workflow must bound the request."""
+    import re
+
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    curls = [
+        line.strip()
+        for line in ci.splitlines()
+        if "curl" in line and "127.0.0.1" in line and "healthz" in line
+    ]
+    assert len(curls) == 2, curls
+    for line in curls:
+        match = re.search(r"--max-time\s+([0-9]+(?:\.[0-9]+)?)", line)
+        assert match is not None, line
+        assert float(match.group(1)) > 0
+
+
 def test_security_md_lists_redelivery_post():
     """Regression #1449: SECURITY.md's exhaustive POST inventory
     omitted the redelivery POST its own capability allowlist pins

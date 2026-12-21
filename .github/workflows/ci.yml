@@ -54,13 +54,13 @@ jobs:
             pascal-delivery:test)
           trap "docker logs $cid; docker rm -f $cid" EXIT
           for i in $(seq 1 30); do
-            if curl -fsS --noproxy "127.0.0.1" http://127.0.0.1:8765/healthz >/dev/null 2>&1; then
+            if curl -fsS --max-time 2 --noproxy "127.0.0.1" http://127.0.0.1:8765/healthz >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
           test "$(docker inspect -f '{{.Config.User}}' "$cid")" = "pascal"
-          curl -fsS --noproxy "127.0.0.1" http://127.0.0.1:8765/healthz
+          curl -fsS --max-time 5 --noproxy "127.0.0.1" http://127.0.0.1:8765/healthz
 
   test:
     runs-on: ubuntu-latest

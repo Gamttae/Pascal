@@ -330,6 +330,29 @@ def test_simple_review_warns_when_verification_skipped_1775(
     assert captured.out.strip() == "[]"
 
 
+def test_simple_review_main_wires_install_dotenv_into_from_env_826(
+    tmp_path, monkeypatch, capsys
+):
+    """Regression #826: the success path must pass dotenv_install_dir=True
+    to Settings.from_env so a tree .env cannot redirect the endpoint.
+    Mutation-verified: deleting dotenv_install_dir=True from _cli_settings
+    makes this fail."""
+    seen = {}
+
+    def spy_from_env(**kw):
+        seen.update(kw)
+        return object()
+
+    pr_file = tmp_path / "pr.jsonl"
+    pr_file.write_text('{"title": "t", "files": []}\n')
+    monkeypatch.setattr(review_cli.Settings, "from_env", staticmethod(spy_from_env))
+    monkeypatch.setattr(simple_review, "review_pr", lambda pr, settings: [])
+    assert simple_review.main([str(pr_file)]) == 0
+    assert seen.get("dotenv_install_dir") is True
+    assert seen.get("default_prompt_version") == PROMPT_VERSION
+    assert json.loads(capsys.readouterr().out) == []
+
+
 def test_simple_review_shares_review_cli_settings_helper_1457():
     """Regression #1457: simple_review duplicated scripts.review._cli_settings.
     It must import the single shared helper so sibling drift (#1302) cannot

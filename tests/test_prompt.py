@@ -782,6 +782,69 @@ def test_build_payload_files_shapes_each_patch_and_context_once(monkeypatch):
     assert calls == {"compute_caps": 1, "truncate": 1, "cap_line_chars": 2}
 
 
+def test_followup_files_and_update_diff_share_one_line_budget_671():
+    """Regression #671: files and update_diff were each shaped under an
+    independent MAX_TOTAL_LINES cap, jointly admitting 2x the budget.
+    Both sides together must fit the single shared budget (patches and
+    source context), while a small update_diff must not starve files."""
+    files = [
+        {
+            "path": f"f{i}.py",
+            "patch": "\n".join(f"+line {j}" for j in range(300)),
+            "context": "\n".join(f"ctx {j}" for j in range(200)),
+        }
+        for i in range(10)
+    ]
+    update = [
+        {
+            "path": f"f{i}.py",
+            "patch": "\n".join(f"+upd {j}" for j in range(300)),
+            "context": "\n".join(f"uctx {j}" for j in range(200)),
+        }
+        for i in range(10)
+    ]
+    msgs = build_messages_v15("t", "b", files, update_diff=update)
+    payload = _payload(msgs[1]["content"])
+    diff_lines = sum(len(f["patch"].splitlines()) for f in payload["files"])
+    upd_lines = sum(len(f["patch"].splitlines()) for f in payload["update_diff"])
+    assert diff_lines + upd_lines <= MAX_TOTAL_LINES
+    assert diff_lines > 0 and upd_lines > 0
+    ctx_lines = sum(
+        len(f.get("source_context", "").splitlines()) for f in payload["files"]
+    ) + sum(
+        len(f.get("source_context", "").splitlines()) for f in payload["update_diff"]
+    )
+    assert ctx_lines <= MAX_CONTEXT_LINES
+    # Same shared cap holds through the other follow-up builders.
+    from engine.prompt import build_messages_checklist
+
+    for builder in (build_messages_v16, build_messages_checklist):
+        p = _payload(builder("t", "b", files, update_diff=update)[1]["content"])
+        total = sum(
+            len(f["patch"].splitlines())
+            for f in list(p["files"]) + list(p["update_diff"])
+        )
+        assert total <= MAX_TOTAL_LINES
+
+
+def test_followup_small_update_diff_keeps_primary_budget_671():
+    """Regression #671: sharing the budget must not starve the primary
+    diff when the incremental update_diff is tiny."""
+    files = [
+        {"path": f"f{i}.py", "patch": "\n".join(f"+line {j}" for j in range(300))}
+        for i in range(10)
+    ]
+    update = [{"path": "f0.py", "patch": "\n".join("+upd" for _ in range(5))}]
+    payload = _payload(
+        build_messages_v15("t", "b", files, update_diff=update)[1]["content"]
+    )
+    diff_lines = sum(len(f["patch"].splitlines()) for f in payload["files"])
+    upd_lines = sum(len(f["patch"].splitlines()) for f in payload["update_diff"])
+    assert upd_lines == 5
+    assert diff_lines > 1000
+    assert diff_lines + upd_lines <= MAX_TOTAL_LINES
+
+
 def test_v15_followup_summary_scoped_to_update_diff():
     """Regression #634: follow-up rounds summarize only the
     incremental diff since the last reviewed head, not the whole

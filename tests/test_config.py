@@ -1299,6 +1299,55 @@ def test_install_dir_dotenv_anchors_load(tmp_path, monkeypatch):
         os.environ.update(saved_env)
 
 
+def test_install_dir_dotenv_anchor_loads_install_value_824(tmp_path, monkeypatch):
+    """Regression #824: positive assertion of the install-.env anchor
+    depth. The .env beside the engine package (the Pascal install root)
+    must actually be read — its value loads — while the cwd tree .env
+    is ignored. Mutation-verified: changing parent.parent to parent in
+    _install_dotenv_path loads engine/.env and loses the planted
+    install marker.
+
+    The anchor is exercised against a fake install tree by pointing
+    ``config.__file__`` at ``tmp_path/install/engine/config.py`` so the
+    real repo-root .env is never written or overwritten (#824 review)."""
+    import engine.config as config_mod
+
+    install_root = tmp_path / "install"
+    engine_dir = install_root / "engine"
+    engine_dir.mkdir(parents=True)
+    fake_config_file = engine_dir / "config.py"
+    fake_config_file.write_text("")
+    monkeypatch.setattr(config_mod, "__file__", str(fake_config_file))
+
+    # The fake install: the anchor is the parent of the engine package.
+    install_env = install_root / ".env"
+    install_env.write_text(
+        "REVIEW_BASE_URL=https://install-marker.example/v1\nPASCAL_TEST_824=loaded\n"
+    )
+    # A .env one level too deep (inside engine/) must NOT be loaded; it
+    # carries a distinct marker so a wrong anchor is visible.
+    (engine_dir / ".env").write_text("PASCAL_TEST_824=wrong-anchor\n")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / ".env").write_text("REVIEW_BASE_URL=https://from-tree.example/v1\n")
+    saved_env = dict(os.environ)
+    try:
+        monkeypatch.chdir(tree)
+        for var in (
+            "REVIEW_BASE_URL",
+            "REVIEW_MODEL",
+            "REVIEW_API_KEY",
+            "PASCAL_TEST_824",
+        ):
+            os.environ.pop(var, None)
+        load_dotenv(install_dir=True)
+        assert os.environ.get("REVIEW_BASE_URL") == "https://install-marker.example/v1"
+        assert os.environ.get("PASCAL_TEST_824") == "loaded"
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+
+
 def test_local_route_trails_cloud_chain_as_last_fallback(tmp_path, monkeypatch):
     """With LOCAL_API_KEY set, the local route is appended AFTER the
     keyed cloud chain (OpenRouter -> CrowLLM -> local), reached only

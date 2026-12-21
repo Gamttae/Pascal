@@ -393,6 +393,27 @@ def test_ephemeral_workspace_prefix_collision_raises_valueerror_before_write():
                 pass
 
 
+def test_ephemeral_workspace_rejects_case_folded_collisions_235(tmp_path):
+    """Regression #235: on case-insensitive filesystems (APFS/NTFS)
+    A.txt and a.txt are the same target, so write_text silently
+    overwrote one file's content. Detect case-folded duplicates and
+    file/dir prefix collisions up front as ValueError."""
+    with pytest.raises(ValueError, match="collides"):
+        with ephemeral_workspace({"A.txt": "one", "a.txt": "two"}):
+            pass
+    with pytest.raises(ValueError, match="collides"):
+        with ephemeral_workspace({"pkg/Mod.py": "one", "PKG/mod.py": "two"}):
+            pass
+    # File/dir prefix collisions that differ only by case also collide.
+    with pytest.raises(ValueError, match="collides"):
+        with ephemeral_workspace({"Src/x.py": "one", "src": "two"}):
+            pass
+    # Distinct case-insensitive paths still work.
+    with ephemeral_workspace({"A.txt": "one", "b.txt": "two"}) as root:
+        assert (root / "A.txt").read_text() == "one"
+        assert (root / "b.txt").read_text() == "two"
+
+
 def test_ephemeral_workspace_collision_check_is_not_quadratic():
     """Regression #2257: collision validation used to compare every
     path against every prior path with startswith (O(N^2)). It must

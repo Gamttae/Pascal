@@ -325,6 +325,12 @@ def ephemeral_workspace(files: dict[str, str]):
     # prefixes against seen_targets (a file used as its directory) and
     # itself against seen_dirs (it is a directory of an existing file).
     seen_dirs: dict[str, str] = {}
+    # Case-folded mirrors (#235): on case-insensitive filesystems
+    # (APFS/NTFS) A.txt and a.txt are the same target, so writing both
+    # silently lost one file's content. Refuse case-folded file/file and
+    # file/dir collisions up front with the documented ValueError.
+    seen_targets_fold: dict[str, str] = {}
+    seen_dirs_fold: dict[str, str] = {}
     for relative, content in files.items():
         if (
             not isinstance(relative, str)
@@ -350,15 +356,32 @@ def ephemeral_workspace(files: dict[str, str]):
             raise ValueError(
                 f"workspace path {_describe(relative)} collides with file {_describe(seen_dirs[relative])}"
             )
+        folded = relative.casefold()
+        if folded in seen_dirs_fold:
+            raise ValueError(
+                f"workspace path {_describe(relative)} collides with file "
+                f"{_describe(seen_dirs_fold[folded])} (case-insensitive)"
+            )
+        if folded in seen_targets_fold and seen_targets_fold[folded] != relative:
+            raise ValueError(
+                f"workspace path {_describe(relative)} collides with file "
+                f"{_describe(seen_targets_fold[folded])} (case-insensitive)"
+            )
         parts = relative.split("/")
         for i in range(1, len(parts)):
             prefix = "/".join(parts[:i])
-            if prefix in seen_targets:
+            prefix_fold = prefix.casefold()
+            if prefix in seen_targets or prefix_fold in seen_targets_fold:
+                other = (
+                    prefix if prefix in seen_targets else seen_targets_fold[prefix_fold]
+                )
                 raise ValueError(
-                    f"workspace path {_describe(relative)} collides with file {_describe(prefix)}"
+                    f"workspace path {_describe(relative)} collides with file {_describe(other)}"
                 )
             seen_dirs.setdefault(prefix, relative)
+            seen_dirs_fold.setdefault(prefix_fold, relative)
         seen_targets.add(relative)
+        seen_targets_fold[folded] = relative
         validated.append((relative, content))
     with tempfile.TemporaryDirectory(prefix="pascal-exec-") as tmp:
         root = Path(tmp).resolve()

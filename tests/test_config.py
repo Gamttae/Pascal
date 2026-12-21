@@ -1125,6 +1125,23 @@ def test_readme_docker_example_has_restart_policy_1555():
     assert "docker run -d --restart unless-stopped" in text
 
 
+def test_readme_docker_example_hardens_container_1327():
+    """Regression #1327: the documented docker run example omitted the
+    standard isolation flags — drop all caps, no-new-privileges, and a
+    read-only rootfs with only data/ and /tmp writable."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+    block = text.split("docker run -d --restart unless-stopped", 1)[1].split("```", 1)[
+        0
+    ]
+    assert "--cap-drop=ALL" in block
+    assert "--security-opt=no-new-privileges" in block
+    assert "--read-only" in block
+    assert "--tmpfs /tmp" in block
+    assert "-v pascal-data:/app/data" in block
+
+
 def test_readme_docker_example_publishes_webhook_to_loopback_only_1556():
     """Regression #1556: the docker example published 8765 on all host
     interfaces, contradicting the documented co-located TLS proxy

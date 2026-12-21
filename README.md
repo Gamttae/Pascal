@@ -79,6 +79,10 @@ python -m delivery.worker --once   # process one job and exit
 ```bash
 docker build -t pascal .
 docker run -d --restart unless-stopped \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  --read-only \
+  --tmpfs /tmp \
   -e GITHUB_APP_ID=123456 \
   -e GITHUB_APP_PRIVATE_KEY_PATH=/app/private-key.pem \
   -e GITHUB_WEBHOOK_SECRET=your-webhook-secret \
@@ -93,7 +97,11 @@ docker run -d --restart unless-stopped \
   pascal
 ```
 
-The port is published to host loopback only, matching the co-located
+The example also applies standard container hardening: it drops all
+Linux capabilities (`--cap-drop=ALL`), blocks privilege escalation
+(`--security-opt=no-new-privileges`), runs a read-only root filesystem
+with only `data/` (the volume) and `/tmp` writable, and publishes the
+port to host loopback only, matching the co-located
 TLS reverse-proxy topology documented below; widen to `-p 8765:8765`
 only when the proxy is not co-located.
 

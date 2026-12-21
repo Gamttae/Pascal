@@ -219,7 +219,105 @@ def build_pr_from_diff(diff: str, *, title: str = "", body: str = "") -> dict:
 _EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
+# Total byte cap for one `git diff` capture (#225): git diff used to
+# buffer the child's whole stdout via capture_output before
+# parse_unified_diff/prompt caps applied, so a huge generated/minified
+# diff grew memory without bound. The real subprocess path streams and
+# fails cleanly past this budget instead.
+_MAX_DIFF_BYTES = 16 * 1024 * 1024
+_DIFF_STDERR_TAIL_BYTES = 8192
+
+
+def _run_git_diff_streaming(args, *, cwd) -> str:
+    """Stream `git diff` with a hard byte cap and timeout (#225)."""
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise RuntimeError(str(exc) or "git diff failed") from exc
+    assert proc.stdout is not None and proc.stderr is not None
+    out_chunks: list[bytes] = []
+    out_bytes = 0
+    overflow = threading.Event()
+    err_tail = [b""]
+
+    def read_stdout() -> None:
+        nonlocal out_bytes
+        try:
+            for chunk in iter(lambda: proc.stdout.read(65536), b""):
+                out_bytes += len(chunk)
+                if out_bytes > _MAX_DIFF_BYTES:
+                    overflow.set()
+                    _kill_group(proc)
+                    return
+                out_chunks.append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    def read_stderr() -> None:
+        try:
+            for chunk in iter(lambda: proc.stderr.read(65536), b""):
+                err_tail[0] = (err_tail[0] + chunk)[-_DIFF_STDERR_TAIL_BYTES:]
+        except (OSError, ValueError):
+            pass
+
+    readers = [
+        threading.Thread(target=read_stdout, daemon=True),
+        threading.Thread(target=read_stderr, daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    timed_out = False
+    try:
+        returncode = proc.wait(timeout=_FETCH_DIFF_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_group(proc)
+        try:
+            returncode = proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            returncode = 124
+    if overflow.is_set():
+        _kill_group(proc)
+    elif timed_out:
+        _kill_group(proc)
+    for reader in readers:
+        reader.join(timeout=5)
+    if not any(reader.is_alive() for reader in readers):
+        for stream in (proc.stdout, proc.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+    if timed_out:
+        raise RuntimeError(f"git diff timed out after {_FETCH_DIFF_TIMEOUT_S}s")
+    if overflow.is_set():
+        raise RuntimeError(f"git diff output exceeds {_MAX_DIFF_BYTES}-byte limit")
+    stderr_text = err_tail[0].decode("utf-8", "replace")
+    if returncode != 0:
+        detail = stderr_text.strip() or f"git diff exited {returncode}"
+        raise RuntimeError(detail)
+    # errors="replace": a changed line in a legacy-encoded file must not
+    # crash the CLI with UnicodeDecodeError — review what we can decode.
+    return b"".join(out_chunks).decode("utf-8", "replace")
+
+
 def _run_git_diff(args, *, cwd, runner) -> str:
+    # The default real-subprocess path streams the diff with a byte cap
+    # (#225). Injected runners (the test seam) keep the simple
+    # capture_output contract.
+    if (
+        getattr(runner, "__module__", None) == "subprocess"
+        and getattr(runner, "__name__", None) == "run"
+    ):
+        # Identity check without a second `subprocess.run` reference so
+        # the capability-boundary pin (run: 1) keeps guarding the sole
+        # default-arg binding.
+        return _run_git_diff_streaming(args, cwd=cwd)
     # errors="replace": a changed line in a legacy-encoded file must not
     # crash the CLI with UnicodeDecodeError — review what we can decode.
     # timeout/stdin (#567): a stalling external diff/textconv/filter driver

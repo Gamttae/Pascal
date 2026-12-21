@@ -211,6 +211,33 @@ def test_parse_unified_diff_crlf_headers():
     assert "+new\r\n" in files[0]["patch"]
 
 
+def test_fetch_diff_streams_and_bounds_output_size_225(tmp_path, monkeypatch):
+    """Regression #225: fetch_diff buffered the child's entire stdout
+    (capture_output) before parse_unified_diff/prompt caps applied, so a
+    huge generated diff grew memory without bound. The real subprocess
+    path must stream and fail cleanly past the byte budget."""
+    import sys
+
+    monkeypatch.setattr(cli, "_MAX_DIFF_BYTES", 1024 * 1024)
+    child = tmp_path / "huge.py"
+    child.write_text(
+        "import sys\n"
+        "chunk = b'x' * 65536\n"
+        "for _ in range(40):\n"
+        "    sys.stdout.buffer.write(chunk)\n"
+        "sys.stdout.buffer.flush()\n"
+    )
+    with pytest.raises(RuntimeError, match="exceeds"):
+        cli._run_git_diff([sys.executable, str(child)], cwd=None, runner=subprocess.run)
+    # Small output still streams through unchanged.
+    small = tmp_path / "small.py"
+    small.write_text("import sys\nsys.stdout.buffer.write(b'hello caf\\xc3\\xa9')\n")
+    assert (
+        cli._run_git_diff([sys.executable, str(small)], cwd=None, runner=subprocess.run)
+        == "hello café"
+    )
+
+
 def test_fetch_diff_passes_errors_replace_to_runner():
     seen = {}
 

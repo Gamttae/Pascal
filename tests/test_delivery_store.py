@@ -2411,6 +2411,38 @@ def test_only_proven_unsent_attempt_can_release_reservation(tmp_path):
     assert store.spend_state(job.job_id)["reserved_usd"] == "0"
 
 
+def test_reserve_attempt_replay_rejects_conflicting_amount_or_fingerprint_261(
+    tmp_path,
+):
+    """Regression #261: the settled/not_sent prior branch returned False
+    unconditionally, silently accepting a conflicting replay (different
+    amount or request fingerprint) as if it were an idempotent replay."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _enqueue(store, delivery_id="d-261", digest="f" * 64)
+    store.set_review_budget(job.job_id, "0.50")
+    fp_a, fp_b = "a" * 64, "b" * 64
+    assert (
+        store.reserve_attempt(job.job_id, "attempt-1", "0.05", request_fingerprint=fp_a)
+        is True
+    )
+    assert store.settle_attempt(job.job_id, "attempt-1", "0.01", details={}) is True
+
+    # Exact replay stays idempotent.
+    assert (
+        store.reserve_attempt(job.job_id, "attempt-1", "0.05", request_fingerprint=fp_a)
+        is False
+    )
+    with pytest.raises(SpendSettlementConflict, match="replay"):
+        store.reserve_attempt(job.job_id, "attempt-1", "0.09", request_fingerprint=fp_a)
+    with pytest.raises(SpendSettlementConflict, match="replay"):
+        store.reserve_attempt(job.job_id, "attempt-1", "0.05", request_fingerprint=fp_b)
+    # Conflicting replays must not mutate the recorded reservation.
+    attempt = store.spend_attempts(job.job_id)[0]
+    assert attempt["state"] == "settled"
+    assert attempt["reserved_usd"] == "0.05"
+    assert attempt["details"]["request_fingerprint"] == fp_a
+
+
 def test_response_identity_is_durable_before_cost_settlement(tmp_path):
     path = tmp_path / "delivery.sqlite3"
     store = DeliveryStore(path)

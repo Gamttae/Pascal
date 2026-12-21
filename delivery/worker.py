@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -926,19 +927,27 @@ class DeliveryWorker:
         # lease_until = tick_start + lease_seconds, so a slow drain
         # could leave the claim born expired and immediately reclaimable.
         claim_now = time.time() if now is None else current
-        claim = self.store.claim_next(
-            worker_id=worker_id,
-            now=claim_now,
-            lease_seconds=self.lease_seconds,
-            dead_lettered=dead_lettered,
-            takeover_not_before=claim_now - self.takeover_ramp_s,
-            # #2197: never drop the ramp for the whole queue; the
-            # recursive dead-letter pass names its just-queued
-            # replacement rows in ready_now, so only those skip the
-            # ramp while unrelated ramped takeovers stay held.
-            ignore_takeover_ramp=False,
-            ignore_takeover_ramp_rows=set(ready_now),
-        )
+        try:
+            claim = self.store.claim_next(
+                worker_id=worker_id,
+                now=claim_now,
+                lease_seconds=self.lease_seconds,
+                dead_lettered=dead_lettered,
+                takeover_not_before=claim_now - self.takeover_ramp_s,
+                # #2197: never drop the ramp for the whole queue; the
+                # recursive dead-letter pass names its just-queued
+                # replacement rows in ready_now, so only those skip the
+                # ramp while unrelated ramped takeovers stay held.
+                ignore_takeover_ramp=False,
+                ignore_takeover_ramp_rows=set(ready_now),
+            )
+        except sqlite3.Error as exc:
+            # #192: a transient ledger error (e.g. database is locked
+            # past busy_timeout) must not escape the tick and kill the
+            # worker loop; report an empty tick so the loop sleeps and
+            # retries.
+            logger.warning("claim_next skipped (%s)", exc)
+            return None
         # Jobs this scan dead-lettered exhausted their attempts without
         # ever finishing; their last posted status is still `pending`.
         # Post the terminal failure status once per job (#359).
@@ -4232,7 +4241,16 @@ def run_worker_loop(
     ):
         raise ValueError("poll_seconds must be finite, positive, and <= 3600")
     while True:
-        result = worker.run_once(once=True) if once else worker.run_once()
+        try:
+            result = worker.run_once(once=True) if once else worker.run_once()
+        except sqlite3.Error as exc:
+            # #192: survive transient ledger errors (locked/busy/IO)
+            # instead of exiting the worker loop and the container.
+            logger.warning("worker tick skipped (%s)", exc)
+            if once:
+                return None
+            _sleep_poll_slice(worker, poll_seconds)
+            continue
         if result is None:
             logger.debug("delivery queue empty")
         else:

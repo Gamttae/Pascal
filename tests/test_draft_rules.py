@@ -184,6 +184,36 @@ def test_finding_clusters_rejects_bool_and_negative_lines(tmp_path):
     assert clusters["src/neg.py"]["last_line"] == 7
 
 
+def test_slug_digest_distinguishes_same_title_clusters_647():
+    """Regression #647: same-title clusters in different paths/repos must
+    get distinct draft filenames (the digest suffix is the only
+    differentiator), and the same cluster must slug stably.
+    Mutation-verified: dropping the digest suffix collapses all three
+    filenames to the same name.
+
+    The suffix is 16 hex chars, not the 8 the issue text quotes: #1430
+    widened it (32 bits collided on legal paths/titles), so the regex
+    below pins the current implementation width."""
+    import re
+
+    cluster = {
+        "repo": "owner/repo",
+        "path": "src/a.py",
+        "title": "Missing null check",
+        "severity": "major",
+        "occurrences": 3,
+        "reviews": 2,
+        "last_line": 1,
+    }
+    a = draft_rules._slug(cluster)
+    other_path = draft_rules._slug({**cluster, "path": "src/b.py"})
+    other_repo = draft_rules._slug({**cluster, "repo": "other/repo"})
+
+    assert len({a, other_path, other_repo}) == 3
+    assert draft_rules._slug(dict(cluster)) == a
+    assert re.fullmatch(r"missing-null-check-[0-9a-f]{16}\.md", a)
+
+
 def test_draft_rules_cli_writes_draft_files(tmp_path, capsys):
     db_path = _seed(tmp_path)
     out_dir = tmp_path / "drafts"

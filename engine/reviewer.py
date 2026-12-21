@@ -673,7 +673,11 @@ def to_comment(d: dict) -> Comment | None:
         # not capped: v15/v16 ask for a bare replacement of the anchored
         # line with no bound, and completion-token limits already bound
         # model output (#1633).
-        if "```" in suggestion:
+        # #298: a suggestion replaces ONE anchored line — internal
+        # newlines/CRs break that contract, the local --fix applier
+        # silently skips them, and they post as mangled multi-line
+        # blocks, so drop them here alongside fence injection.
+        if "```" in suggestion or "\n" in suggestion or "\r" in suggestion:
             suggestion = ""
 
     # Present-but-non-str text fields degrade like ``suggestion``

@@ -1503,6 +1503,26 @@ def test_cli_uses_the_worker_prompt_unless_overridden(monkeypatch, override, exp
     assert cli._cli_settings().prompt_version == expected
 
 
+def test_apply_suggestions_last_line_without_trailing_newline_645(tmp_path):
+    """Regression #645: a file without a final newline still has its last
+    line in range; only a newline-terminated file has the phantom split
+    element. Mutation-verified: always subtracting 1 (instead of only
+    when text ends with newline) skips the last line and fails here."""
+    (tmp_path / "a.py").write_text("one\ntwo")
+    last = _comment(path="a.py", line=2, title="last", suggestion="TWO")
+    applied = cli.apply_suggestions([last], tmp_path, allowed_paths={"a.py"})
+    assert [(a["path"], a["line"]) for a in applied] == [("a.py", 2)]
+    out = (tmp_path / "a.py").read_text()
+    assert out == "one\nTWO"
+    assert not out.endswith("\n")
+
+    # One past the last real line is still skipped (no phantom line 3).
+    (tmp_path / "a.py").write_text("one\ntwo")
+    beyond = _comment(path="a.py", line=3, title="beyond", suggestion="THREE")
+    assert cli.apply_suggestions([beyond], tmp_path, allowed_paths={"a.py"}) == []
+    assert (tmp_path / "a.py").read_text() == "one\ntwo"
+
+
 def test_apply_suggestions_cap_counts_applied_not_considered():
     """Regression #1244: the 20-per-iteration cap was sliced BEFORE
     applicability (file exists / line in range), so 20 stale-line

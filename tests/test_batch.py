@@ -644,6 +644,22 @@ def test_batch_poll_sleep_is_capped_to_remaining_wait_242(tmp_path, monkeypatch)
     assert len(polls) == 1  # no extra poll after the budget expired
 
 
+def test_wait_s_must_be_finite_and_non_negative_284(tmp_path, monkeypatch):
+    """Regression #284: wait_s=NaN/inf never expired the poll deadline
+    and a negative value was accepted; validate at call() entry before
+    any claim/HTTP work."""
+    monkeypatch.chdir(tmp_path)
+    fake = _install(monkeypatch, [])
+    for bad in (float("nan"), float("inf"), -float("inf"), -1, -0.5):
+        with pytest.raises(ValueError):
+            batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=bad)
+    for bad in ("30", True, None):
+        with pytest.raises(TypeError):
+            batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=bad)
+    assert fake.calls == []
+    assert not (tmp_path / "data" / "batch").exists()
+
+
 def test_deadline_expiry_keeps_claim(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _install(monkeypatch, [_submitted("b-3"), _open()])

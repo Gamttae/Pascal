@@ -377,6 +377,23 @@ def test_unusable_capacity_field_treated_as_unstated(capacity):
     assert providers._capacity_fits(ep, 10**6)
 
 
+def test_huge_capacity_integer_does_not_overflow_240():
+    """Regression #240: capacity * CAPACITY_MARGIN converted a huge JSON
+    int (10**400) to float and raised OverflowError, killing provider
+    selection instead of treating the capacity as ample."""
+    huge = 10**400
+    for ep in (
+        _ep("HugePrompt", "0.0000001", "0.0000001", max_prompt_tokens=huge),
+        _ep("HugeContext", "0.0000001", "0.0000001", context_length=huge),
+    ):
+        assert providers._capacity_fits(ep, 1000) is True
+        assert providers.cheapest_provider_slug([ep], est_prompt_tokens=1000)
+    # Normal boundary semantics are unchanged (10000 * 0.9 == 9000).
+    normal = _ep("Normal", "0.0000001", "0.0000001", context_length=10000)
+    assert providers._capacity_fits(normal, 9000) is True
+    assert providers._capacity_fits(normal, 9001) is False
+
+
 def test_capacity_boundary_at_margin():
     ep = _ep("A", "0.00000001", "0.00000001", context_length=10000)
     assert providers._capacity_fits(ep, 9000)  # 10000 * 0.9 == 9000

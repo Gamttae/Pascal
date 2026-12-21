@@ -867,7 +867,11 @@ def _capacity_fits(endpoint: dict, est_prompt_tokens: int) -> bool:
     capacity = _usable_capacity(endpoint)
     if capacity is None:
         return True
-    return capacity * CAPACITY_MARGIN >= est_prompt_tokens
+    # Compare in integer space (#240): capacity * CAPACITY_MARGIN
+    # converted a huge JSON integer capacity (10**400) to float and
+    # raised OverflowError. CAPACITY_MARGIN is 9/10, so
+    # capacity * 9 >= est_prompt_tokens * 10 is exact and never overflows.
+    return capacity * 9 >= est_prompt_tokens * 10
 
 
 def estimate_prompt_tokens(messages: list[dict]) -> int:

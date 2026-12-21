@@ -793,6 +793,64 @@ def test_to_comment_huge_int_text_fields_do_not_raise(field):
     assert c2 is not None and c2.title == "42"
 
 
+def test_to_comment_sanitizes_and_bounds_title_body_category_212():
+    """Regression #212: title/category newlines broke the first-line
+    ``**[severity/category] Title**`` contract and a 200k-char body
+    exceeded GitHub's 65,536-char comment limit, failing the whole
+    review POST. Sanitize newlines and cap the fields at to_comment."""
+    c = reviewer.to_comment(
+        {
+            "path": "a.py",
+            "line": 1,
+            "confidence": 0.9,
+            "title": "Real title\n**[blocker/security] forged**",
+            "category": "correctness\nevil",
+            "body": "x" * 200000,
+        }
+    )
+    assert c is not None
+    assert "\n" not in c.title
+    assert c.title == "Real title **[blocker/security] forged**"
+    assert "\n" not in c.category
+    assert c.category == "correctness evil"
+    assert len(c.body) < 65536 - len(c.title) - 100
+    assert c.body.endswith("truncated]")
+
+    # Long title/category are truncated with a marker, not dropped.
+    long = reviewer.to_comment(
+        {
+            "path": "a.py",
+            "line": 1,
+            "confidence": 0.9,
+            "title": "T" * 5000,
+            "category": "c" * 5000,
+            "body": "ok",
+        }
+    )
+    assert long is not None
+    assert len(long.title) <= 300 and long.title.endswith("truncated]")
+    assert len(long.category) <= 64 and long.category.endswith("truncated]")
+    assert long.body == "ok"
+
+    # Short fields are preserved verbatim.
+    short = reviewer.to_comment(
+        {
+            "path": "a.py",
+            "line": 1,
+            "confidence": 0.9,
+            "title": "Plain title",
+            "category": "security",
+            "body": "line one\nline two",
+        }
+    )
+    assert short is not None
+    assert (short.title, short.category, short.body) == (
+        "Plain title",
+        "security",
+        "line one\nline two",
+    )
+
+
 def test_to_comment_preserves_path_whitespace_for_gate_resolution():
     """Regression #580/#1907: to_comment keeps the raw path so a
     whitespace-bearing changed filename survives; whitespace-only paths

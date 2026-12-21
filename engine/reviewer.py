@@ -41,6 +41,27 @@ logger = logging.getLogger(__name__)
 
 VALID_SEVERITIES = ("blocker", "major", "minor", "nit")
 
+# Trust-boundary caps and sanitization for model-supplied comment text
+# (#212). GitHub rejects comment bodies over 65,536 characters, which
+# would sink the whole review POST; title/category newlines break the
+# first-line ``**[severity/category] Title**`` contract every parser
+# relies on. Body is capped well under the git-host limit so the
+# header and a suggestion block still fit.
+MAX_TITLE_CHARS = 300
+MAX_BODY_CHARS = 60000
+MAX_CATEGORY_CHARS = 64
+_TRUNCATED_SUFFIX = " … [truncated]"
+
+
+def _truncate_field(value: str, limit: int) -> str:
+    """Cap a text field at `limit` chars, marking the cut (#212)."""
+    if len(value) <= limit:
+        return value
+    keep = limit - len(_TRUNCATED_SUFFIX)
+    if keep <= 0:
+        return value[:limit]
+    return value[:keep].rstrip() + _TRUNCATED_SUFFIX
+
 
 def _first_wins_object(pairs: list[tuple[str, object]]) -> dict:
     """JSON object builder that keeps the FIRST value for a duplicate key.
@@ -675,8 +696,16 @@ def to_comment(d: dict) -> Comment | None:
                 return fallback
         return fallback
 
-    title = _text("title").strip()
-    body = _text("body").strip()
+    # #212: collapse whitespace/newlines in the single-line fields so a
+    # model-supplied newline cannot forge a second header line or break
+    # the first-line severity/category/title parsers, and cap every
+    # field so one oversized finding cannot sink the review POST.
+    title = _truncate_field(" ".join(_text("title").split()), MAX_TITLE_CHARS)
+    body = _truncate_field(_text("body").strip(), MAX_BODY_CHARS)
+    category = _truncate_field(
+        " ".join(_text("category", "correctness").split()).lower() or "correctness",
+        MAX_CATEGORY_CHARS,
+    )
     # #1605: a finding with BOTH title and body blank posts a
     # contentless comment (just the `**[severity/category] **` header),
     # burning a capped comment slot while telling the author nothing.
@@ -691,10 +720,11 @@ def to_comment(d: dict) -> Comment | None:
         path=path,
         line=max(line, 0),
         severity=severity,
-        # Category normalized like severity (#155): stored
-        # lowercased+stripped so passes_gate's NIT_CATEGORIES match
-        # cannot be bypassed by case/padding.
-        category=_text("category", "correctness").strip().lower() or "correctness",
+        # Category normalized like severity (#155/#212): stored
+        # lowercased, whitespace-collapsed and capped so passes_gate's
+        # NIT_CATEGORIES match cannot be bypassed by case/padding and
+        # newlines cannot break the header line.
+        category=category,
         # Missing/blank title stays "" (#866): the old "untitled"
         # fallback fabricated a shared title that dedupe and
         # expert-agreement treated as genuine agreement.

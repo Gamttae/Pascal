@@ -514,6 +514,21 @@ def _resolve_routes(
             key = match.api_key if match else keyed[0].api_key
         if not key:
             key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        # #728: never return an explicit route with an empty key — the
+        # client substitutes "missing-key" and sends a doomed
+        # unauthenticated RPC, surfacing a provider 401 instead of a
+        # named startup error. Every other path refuses keyless; keep an
+        # endpoint that is keyless by design in ROUTES (key_env="")
+        # usable through the hatch.
+        keyless_by_design = any(
+            spec.key_env == "" and spec.base_url == base_url for spec in ROUTES
+        )
+        if not key and not keyless_by_design:
+            raise ValueError(
+                "REVIEW_BASE_URL is set but no API key is configured for the "
+                "explicit route — set REVIEW_API_KEY in the project .env "
+                "(or the matching provider key)."
+            )
         resolved_model = (model or "").strip() or _hatch_default_model(base_url)
         # #2064: the documented direct-OpenAI hatch must carry the
         # "openai" provider label that the budgeted pricing, request

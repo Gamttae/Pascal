@@ -517,6 +517,32 @@ def test_explicit_base_url_pins_single_route(tmp_path, monkeypatch):
     assert len(s.routes) == 1
 
 
+def test_explicit_base_url_keyless_refuses_instead_of_empty_key(tmp_path, monkeypatch):
+    """Regression #728: an explicit REVIEW_BASE_URL with no key configured
+    anywhere resolved to Route(api_key=''), so the client substituted a
+    placeholder key and made a doomed unauthenticated call. Match the
+    other keyless paths and refuse at startup naming REVIEW_API_KEY."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REVIEW_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("REVIEW_MODEL", "m")
+    with pytest.raises(ValueError, match="REVIEW_BASE_URL.*REVIEW_API_KEY"):
+        Settings.from_env()
+
+    # Control: REVIEW_API_KEY resolves the hatch as before.
+    monkeypatch.setenv("REVIEW_API_KEY", "k")
+    s = Settings.from_env()
+    assert s.routes[0].api_key == "k"
+
+    # Control: an endpoint that is keyless by design in ROUTES (key_env="")
+    # still resolves keyless through the hatch.
+    monkeypatch.delenv("REVIEW_API_KEY", raising=False)
+    monkeypatch.setenv("REVIEW_BASE_URL", "https://ai-gateway.kilo.ai/api/v1")
+    s = Settings.from_env()
+    assert s.routes[0].api_key == ""
+
+
 def test_explicit_hatch_without_model_defaults_to_endpoint_routestable_model(
     tmp_path, monkeypatch
 ):

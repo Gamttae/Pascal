@@ -128,6 +128,42 @@ class _MalformedResponse(_DeterministicRefusal):
     """
 
 
+def _normalize_message_content(raw: object) -> str | None:
+    """Normalize assistant message content to text (#279).
+
+    Chat-completions APIs return a plain string, but content-parts lists
+    like ``[{"type": "text", "text": "..."}]`` are valid too. Joining the
+    text parts keeps ``chat() -> str`` on every path; returning a list
+    broke the reviewer (``str.find``) and was never servable from the
+    string-only response cache, re-billing the same answer forever.
+    Non-text parts (image/tool parts) are skipped; anything else that is
+    not a string or a list of well-formed parts returns None so the caller
+    treats it as a provider error.
+    """
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if not isinstance(raw, list):
+        return None
+    texts: list[str] = []
+    for part in raw:
+        if isinstance(part, dict):
+            part_type = part.get("type")
+            text = part.get("text")
+        else:
+            part_type = getattr(part, "type", None)
+            text = getattr(part, "text", None)
+        if not isinstance(part_type, str):
+            return None
+        if part_type != "text":
+            continue
+        if not isinstance(text, str):
+            return None
+        texts.append(text)
+    return "".join(texts)
+
+
 def _route_attempts(route: Route, settings: Settings) -> int:
     """Attempt budget for one route: configurable for the local router.
 
@@ -491,7 +527,11 @@ def _call_route(
                 resp = client.chat.completions.create(
                     **kwargs, timeout=settings.timeout_s
                 )
-                content = resp.choices[0].message.content or ""
+                content = _normalize_message_content(resp.choices[0].message.content)
+                if content is None:
+                    raise _MalformedResponse(
+                        "provider returned non-text message content"
+                    )
                 # Legacy path never read finish_reason (#995): a
                 # length-truncated partial must be retried/refused, never
                 # returned or cached for 30 days like a clean review.
@@ -1010,7 +1050,30 @@ def _call_budgeted_route(
     try:
         response = client.chat.completions.create(**kwargs, timeout=settings.timeout_s)
         choice = response.choices[0]
-        content = choice.message.content or ""
+        content = _normalize_message_content(choice.message.content)
+        if content is None:
+            # #279: a non-text message shape is a provider error. The
+            # request may have been billed, so settle at the reservation
+            # bound with an invalid attestation rather than retaining an
+            # unsettleable reservation.
+            unsettled_details = {
+                "requested_model": model,
+                "requested_provider": slug,
+                "route_index": route_index,
+                "base_url": route.base_url,
+                "request_fingerprint": request_fingerprint,
+                "error": "non-text message content",
+                "cost_basis": RESERVATION_MAXIMUM_COST_BASIS,
+                "actual_cost_usd": str(maximum_charge),
+                "attestation_valid": False,
+                "usage_error": "provider returned non-text message content",
+            }
+            budget.settle(attempt_id, maximum_charge, details=unsettled_details)
+            raise SpendAttemptUnsettled(
+                "provider response has non-text message content; spend settled "
+                "at the reservation bound and the review is refused",
+                recoverable=False,
+            )
         # A completion cut off at the token cap is not a review: its JSON is
         # missing or half-written, and silently parsing it as "no findings"
         # corrupts the cohort. The refusal is raised after settlement below,

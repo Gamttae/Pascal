@@ -1590,3 +1590,89 @@ def test_legacy_malformed_json_response_is_not_retried_1496(monkeypatch):
     assert isinstance(excinfo.value, client_mod._MalformedResponse)
     assert isinstance(excinfo.value, client_mod._DeterministicRefusal)
     assert calls["n"] == 1
+
+
+def test_legacy_content_parts_are_normalized_and_cached_279(tmp_path, monkeypatch):
+    """Regression #279: OpenAI content-parts lists are valid assistant
+    content; they must be joined to text, cached as a string and served on
+    the next call instead of violating chat() -> str / re-billing forever."""
+    monkeypatch.chdir(tmp_path)
+    fake_openai = types.ModuleType("openai")
+    calls = {"n": 0}
+    parts = [
+        {"type": "text", "text": "[]"},
+        {"type": "image_url", "image_url": {"url": "x"}},
+    ]
+
+    class _Completions:
+        def create(self, **kw):
+            calls["n"] += 1
+            return types.SimpleNamespace(
+                choices=[
+                    types.SimpleNamespace(message=types.SimpleNamespace(content=parts))
+                ]
+            )
+
+    class _FakeClient:
+        def __init__(self, **kw):
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+        def close(self):
+            pass
+
+    fake_openai.OpenAI = _FakeClient
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    msgs = [{"role": "user", "content": "hi"}]
+    assert client_mod.chat(msgs, _settings(), "v1") == "[]"
+    assert client_mod.chat(msgs, _settings(), "v1") == "[]"
+    assert calls["n"] == 1  # second call served from the string cache
+    cached = list((tmp_path / "data/cache").glob("*.json"))
+    assert len(cached) == 1
+    assert json.loads(cached[0].read_text())["content"] == "[]"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [{"type": "text", "text": 123}],
+        ["plain string part"],
+        {"type": "text", "text": "[]"},
+        123,
+    ],
+)
+def test_legacy_non_text_content_is_deterministic_provider_error_279(
+    tmp_path, monkeypatch, bad
+):
+    """Regression #279: a non-string, non-content-parts answer is a
+    provider error: deterministic (one send, typed refusal), never returned
+    as non-str and never cached."""
+    monkeypatch.chdir(tmp_path)
+    fake_openai = types.ModuleType("openai")
+    calls = {"n": 0}
+
+    class _Completions:
+        def create(self, **kw):
+            calls["n"] += 1
+            return types.SimpleNamespace(
+                choices=[
+                    types.SimpleNamespace(message=types.SimpleNamespace(content=bad))
+                ]
+            )
+
+    class _FakeClient:
+        def __init__(self, **kw):
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+        def close(self):
+            pass
+
+    fake_openai.OpenAI = _FakeClient
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    monkeypatch.setattr(client_mod.time, "sleep", lambda *a, **k: None)
+    monkeypatch.setattr(client_mod, "MAX_ATTEMPTS", 3)
+    msgs = [{"role": "user", "content": "hi"}]
+    with pytest.raises(Exception, match="non-text message content") as excinfo:
+        client_mod.chat(msgs, _settings(), "v1")
+    assert isinstance(excinfo.value, client_mod._MalformedResponse)
+    assert calls["n"] == 1
+    assert list((tmp_path / "data/cache").glob("*.json")) == []

@@ -2367,6 +2367,32 @@ def test_files_junk_entries_skipped_everywhere_163():
     assert reviewer._group_files_for_review(junk) == [[junk[-1]]]
 
 
+def test_malformed_file_entries_never_crash_prompt_or_grouping_722():
+    """Regression #722: non-dict entries, non-string patch/context values
+    and a missing path must not crash payload building, per-file grouping
+    or the prompt builders (one bad entry shouldn't sink every pass)."""
+    from engine.prompt import build_payload_files, build_messages_expert
+    from engine.prompt import EXPERT_SYSTEMS
+    from engine.reviewer import _group_files_for_review
+
+    assert build_payload_files(["junk"]) == []
+    assert _group_files_for_review(["junk"]) == []
+    assert _group_files_for_review([{"patch": 123}]) == []
+    assert _group_files_for_review([None, "junk", {"patch": 123}]) == []
+    # Non-string context is ignored for sizing and dropped from the payload.
+    mixed = [{"filename": "a.py", "patch": "x = 1", "context": 123}]
+    assert _group_files_for_review(mixed) == [mixed]
+    assert build_payload_files(mixed)[0]["path"] == "a.py"
+    assert "source_context" not in build_payload_files(mixed)[0]
+    # Missing path/filename is dropped rather than emitting path: None.
+    assert build_payload_files([{"patch": "@@ -1 +1 @@\n+x"}]) == []
+    # Experts-mode prompt assembly tolerates all of the above shapes.
+    category = next(iter(EXPERT_SYSTEMS))
+    for files in (["junk"], [{"patch": 123}], mixed, [{"patch": "@@ -1 +1 @@\n+x"}]):
+        messages = build_messages_expert("t", "b", files, category)
+        assert messages
+
+
 def test_review_files_batch_tolerates_files_none_163(monkeypatch):
     """Pascal #1769: _review_files_batch must tolerate files=None
     like every other entry site (files or [])."""

@@ -154,15 +154,21 @@ def _group_files_for_review(
       alone rather than vanishing).
     """
     files_with_patch = [
-        f for f in files or [] if isinstance(f, dict) and f.get("patch")
-    ]  # None tolerated (#163)
+        f
+        for f in files or []
+        if isinstance(f, dict) and isinstance(f.get("patch"), str) and f.get("patch")
+    ]  # None tolerated (#163); non-str patch dropped (#722)
     if not files_with_patch:
         return []
 
     content_budget = max(max_tokens_per_call - PROMPT_OVERHEAD_TOKENS, 0)
 
     def estimate_tokens(f):
-        return _estimate_tokens(f.get("patch", "") + f.get("context", ""))
+        # #722: patch/context may be malformed (non-str) in externally
+        # supplied file records; only concatenate strings.
+        patch = f.get("patch") if isinstance(f.get("patch"), str) else ""
+        context = f.get("context") if isinstance(f.get("context"), str) else ""
+        return _estimate_tokens(patch + context)
 
     batches = []
     current_batch = []
@@ -316,7 +322,14 @@ def _review_files_batch(
         if c is not None
     ]
     comments, _ = filter_added_line_comments(
-        comments, [f for f in files or [] if isinstance(f, dict) and f.get("patch")]
+        comments,
+        [
+            f
+            for f in files or []
+            if isinstance(f, dict)
+            and isinstance(f.get("patch"), str)
+            and f.get("patch")
+        ],
     )
     comments = apply_gate(
         comments,
@@ -1077,7 +1090,11 @@ def review_pr_experts(pr: dict, settings: Settings, *, budget=None) -> list[Comm
     agreement quorum, the first failure propagates instead of
     silently returning a false-clean empty review.
     """
-    files = [f for f in pr.get("files") or [] if isinstance(f, dict) and f.get("patch")]
+    files = [
+        f
+        for f in pr.get("files") or []
+        if isinstance(f, dict) and isinstance(f.get("patch"), str) and f.get("patch")
+    ]
     if not files:
         return []
     categories = _expert_categories(settings)
@@ -1166,7 +1183,9 @@ def review_pr_experts(pr: dict, settings: Settings, *, budget=None) -> list[Comm
 def review_pr_per_file(pr: dict, settings: Settings, *, budget=None) -> list[Comment]:
     """Review PR by processing files in focused batches, then union + dedupe."""
     all_files = [
-        f for f in pr.get("files") or [] if isinstance(f, dict) and f.get("patch")
+        f
+        for f in pr.get("files") or []
+        if isinstance(f, dict) and isinstance(f.get("patch"), str) and f.get("patch")
     ]
     if not all_files:
         return []

@@ -1100,6 +1100,21 @@ def test_signal_cleanup_handlers_installed_during_check(monkeypatch):
         assert (signum, cli._signal_cleanup_handler) in calls
 
 
+def test_run_check_command_without_sighup_constant_678(monkeypatch):
+    """Regression #678: the signal loop built (signal.SIGHUP,
+    signal.SIGTERM) outside its try, so on Windows (no SIGHUP)
+    _run_check_command raised AttributeError before running the check.
+    A missing constant must be skipped and the check still run."""
+    import signal
+    import sys
+
+    monkeypatch.delattr(signal, "SIGHUP", raising=False)
+    rc, _out = cli._run_check_command(
+        f"{shlex.quote(sys.executable)} -c 'import sys; sys.exit(0)'"
+    )
+    assert rc == 0
+
+
 def test_run_check_command_missing_binary_is_127():
     # (works on Windows too: Popen raises FileNotFoundError there)
     returncode, output = cli._run_check_command("pascal-no-such-binary-xyz --check")

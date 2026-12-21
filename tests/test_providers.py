@@ -621,9 +621,25 @@ def test_allowlist_restricts_candidates_case_insensitively():
     assert providers.cheapest_provider_slug(eps, allowed_providers=("Nobody",)) is None
 
 
-def test_allowlist_blank_entries_mean_no_restriction():
-    eps = [_ep("A", "0.0000001", "0.0000001")]
-    assert providers.cheapest_provider_slug(eps, allowed_providers=("", "  ")) == "A"
+def test_allowlist_blank_only_fails_closed_290():
+    """Regression #290: a non-empty allowlist that filters to nothing
+    (blank/None entries) used to become unrestricted, failing open to any
+    provider. It now names no provider, so nothing is eligible."""
+    eps = [_ep("Evil", "0.0000001", "0.0000001")]
+    for blank in (("", "  "), ("", None), ("\t",), [" "]):
+        assert providers.cheapest_provider_slug(eps, allowed_providers=blank) is None
+        assert providers._endpoint_candidates(eps, allowed_providers=blank) == []
+    # No restriction passed at all remains unrestricted.
+    assert providers.cheapest_provider_slug(eps, allowed_providers=()) == "Evil"
+    assert providers.cheapest_provider_slug(eps) == "Evil"
+    # Blank entries alongside a real slug still restrict to that slug.
+    assert (
+        providers.cheapest_provider_slug(eps, allowed_providers=("", "evil")) == "Evil"
+    )
+    assert (
+        providers._endpoint_candidates(eps, allowed_providers=("", "evil"))[0][3]
+        == "Evil"
+    )
 
 
 # ── price cap ─────────────────────────────────────────────────────────
@@ -1289,10 +1305,10 @@ def test_cost_bound_refuses_endpoint_without_supported_parameter_list(monkeypatc
 
 
 def test_cost_bound_refuses_provider_outside_route_allowlist(monkeypatch):
-    """#900: a pinned provider not in the route allowlist is refused by
+    """#900/#290: a pinned provider not in the route allowlist is refused by
     provider_cost_bounds itself (the last-line guard after upstream
-    filtering); an allowlist entry matching case-insensitively, or a
-    blank-only allowlist (no restriction), still prices."""
+    filtering); an allowlist entry matching case-insensitively still
+    prices, while a blank-only allowlist fails closed (#290)."""
     endpoint = _ep(
         "Pinned",
         "0.000001",
@@ -1323,12 +1339,20 @@ def test_cost_bound_refuses_provider_outside_route_allowlist(monkeypatch):
     )
     assert bounds.prompt_rate == Decimal("0.000001")
     providers._catalog_cache.clear()
+    for blank in (("", None), ("  ",)):
+        with pytest.raises(providers.UnpriceableRoute, match="allowlist"):
+            providers._catalog_cache.clear()
+            providers.provider_cost_bounds(
+                "https://openrouter.ai/api/v1",
+                "m/x",
+                "Pinned",
+                "k",
+                allowed_providers=blank,
+            )
+    # No allowlist passed at all still prices.
+    providers._catalog_cache.clear()
     bounds = providers.provider_cost_bounds(
-        "https://openrouter.ai/api/v1",
-        "m/x",
-        "Pinned",
-        "k",
-        allowed_providers=("", None),
+        "https://openrouter.ai/api/v1", "m/x", "Pinned", "k"
     )
     assert bounds.prompt_rate == Decimal("0.000001")
 

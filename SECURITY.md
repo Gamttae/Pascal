@@ -27,7 +27,10 @@ Pascal is designed with strict trust boundaries. The key invariants (from
 [REVIEW.md](REVIEW.md)):
 
 - **Never bill an unchosen provider** — a route whose key env var is unset is
-  skipped entirely; `REVIEW_MODEL` outside the flattened model set is refused
+  skipped entirely; `REVIEW_MODEL` outside the flattened model set is refused,
+  unless the operator explicitly sets `REVIEW_BASE_URL`/`REVIEW_API_KEY` (and
+  optionally `REVIEW_MODEL`), which is the deliberate single-route escape hatch
+  that pins an arbitrary route by design
 - **The cost cap gates the RPC, not the cache** — a known over-cap blended
   rate refuses the route (`OverBudgetError`); an unmeasurable price degrades
   to an unpinned call (cost control is best-effort only where it cannot

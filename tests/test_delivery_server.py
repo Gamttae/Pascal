@@ -1138,6 +1138,43 @@ def test_backup_model_content_length_statuses_mirror_webhook(tmp_path):
         server.server_close()
 
 
+def test_backup_model_malformed_json_depth_and_bigint_return_400_272(tmp_path):
+    """Regression #272: deeply nested JSON and >4300-digit ints raise
+    RecursionError/ValueError out of json.loads and escaped the route,
+    dropping the connection instead of answering 400 invalid_json."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    env_path = tmp_path / ".env"
+    env_path.write_text("REVIEW_MODEL=model-a\n")
+    server, _thread = _serve(
+        store, SECRET, settings=_dashboard_settings(), env_path=env_path
+    )
+    try:
+        for payload in (
+            b'{"model":' + b"[" * 20000 + b"]" * 20000 + b"}",
+            b'{"model":' + b"9" * 5000 + b"}",
+        ):
+            request = (
+                b"POST /api/backup-model HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"X-Pascal-Secret: " + SECRET.encode() + b"\r\n"
+                b"Content-Length: " + str(len(payload)).encode() + b"\r\n"
+                b"Connection: close\r\n\r\n" + payload
+            )
+            with socket.create_connection(("127.0.0.1", server.server_port)) as sock:
+                sock.sendall(request)
+                sock.settimeout(10)
+                response = b""
+                while chunk := sock.recv(4096):
+                    response += chunk
+            assert response, "connection dropped with no response"
+            head, _, body = response.partition(b"\r\n\r\n")
+            assert b" 400 " in head, head
+            assert json.loads(body) == {"status": "invalid_json"}
+        assert env_path.read_text() == "REVIEW_MODEL=model-a\n"
+    finally:
+        server.server_close()
+
+
 def test_slow_drip_headers_are_closed_at_total_deadline(tmp_path, monkeypatch):
     """Regression #869: the 10s socket timeout is per-recv, so a
     client dripping bytes inside an unfinished request line /

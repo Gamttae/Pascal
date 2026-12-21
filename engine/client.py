@@ -1547,17 +1547,18 @@ def _recover_budgeted_response(
                     "prior response cost could not be reconciled; reservation retained"
                 ) from None
         elif (
-            route.provider == "openai"
-            and providers.is_direct_openai_base_url(route.base_url)
-            and identity.get("requested_provider") == "openai"
+            not providers.is_openrouter(route.base_url)
+            and identity.get("requested_provider") == route.provider
         ):
             try:
                 requested_model = identity.get("requested_model")
+                if not isinstance(requested_model, str):
+                    raise ValueError("saved direct response model is missing")
                 temperature = providers.chat_temperature_for_request(
                     route.provider, route.base_url, requested_model, reasoning
                 )
-                bounds = providers.openai_cost_bounds(
-                    route.base_url, requested_model, messages
+                bounds = providers.direct_cost_bounds(
+                    route.provider, route.base_url, requested_model, messages
                 )
                 prompt_tokens = _usage_token_count(identity, "prompt_tokens")
                 completion_tokens = _usage_token_count(identity, "completion_tokens")
@@ -1566,7 +1567,7 @@ def _recover_budgeted_response(
                     prompt_version,
                     reasoning,
                     messages,
-                    "openai",
+                    route.provider,
                     budget.max_completion_tokens,
                     bounds.completion_limit_parameter,
                     temperature,
@@ -1597,7 +1598,7 @@ def _recover_budgeted_response(
                     or identity.get("completion_limit_parameter")
                     != bounds.completion_limit_parameter
                     or identity.get("price_policy_id") != bounds.price_policy_id
-                    or identity.get("provider") != "openai"
+                    or identity.get("provider") != route.provider
                     or identity.get("quantization") != bounds.quantization
                     or identity.get("cost_basis")
                     not in {
@@ -1607,11 +1608,11 @@ def _recover_budgeted_response(
                     or not isinstance(identity.get("attestation_valid"), bool)
                 ):
                     raise ValueError(
-                        "saved OpenAI response identity does not match the request"
+                        "saved direct response identity does not match the request"
                     )
                 saved_cost = Decimal(str(identity.get("actual_cost_usd")))
                 if not saved_cost.is_finite():
-                    raise ValueError("saved OpenAI usage cost is unavailable")
+                    raise ValueError("saved direct usage cost is unavailable")
                 if (
                     identity.get("cost_basis")
                     == "conservative_uncached_usage_upper_bound"
@@ -1619,7 +1620,7 @@ def _recover_budgeted_response(
                     actual_cost = bounds.upper_charge(prompt_tokens, completion_tokens)
                     if saved_cost != actual_cost:
                         raise ValueError(
-                            "saved OpenAI usage cost does not match its price bound"
+                            "saved direct usage cost does not match its price bound"
                         )
                 else:
                     # The usage was never verifiable, so the spend was
@@ -1638,7 +1639,7 @@ def _recover_budgeted_response(
                         or saved_cost > reserved_cost
                     ):
                         raise ValueError(
-                            "saved OpenAI maximum charge exceeds its reservation"
+                            "saved direct maximum charge exceeds its reservation"
                         )
                     actual_cost = saved_cost
                 details = identity
@@ -1649,7 +1650,13 @@ def _recover_budgeted_response(
                 # same — a foreign/absent journalled model invalidates
                 # the attestation instead of stranding the spend by
                 # blocking the settle.
-                if identity.get("model") != requested_model:
+                served_model = identity.get("model")
+                served_matches = served_model == requested_model or (
+                    route.provider == "local"
+                    and isinstance(served_model, str)
+                    and bool(served_model.strip())
+                )
+                if not served_matches:
                     details = dict(details)
                     details["attestation_valid"] = False
                 # Mirror the OpenRouter branch (#1033): a journalled
@@ -1667,7 +1674,7 @@ def _recover_budgeted_response(
                 raise
             except Exception:  # noqa: BLE001 — never release or resend unresolved spend
                 raise SpendAttemptUnsettled(
-                    "prior OpenAI response cost could not be reconciled; reservation retained",
+                    "prior direct response cost could not be reconciled; reservation retained",
                     recoverable=False,
                 ) from None
         else:

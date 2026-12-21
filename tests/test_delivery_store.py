@@ -5200,6 +5200,44 @@ def test_feedback_memory_drops_no_net_signal_before_limit(tmp_path):
     assert memory[0]["positive"] == 3 and memory[0]["negative"] == 0
 
 
+def test_feedback_memory_path_and_title_come_from_same_row_269(tmp_path):
+    """Regression #269: MAX(path) and MAX(finding_title) were aggregated
+    independently, fabricating a path/title pair that never coexisted."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    store.record_feedback(
+        repo="owner/repo",
+        number=1,
+        comment_id=1,
+        sentiment="positive",
+        reaction_count=1,
+        finding_key="k1",
+        path="a.py",
+        finding_title="Zulu",
+        now=100.0,
+    )
+    store.record_feedback(
+        repo="owner/repo",
+        number=1,
+        comment_id=2,
+        sentiment="positive",
+        reaction_count=2,
+        finding_key="k1",
+        path="z.py",
+        finding_title="Alpha",
+        now=200.0,
+    )
+    memory = store.feedback_memory("owner/repo", min_total=1)
+    assert memory == [
+        {
+            "finding_key": "k1",
+            "path": "z.py",
+            "finding_title": "Alpha",
+            "positive": 3,
+            "negative": 0,
+        }
+    ]
+
+
 def test_memory_path_is_rejected_with_clear_value_error():
     """Regression #193: :memory: cannot satisfy the WAL/durable-queue
     contract; reject it explicitly instead of RuntimeError mid-init."""

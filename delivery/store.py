@@ -5341,23 +5341,30 @@ class DeliveryStore:
             raise ValueError("limit must be a positive integer")
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT finding_key, MAX(path) AS path, "
-                "MAX(finding_title) AS finding_title, "
-                "SUM(CASE WHEN sentiment = 'positive' THEN reaction_count ELSE 0 END), "
+                "WITH rows AS ("
+                "SELECT finding_key, path, finding_title, "
+                "SUM(CASE WHEN sentiment = 'positive' THEN reaction_count ELSE 0 END) "
+                "OVER (PARTITION BY finding_key) AS positive, "
                 "SUM(CASE WHEN sentiment = 'negative' THEN reaction_count ELSE 0 END) "
+                "OVER (PARTITION BY finding_key) AS negative, "
+                "ROW_NUMBER() OVER ("
+                "PARTITION BY finding_key "
+                "ORDER BY updated_at DESC, comment_id DESC, sentiment"
+                ") AS rn "
                 "FROM comment_feedback "
-                "WHERE repo = ? AND finding_key != '' "
-                "GROUP BY finding_key "
-                "HAVING SUM(reaction_count) >= ? "
+                "WHERE repo = ? AND finding_key != ''"
+                ") "
+                "SELECT finding_key, path, finding_title, positive, negative "
+                "FROM rows "
+                "WHERE rn = 1 "
+                "AND positive + negative >= ? "
                 # Equal positive/negative counts carry no net signal;
                 # drop them before LIMIT so contested findings cannot
                 # crowd clear-signal ones out of the memory window
                 # (#1823). Strongest net signal first, then volume.
-                "AND SUM(CASE WHEN sentiment = 'positive' THEN reaction_count ELSE 0 END) "
-                "<> SUM(CASE WHEN sentiment = 'negative' THEN reaction_count ELSE 0 END) "
-                "ORDER BY ABS(SUM(CASE WHEN sentiment = 'positive' "
-                "THEN reaction_count ELSE -reaction_count END)) DESC, "
-                "SUM(reaction_count) DESC, finding_key "
+                "AND positive <> negative "
+                "ORDER BY ABS(positive - negative) DESC, "
+                "positive + negative DESC, finding_key "
                 "LIMIT ?",
                 (repo, min_total, limit),
             ).fetchall()

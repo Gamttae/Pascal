@@ -395,3 +395,35 @@ def test_hero_ships_responsive_webp_variants_with_png_fallback():
         'property="og:image" content="https://pascal.alexyy.com/assets/pascal-hero.png"'
         in html
     )
+
+
+def test_social_share_meta_declares_image_details_and_twitter_fields():
+    """Regression #1670: og:image carried no alt/dimensions/type and only
+    twitter:card existed, so shared links had no alt text and crawlers got
+    no declared image size."""
+    html = PAGE.read_text(encoding="utf-8")
+    head = html.split("</head>", 1)[0]
+    for prop in (
+        'property="og:image:type" content="image/png"',
+        'property="og:image:width" content="1200"',
+        'property="og:image:height" content="600"',
+        'property="og:image:alt" content="Pascal, the project’s hero image featuring a dog"',
+        'name="twitter:card" content="summary_large_image"',
+        'name="twitter:title" content="Pascal – Precision-first AI code review"',
+        'name="twitter:image" content="https://pascal.alexyy.com/assets/pascal-hero.png"',
+        'name="twitter:image:alt" content="Pascal, the project’s hero image featuring a dog"',
+    ):
+        assert prop in head, prop
+    # Descriptions must carry real text, and the image alts must match
+    # the on-page hero alt rather than merely declaring the tag.
+    for name in ("og:description", "twitter:description"):
+        meta = (
+            re.search(rf'<meta property="{name}" content="([^"]*)"', head)
+            if name.startswith("og:")
+            else re.search(rf'<meta name="{name}" content="([^"]*)"', head)
+        )
+        assert meta and meta.group(1).strip(), name
+    hero = re.search(r'<img [^>]*src="assets/pascal-hero\.png"[^>]*alt="([^"]*)"', html)
+    assert hero, "hero image alt missing"
+    assert f'property="og:image:alt" content="{hero.group(1)}"' in head
+    assert f'name="twitter:image:alt" content="{hero.group(1)}"' in head

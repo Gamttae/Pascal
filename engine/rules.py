@@ -231,10 +231,12 @@ def parse_repo_config(text: str | None) -> RepoConfig:
         return RepoConfig()
     try:
         data = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, RecursionError):
-        # A deeply nested inline array/table raises RecursionError (a
-        # RuntimeError, not a TOMLDecodeError) under the char cap that
-        # gates size (#1518) — the same hazard _parse_category_thresholds
+    except (ValueError, RecursionError):
+        # TOMLDecodeError is a ValueError subclass; a >4300-digit TOML
+        # integer raises a plain ValueError from Python's int-string
+        # limit (#292), and a deeply nested inline array/table raises
+        # RecursionError (a RuntimeError) under the char cap that gates
+        # size (#1518) — the same hazard _parse_category_thresholds
         # guards in engine/config.py. Best-effort contract (#2246):
         # malformed config costs the repo its settings, never its reviews.
         logger.warning("repo review.toml is not valid TOML; ignoring")

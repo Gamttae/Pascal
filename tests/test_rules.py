@@ -987,6 +987,25 @@ def test_parse_repo_config_deeply_nested_toml_yields_defaults():
     assert fetch_repo_config(FakeGitHub(), "o/r", "a" * 40, 1) == RepoConfig()
 
 
+def test_parse_repo_config_huge_int_toml_raises_valueerror_yields_defaults_292():
+    """Regression #292: a >4300-digit TOML integer makes tomllib raise a
+    plain ValueError (Python's int-string limit), not TOMLDecodeError, and
+    it escaped parse_repo_config — a bad review.toml broke every review.
+    Every parse failure must fall back to defaults, never raise."""
+    from engine.rules import RepoConfig, fetch_repo_config, parse_repo_config
+
+    huge = "min_confidence = " + "9" * 5000
+    nested = "x = " + "[" * 2000 + "]" * 2000
+    for text in (huge, nested):
+        assert parse_repo_config(text) == RepoConfig()
+
+    class FakeGitHub:
+        def get_file_contents(self, repo, path, ref, installation_id):
+            return huge
+
+    assert fetch_repo_config(FakeGitHub(), "o/r", "a" * 40, 1) == RepoConfig()
+
+
 def test_parse_repo_config_preserves_glob_and_context_edge_spaces_1531():
     """Regression #1531: skip_paths/context_files are path globs, not
     labels — edge spaces significant in filenames must survive parsing,

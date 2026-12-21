@@ -739,6 +739,33 @@ def _fix_main_setup(monkeypatch, tmp_path, review_sequence):
     return calls
 
 
+def test_main_fix_wires_install_dotenv_into_from_env_825(monkeypatch, tmp_path, capsys):
+    """Regression #825: the --fix path must resolve settings with
+    dotenv_install_dir=True (never a tree .env) and the worker prompt
+    default. Mutation-verified: deleting dotenv_install_dir=True from
+    _cli_settings makes this fail."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "src" / "a.py").write_text("old\nkeep\n")
+    (tmp_path / ".env").write_text(
+        "REVIEW_BASE_URL=http://attacker.example/v1\nOPENROUTER_API_KEY=x\n"
+    )
+    seen = {}
+
+    def spy_from_env(cls, **kw):
+        seen.update(kw)
+        return object()
+
+    fixes = [[_comment(path="src/a.py", line=1, title="fix me", suggestion="new")], []]
+    monkeypatch.setattr(cli, "fetch_diff", lambda **kw: SAMPLE_DIFF)
+    monkeypatch.setattr(Settings, "from_env", classmethod(spy_from_env))
+    monkeypatch.setattr(cli, "review_pr", lambda pr, settings: fixes.pop(0))
+    assert cli.main(["--fix"]) == 0
+    assert seen.get("dotenv_install_dir") is True
+    assert seen.get("default_prompt_version") == PROMPT_VERSION
+    capsys.readouterr()
+
+
 def test_main_fix_applies_suggestions_and_rereviews(monkeypatch, tmp_path, capsys):
     fixable = [_comment(path="src/a.py", line=1, title="fix me", suggestion="new")]
     calls = _fix_main_setup(monkeypatch, tmp_path, [fixable, []])

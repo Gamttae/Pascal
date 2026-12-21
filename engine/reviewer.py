@@ -63,6 +63,40 @@ def _loads_first_wins(text: str):
     return json.loads(text, object_pairs_hook=_first_wins_object)
 
 
+def _loads_first_json_array(text: str) -> list | None:
+    """First decodable top-level JSON array in model output (#720).
+
+    Prose around the array may itself contain brackets — a leading
+    label like ``Verdicts [verify]:`` or a trailing citation like
+    ``[1]``. Slicing from the first ``[`` to the last ``]`` pulls those
+    brackets into the JSON text and fails the decode. Instead try
+    ``raw_decode`` at each ``[`` and prefer the first array shaped like
+    the payload (empty or containing an object), falling back to the
+    first decodable array; None when nothing decodes. Decoding starts
+    at the array itself, so nested brackets inside JSON strings are
+    handled by the decoder, not a bracket scan.
+    """
+    decoder = json.JSONDecoder(object_pairs_hook=_first_wins_object)
+    fallback: list | None = None
+    pos = text.find("[")
+    while pos != -1:
+        try:
+            value, _end = decoder.raw_decode(text, pos)
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            # ValueError covers digit-limited huge ints; RecursionError
+            # covers deeply nested output (#1240/#1967) — never crash
+            # the tolerant verify parser.
+            pos = text.find("[", pos + 1)
+            continue
+        if isinstance(value, list):
+            if not value or any(isinstance(item, dict) for item in value):
+                return value
+            if fallback is None:
+                fallback = value
+        pos = text.find("[", pos + 1)
+    return fallback
+
+
 def _estimate_tokens(text: str) -> int:
     """Rough token estimate: UTF-8 byte length // 4 (#161).
 
@@ -747,19 +781,11 @@ def _apply_verification(
         text = chat(messages, settings, VERIFY_PROMPT_VERSION, budget=budget)
     except Exception:
         return fail("verify chat failed")
-    start, end = text.find("["), text.rfind("]")
-    if start == -1 or end <= start:
+    if "[" not in text:
         return fail("unparseable verify output")
-    try:
-        data = _loads_first_wins(text[start : end + 1])
-    except (
-        json.JSONDecodeError,
-        ValueError,
-        RecursionError,
-    ):  # #1240 deep/huge-int model output degrades to no-findings
+    data = _loads_first_json_array(text)
+    if data is None:
         return fail("invalid JSON in verify output")
-    if not isinstance(data, list):
-        return fail("verify verdicts not a list")
     # Per-item tolerance (#656): a cosmetic deviation in one
     # verdict (capitalized "Confirmed", digit-string index) must
     # not discard valid verdicts for the others — in particular an

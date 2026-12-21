@@ -301,6 +301,74 @@ def test_late_batch_call_uses_cached_answer_without_resubmitting(tmp_path, monke
     assert not (tmp_path / "data" / "batch" / f"{KEY}.json").exists()
 
 
+def test_call_cache_write_oserror_returns_answer_and_keeps_claim_670(
+    tmp_path, monkeypatch, caplog
+):
+    """Regression #670: a transient OSError from cache.write on the
+    completed path must not escape into route fallthrough (a second
+    billed call); return the extracted answer, keep the claim for
+    reconcile, and log the failure."""
+    import logging
+
+    monkeypatch.chdir(tmp_path)
+    fake = _install(monkeypatch, [_submitted("b-1"), _completed(KEY, "answer-1")])
+    real_write = cache.write
+
+    def boom(key, content):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cache, "write", boom)
+    with caplog.at_level(logging.WARNING):
+        assert batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30) == "answer-1"
+    assert KEY in caplog.text
+    claim = tmp_path / "data" / "batch" / f"{KEY}.json"
+    assert claim.exists()
+    assert json.loads(claim.read_text())["batch_id"] == "b-1"
+    assert cache.read(KEY) is None
+
+    monkeypatch.setattr(cache, "write", real_write)
+    fake2 = _install(monkeypatch, [_completed(KEY, "answer-1")])
+    assert batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30) == "answer-1"
+    posts = [c for c in fake.calls + fake2.calls if c[0] == "POST"]
+    assert len(posts) == 1
+    assert cache.read(KEY) == "answer-1"
+    assert not claim.exists()
+
+
+def test_reconcile_cache_write_oserror_keeps_claim_and_continues_670(
+    tmp_path, monkeypatch, caplog
+):
+    """Regression #670: cache.write raising OSError in reconcile must
+    keep that claim for the next pass and continue filing the rest of
+    the claims instead of aborting the whole pass."""
+    import logging
+
+    monkeypatch.chdir(tmp_path)
+    key_a, key_b = "a" * 40, "b" * 40
+    _claim_file(tmp_path, key_a, "b-a")
+    _claim_file(tmp_path, key_b, "b-b")
+    _install(
+        monkeypatch,
+        [_completed(key_a, "answer-a"), _completed(key_b, "answer-b")],
+    )
+    real_write = cache.write
+
+    def fail_a(key, content):
+        if key == key_a:
+            raise OSError(28, "No space left on device")
+        return real_write(key, content)
+
+    monkeypatch.setattr(cache, "write", fail_a)
+    with caplog.at_level(logging.WARNING):
+        filed = batch.reconcile(OR, "k")
+    assert filed == [key_b]
+    assert key_a in caplog.text
+    assert cache.read(key_a) is None
+    assert (tmp_path / "data" / "batch" / f"{key_a}.json").exists()
+    assert cache.read(key_b) == "answer-b"
+    assert not (tmp_path / "data" / "batch" / f"{key_b}.json").exists()
+
+
 def test_completed_answer_is_durable_before_claim_clears(tmp_path, monkeypatch):
     """F1 regression: the answer must be in the cache BEFORE the
     claim is cleared. Clearing first loses both (no answer filed,
@@ -321,8 +389,10 @@ def test_completed_answer_is_durable_before_claim_clears(tmp_path, monkeypatch):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(cache, "write", boom)
-    with pytest.raises(OSError):
-        batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30)
+    # #670: the paid answer is returned rather than raising OSError into
+    # route fallthrough (a second synchronous spend); the claim survives
+    # so no resubmit can ever happen for this request.
+    assert batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30) == "answer-1"
     # The write failed AFTER the answer was durable in the batch:
     # the claim survives (batch id recorded), so no resubmit can
     # ever happen for this request — that is the invariant.
@@ -402,8 +472,9 @@ def test_cache_commit_failure_keeps_batch_claim_recoverable(tmp_path, monkeypatc
         return real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", fail_cache_commit)
-    with pytest.raises(OSError, match="cache commit failure"):
-        batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30)
+    # #670: cache commit failure keeps the claim and still returns the
+    # already-billed answer (no OSError into route fallthrough).
+    assert batch.call(OR, "k", "m/x:batch", KEY, BODY, wait_s=30) == "answer-1"
 
     claim_path = tmp_path / "data" / "batch" / f"{KEY}.json"
     assert json.loads(claim_path.read_text())["batch_id"] == "b-cache"

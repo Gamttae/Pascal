@@ -59,6 +59,31 @@ def _client(routes):
     return client
 
 
+def test_gitlab_api_json_closes_http_error_response_789():
+    """Regression #789: GitLabClient._api_json must close the HTTPError
+    response body before propagating it; code and headers stay valid."""
+    import email.message
+    import io
+
+    fp = io.BytesIO(b'{"message":"Not Found"}')
+    headers = email.message.Message()
+    headers["X-Probe"] = "1"
+
+    class RaisingOpener:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url, 404, "Not Found", headers, fp
+            )
+
+    client = GitLabClient("tok")
+    client._opener = RaisingOpener()
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client._api_json("GET", "/projects/1/merge_requests/7")
+    assert excinfo.value.code == 404
+    assert excinfo.value.headers["X-Probe"] == "1"
+    assert fp.closed
+
+
 def test_gitlab_client_strips_token_before_storing_and_sending():
     """Regression #2233: __init__ validated token.strip() but stored
     the unstripped token, so a trailing newline (mounted secret/.env)

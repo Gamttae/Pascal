@@ -127,6 +127,51 @@ def test_read_bounded_slow_drip_times_out():
     assert _time.monotonic() - started < 2.0
 
 
+def test_github_api_closes_http_error_responses_789(tmp_path, monkeypatch):
+    """Regression #789: an HTTPError raised by opener.open() is never
+    entered as a with-block, so _api_json, _api_text and the token fetch
+    must close its response body before propagating while keeping code
+    and headers available to callers."""
+    import email.message
+    import io
+    import urllib.error
+
+    path, _ = _key_file(tmp_path)
+    headers = email.message.Message()
+    headers["X-Probe"] = "1"
+
+    def make_app():
+        fp = io.BytesIO(b'{"message":"Not Found"}')
+
+        class Opener:
+            def open(self, request, timeout):
+                raise urllib.error.HTTPError(
+                    request.full_url, 404, "Not Found", headers, fp
+                )
+
+        app = GitHubApp(app_id="12345", private_key_path=path)
+        app._opener = Opener()
+        return app, fp
+
+    def check(call, *, patch_token=True):
+        app, fp = make_app()
+        if patch_token:
+            monkeypatch.setattr(app, "installation_token", lambda _i: "tok")
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            call(app)
+        assert excinfo.value.code == 404
+        assert excinfo.value.headers["X-Probe"] == "1"
+        assert fp.closed
+
+    check(lambda app: app._api_json("GET", "/repos/o/r/pulls/1", 3))
+    check(
+        lambda app: app._api_text(
+            "GET", "/repos/o/r/pulls/1", 3, accept="application/vnd.github.diff"
+        )
+    )
+    check(lambda app: app.installation_token(3), patch_token=False)
+
+
 def test_api_json_refuses_oversized_response(tmp_path, monkeypatch):
     """#144: GitHub _api_json must refuse an over-cap body."""
     path, _ = _key_file(tmp_path)

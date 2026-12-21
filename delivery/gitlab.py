@@ -84,8 +84,12 @@ class GitLabClient:
                 **({"Content-Type": "application/json"} if payload is not None else {}),
             },
         )
-        with self._opener.open(request, timeout=self._timeout_s) as response:
-            raw = _read_bounded(response)  # capped transport read (#144)
+        try:
+            with self._opener.open(request, timeout=self._timeout_s) as response:
+                raw = _read_bounded(response)  # capped transport read (#144)
+        except urllib.error.HTTPError as exc:
+            exc.close()  # #789
+            raise
         if not raw:
             return None
         return json.loads(raw)

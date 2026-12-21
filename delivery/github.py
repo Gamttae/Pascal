@@ -263,8 +263,14 @@ class GitHubApp:
                 "X-GitHub-Api-Version": GITHUB_API_VERSION,
             },
         )
-        with self._opener.open(request, timeout=self._timeout_s) as response:
-            payload = json.loads(_read_bounded(response, timeout_s=self._timeout_s))
+        try:
+            with self._opener.open(request, timeout=self._timeout_s) as response:
+                payload = json.loads(_read_bounded(response, timeout_s=self._timeout_s))
+        except urllib.error.HTTPError as exc:
+            # #789: open() raises before any with-block; close the error
+            # response body, keeping code/headers for the caller.
+            exc.close()
+            raise
         token = payload.get("token") if isinstance(payload, dict) else None
         expires = payload.get("expires_at") if isinstance(payload, dict) else None
         if not isinstance(token, str) or not token:
@@ -366,8 +372,12 @@ class GitHubApp:
                 **({"Content-Type": "application/json"} if body is not None else {}),
             },
         )
-        with self._opener.open(request, timeout=self._timeout_s) as response:
-            raw = _read_bounded(response, timeout_s=self._timeout_s)
+        try:
+            with self._opener.open(request, timeout=self._timeout_s) as response:
+                raw = _read_bounded(response, timeout_s=self._timeout_s)
+        except urllib.error.HTTPError as exc:
+            exc.close()  # #789
+            raise
         if not raw:
             return None
         return json.loads(raw)
@@ -395,8 +405,12 @@ class GitHubApp:
                 "X-GitHub-Api-Version": GITHUB_API_VERSION,
             },
         )
-        with self._opener.open(request, timeout=self._timeout_s) as response:
-            raw = _read_bounded(response, timeout_s=self._timeout_s)
+        try:
+            with self._opener.open(request, timeout=self._timeout_s) as response:
+                raw = _read_bounded(response, timeout_s=self._timeout_s)
+        except urllib.error.HTTPError as exc:
+            exc.close()  # #789
+            raise
         return raw.decode("utf-8")
 
     def _fetch_pull_diff(self, repo: str, number: int, installation_id: int) -> str:

@@ -6076,6 +6076,43 @@ def test_worker_finish_reports_lease_lost_to_stale_worker(tmp_path, monkeypatch)
     assert github.create_count == 0
 
 
+def test_finish_uses_finish_time_clock_not_claim_snapshot_187(tmp_path, monkeypatch):
+    """Regression #187: a production tick (now=None) whose lease expired
+    unrenewed before finish must not complete the job using the stale
+    claim-start timestamp. The finish check runs against the clock at
+    finish time, so the expired job is reported lease_lost and left for
+    reclaim instead of being marked complete with a rewound updated_at."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr("delivery.store.time.time", lambda: clock["now"])
+    monkeypatch.setattr("delivery.worker.time.time", lambda: clock["now"])
+    base_review = _fake_review(store)
+
+    def slow_review(pr, settings, *, budget):
+        clock["now"] = 1200.0  # lease_until was 1000 + 100; expired
+        return base_review(pr, settings, budget=budget)
+
+    monkeypatch.setattr("delivery.worker.review_pr", slow_review)
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, FakeGitHub()),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=True,
+        lease_seconds=100,
+    )
+    result = worker.run_once(worker_id="test")  # live clock tick (now=None)
+
+    assert result == {"job_id": job.job_id, "status": "lease_lost"}
+    with sqlite3.connect(tmp_path / "delivery.sqlite3") as conn:
+        row = conn.execute(
+            "SELECT state FROM review_jobs WHERE job_id = ?", (job.job_id,)
+        ).fetchone()
+    assert row == ("processing",)
+
+
 def test_worker_finish_helper_true_for_current_owner(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     _job(store)

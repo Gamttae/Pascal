@@ -871,6 +871,10 @@ class DeliveryWorker:
         # so a timed-out join cannot let an in-flight renewal overwrite it
         # (#2228).
         self._lease_write_lock = threading.Lock()
+        # #187: set per tick; True when run_once sampled its own live
+        # clock (production), False when a caller injected a fixed `now`
+        # (tests). In live mode _finish judges against a finish-time clock.
+        self._finish_uses_live_clock = False
 
     @staticmethod
     def _validate_budget(budget_usd) -> Decimal:
@@ -944,6 +948,7 @@ class DeliveryWorker:
         # command drain (#980): reusing tick-start `current` would make
         # lease_until = tick_start + lease_seconds, so a slow drain
         # could leave the claim born expired and immediately reclaimable.
+        self._finish_uses_live_clock = now is None
         claim_now = time.time() if now is None else current
         try:
             claim = self.store.claim_next(
@@ -2511,15 +2516,20 @@ class DeliveryWorker:
                     )
                     return False
         token = claim.lease_token
-        if token == self._gate_lease_token:
-            # The renewal thread may have restamped the row past the
-            # tick's timestamp: judge the lease against the clock.
+        if self._finish_uses_live_clock:
+            # #187: a production tick judges the lease against the clock
+            # at finish time, never the claim-start snapshot that may sit
+            # before a long review/drain or a failed renewal. A lease
+            # that expired unrenewed must not be completed after the fact.
             finished = self.store.finish(claim.job_id, token, state=state)
+        elif token == self._gate_lease_token:
+            # The renewal thread may have restamped the row past the
+            # tick's timestamp: judge the lease against the clock, with
+            # the fake-clock fallback for tests.
+            finished = self.store.finish(claim.job_id, token, state=state)
+            if not finished:
+                finished = self.store.finish(claim.job_id, token, now=now, state=state)
         else:
-            finished = self.store.finish(claim.job_id, token, now=now, state=state)
-        if not finished and token == self._gate_lease_token:
-            # The fake-clock seam: a test may drive a tick's stamp past
-            # the real clock, which no renewal could have reached.
             finished = self.store.finish(claim.job_id, token, now=now, state=state)
         if not finished:
             logger.warning("lost lease finishing job %s state=%s", claim.job_id, state)

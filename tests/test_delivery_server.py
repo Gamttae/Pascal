@@ -1940,11 +1940,20 @@ def test_head_healthz_returns_200_headers_without_body(tmp_path):
         assert resp.status == 200
         assert body == b""
         assert resp.getheader("Content-Type") == "application/json"
-        assert int(resp.getheader("Content-Length")) == len(b'{"status":"ok"}')
+        head_length = int(resp.getheader("Content-Length"))
         assert resp.getheader("X-Content-Type-Options") == "nosniff"
 
         get_resp, get_body = _get(server, "/healthz")
-        assert get_resp.status == 200 and json.loads(get_body) == {"status": "ok"}
+        assert get_resp.status == 200
+        # #674: the probe body carries worker liveness next to the ok.
+        assert json.loads(get_body) == {
+            "status": "ok",
+            "worker_alive": False,
+            "worker_last_seen_at": None,
+            "worker_last_seen_age_s": None,
+        }
+        # #2856: HEAD advertises the byte length GET answers with.
+        assert head_length == len(get_body)
 
         conn = _hc.HTTPConnection("127.0.0.1", server.server_port)
         conn.request("HEAD", "/no-such-path")

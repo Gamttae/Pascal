@@ -2492,6 +2492,41 @@ def test_shared_cap_cannot_be_bound_after_review_spend_268(tmp_path):
     assert row == ("cap-1",)
 
 
+def test_command_and_feedback_timestamps_must_be_finite_258(tmp_path):
+    """Regression #258: NaN/inf/bool/non-numeric now values bound into
+    command/feedback timestamps (NaN as NULL) and caused double claims,
+    wedged polls, re-execution, or IntegrityError."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    cid = store.record_command(
+        repo="owner/repo",
+        number=17,
+        installation_id=3,
+        command="review",
+    )
+    bad_nows = [float("nan"), float("inf"), -float("inf"), True, "1000", 10**400]
+    for bad in bad_nows:
+        with pytest.raises(ValueError):
+            store.pending_commands(now=bad)
+        with pytest.raises(ValueError):
+            store.claim_command(cid, "tok", now=bad)
+        # Failed validation must not have claimed the command.
+        assert store.pending_commands(now=1000.0)[0]["command_id"] == cid
+        with pytest.raises(ValueError):
+            store.mark_command_processed(cid, claim_token="tok", now=bad)
+        with pytest.raises(ValueError):
+            store.record_feedback(
+                repo="owner/repo",
+                number=17,
+                comment_id=1,
+                sentiment="positive",
+                reaction_count=1,
+                now=bad,
+            )
+    assert store.claim_command(cid, "tok", now=1000.0) is True
+    assert store.mark_command_processed(cid, claim_token="tok", now=1001.0) is True
+    assert store.pending_commands(now=1002.0) == []
+
+
 def test_only_proven_unsent_attempt_can_release_reservation(tmp_path):
     store = DeliveryStore(tmp_path / "delivery.sqlite3")
     job = _enqueue(store)

@@ -217,6 +217,65 @@ def effective_webhook_port() -> int:
     return _env_port()
 
 
+_ENV_TMP_ORPHAN_AGE_S = 3600.0
+_ENV_TMP_SUFFIX_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
+
+
+def _is_env_tmp_orphan_name(name: str) -> bool:
+    """True iff `name` matches a temp file _set_env_model can leave.
+
+    mkstemp(prefix=".env.", suffix=".tmp") emits `.env.<8 random>.tmp`
+    (#788); only that exact shape is swept, never operator files like
+    `.env.backup.tmp`.
+    """
+    if not (name.startswith(".env.") and name.endswith(".tmp")):
+        return False
+    middle = name[len(".env.") : -len(".tmp")]
+    return len(middle) == 8 and all(c in _ENV_TMP_SUFFIX_CHARS for c in middle)
+
+
+def _sweep_env_tmp_orphans(
+    env_path: str | Path = ".env",
+    *,
+    now: float | None = None,
+    max_age_s: float = _ENV_TMP_ORPHAN_AGE_S,
+) -> None:
+    """Remove aged ``.env.<random>.tmp`` orphans left by a crash (#788).
+
+    _set_env_model unlinks its temp file on exceptions, but kill -9 or
+    power loss between mkstemp and replace leaves it behind forever.
+    Only writer-shaped names older than a grace cutoff are removed, so
+    a concurrent dashboard save's in-flight temp file is safe. Best-effort:
+    an unreadable directory must never block server startup.
+    """
+    path = Path(env_path)
+    directories = {path.parent}
+    try:
+        if path.is_symlink():
+            # A symlinked .env is replaced at its resolved target (#2176),
+            # so its temp file lives in the target's directory.
+            directories.add(path.resolve().parent)
+    except OSError:
+        pass
+    cutoff = (time.time() if now is None else now) - max_age_s
+    for directory in directories:
+        try:
+            with os.scandir(directory) as scanner:
+                for entry in scanner:
+                    if not _is_env_tmp_orphan_name(entry.name):
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                            continue
+                        os.unlink(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+
 def _set_env_model(env_path: str | Path, model: str) -> None:
     """Persist REVIEW_MODEL=<model> in the .env file (backup selection, #76).
 
@@ -1045,6 +1104,8 @@ def main(argv=None) -> int:
     parser.parse_args([] if argv is None else argv)
     load_dotenv()
     configure_logging(log_to=log_file("server"))
+    # #788: reclaim temp files left by a crash mid-.env rewrite.
+    _sweep_env_tmp_orphans()
     secret = (os.environ.get("GITHUB_WEBHOOK_SECRET") or "").strip()
     if not secret:
         raise SystemExit("GITHUB_WEBHOOK_SECRET is required")

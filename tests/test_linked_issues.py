@@ -33,6 +33,17 @@ def test_linked_issues_require_ascii_digits():
     assert parse_linked_issue_numbers("Fixes #1, #12٣ and #4") == [1, 4]
 
 
+def test_parse_linked_issue_numbers_oxford_comma_231():
+    """Regression #231: the list separator accepted `,` or `and` but not
+    `, and`, so references after an Oxford-comma conjunction were
+    silently dropped."""
+    assert parse_linked_issue_numbers("Closes #1, and #2") == [1, 2]
+    assert parse_linked_issue_numbers("Fixes #1, #2, and #3") == [1, 2, 3]
+    assert parse_linked_issue_numbers("Closes #1, #2 and #3") == [1, 2, 3]
+    assert parse_linked_issue_numbers("Closes #1 and #2") == [1, 2]
+    assert parse_linked_issue_numbers("Closes #1, and #2, and #3") == [1, 2, 3]
+
+
 def test_parse_linked_issue_numbers_ignores_bare_mentions():
     assert parse_linked_issue_numbers("See #99 for background") == []
     assert parse_linked_issue_numbers("no numbers here") == []

@@ -506,6 +506,43 @@ def test_budgeted_non_text_content_settles_at_bound_279(tmp_path, monkeypatch, b
     assert store.spend_state(job.job_id)["reserved_usd"] == "0"
 
 
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"cost": Decimal("0.0003"), "prompt_tokens": 10, "completion_tokens": 20},
+        types.SimpleNamespace(
+            cost=Decimal("0.0003"), prompt_tokens=10, completion_tokens=20
+        ),
+    ],
+    ids=["dict-usage", "object-decimal-cost"],
+)
+def test_budgeted_decimal_cost_and_dict_usage_attest_283(tmp_path, monkeypatch, usage):
+    """Regression #283: Decimal usage.cost and dict-shaped usage used to be
+    dropped by inline fact extraction, settling at the reservation bound with
+    an invalid attestation instead of the billed amount."""
+    response = _openrouter_inline_response()
+    response.usage = usage
+    store, job, budget, settings, sent = _openrouter_harness(
+        monkeypatch,
+        tmp_path,
+        generation_stats=_unavailable_generation_record,
+        response=response,
+    )
+
+    assert (
+        client_mod.chat(
+            [{"role": "user", "content": "hi"}], settings, "v5", budget=budget
+        )
+        == "[]"
+    )
+    attempt = store.spend_attempts(job.job_id)[-1]
+    assert attempt["state"] == "settled"
+    assert attempt["details"]["attestation_valid"] is True
+    assert Decimal(attempt["details"]["actual_cost_usd"]) == Decimal("0.0003")
+    assert attempt["details"]["prompt_tokens"] == 10
+    assert attempt["details"]["completion_tokens"] == 20
+
+
 def test_recovery_refuses_a_record_that_disagrees_with_the_journalled_response(
     tmp_path, monkeypatch
 ):

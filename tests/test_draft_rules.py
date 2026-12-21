@@ -258,6 +258,19 @@ def test_draft_rules_cli_limit_truncation_is_reported(tmp_path, capsys):
     assert "more qualifying clusters omitted" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_draft_rules_cli_blank_out_dir_is_parser_error_573(blank, capsys):
+    """Regression #573: an explicitly empty/whitespace --out-dir must be
+    rejected with a parser error, not resolve to Path('.') and write
+    draft files into the CWD. Mutation-verified: dropping the blank
+    check lets it proceed into the ledger-open path instead of exiting
+    2 from argparse."""
+    with pytest.raises(SystemExit) as exc:
+        draft_rules.main(["--db", "unused.sqlite3", "--out-dir", blank])
+    assert exc.value.code == 2
+    assert "--out-dir" in capsys.readouterr().err
+
+
 def test_draft_rules_cli_missing_db_is_clean_error(tmp_path, capsys):
     assert draft_rules.main(["--db", str(tmp_path / "nope.sqlite3")]) == 1
     assert "Error opening delivery ledger" in capsys.readouterr().err

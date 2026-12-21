@@ -98,6 +98,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--min-occurrences must be >= 1")
     if args.limit < 1:
         parser.error("--limit must be >= 1")
+    # #573: an explicitly blank --out-dir (e.g. --out-dir "$OUT" with OUT
+    # unset) silently became Path("") == Path(".") and scattered draft
+    # files into the CWD. Reject blank-but-present values instead.
+    if not args.out_dir.strip():
+        parser.error("--out-dir must not be empty")
 
     # The worker and the server read .env (delivery/worker.py, delivery/server.py);
     # without this, a REVIEW_DELIVERY_DB set there is ignored and these tools

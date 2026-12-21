@@ -2121,6 +2121,16 @@ class DeliveryWorker:
         except Exception:  # noqa: BLE001 — feedback polling is best-effort
             logger.debug("reaction feedback poll skipped for %s#%s", claim.repo, number)
             return
+        # #275: a shape-violating client (None/int/dict) must not raise
+        # outside the best-effort guard and burn the job's attempts.
+        if not isinstance(remote, list):
+            logger.debug(
+                "reaction feedback skipped non-list response for %s#%s (%s)",
+                claim.repo,
+                number,
+                type(remote).__name__,
+            )
+            return
         wanted = {}
         for comment in stored:
             if not isinstance(comment, dict):
@@ -4009,6 +4019,17 @@ class DeliveryWorker:
             return {"job_id": claim.job_id, "status": "blocked", "reason": reason}
         except Exception as exc:  # noqa: BLE001 — a read-only fetch can retry safely
             logger.warning("review post preflight deferred (%s)", _describe(exc))
+            self._retry_shorten_pending = True
+            return {"job_id": claim.job_id, "status": "retry_later"}
+        # #275: list_reviews must be a list. A dict iterated its keys
+        # (found no marker, then POSTed a duplicate) and None/int raised
+        # past the preflight guard; route non-list answers through the
+        # same retryable preflight failure instead.
+        if not isinstance(remote_reviews, list):
+            logger.warning(
+                "review post preflight deferred (list_reviews returned %s)",
+                type(remote_reviews).__name__,
+            )
             self._retry_shorten_pending = True
             return {"job_id": claim.job_id, "status": "retry_later"}
         # A missing/non-str stored head_sha can never equal the

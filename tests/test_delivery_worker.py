@@ -1544,6 +1544,61 @@ def test_deliver_gitlab_matches_own_note_and_ignores_foreign_author_274(
         assert len(created) == (0 if author == "pascal-bot" else 1)
 
 
+def test_deliver_non_list_reviews_is_retryable_not_duplicate_post_275(
+    tmp_path, monkeypatch
+):
+    """Regression #275: list_reviews returning a dict iterated its keys,
+    found no marker, and POSTed a duplicate; a non-list answer must take
+    the existing retryable preflight path instead."""
+
+    class DictReviewsGitHub(FakeGitHub):
+        def list_reviews(self, repo, number, installation_id):
+            return {"id": 999, "body": f"already posted\n\n{marker}"}
+
+        def create_review(self, *args, **kwargs):
+            self.create_count += 1
+            return 88
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    job = _job(store)
+    marker = f"<!-- pascal:{job.job_id} -->"
+    store.save_review_result(
+        job.job_id,
+        marker,
+        {
+            "repo": "owner/repo",
+            "number": 17,
+            "head_sha": "a" * 40,
+            "summary": "Finding",
+            "comments": [
+                {
+                    "path": "src/a.py",
+                    "line": 1,
+                    "side": "RIGHT",
+                    "body": "Breaks.",
+                }
+            ],
+            "rejected_comments": [],
+            "attestation": {"valid": True},
+        },
+        state="ready",
+    )
+    github = DictReviewsGitHub()
+    worker = DeliveryWorker(
+        store,
+        cast(GitHubApp, github),
+        _settings(),
+        budget_usd="0.01",
+        max_completion_tokens=100,
+        dry_run=False,
+        lease_seconds=10,
+    )
+    result = worker.run_once(worker_id="test", now=time.time())
+    assert result is not None and result["status"] == "retry_later", result
+    assert github.create_count == 0
+    assert store.get_review_result(job.job_id)["state"] == "ready"
+
+
 @pytest.mark.parametrize(
     "forged",
     [
@@ -5194,6 +5249,31 @@ def test_worker_reaction_poll_skips_non_scalar_comment_fields(tmp_path, monkeypa
             "ORDER BY comment_id, sentiment"
         ).fetchall()
     assert rows == [(100, "negative", 1), (100, "positive", 2)]
+
+
+def test_poll_reaction_feedback_tolerates_nonlist_remote_275(tmp_path, monkeypatch):
+    """Regression #275: a protocol-violating client returning a non-list
+    from list_review_comments (None, int, dict) must not raise outside
+    the poll's best-effort guard and burn the job's attempts."""
+    for idx, remote in enumerate((None, 123, {"id": 1, "body": "x"})):
+        store = DeliveryStore(tmp_path / f"delivery-{idx}.sqlite3")
+        _seed_stored_review(store, [_STORED_FINDING])
+        _job(store)
+
+        class RemoteShapeGitHub(ConversationalGitHub):
+            def list_review_comments(self, repo, number, installation_id):
+                return remote
+
+        monkeypatch.setattr("delivery.worker.review_pr", _fake_review(store))
+        worker = DeliveryWorker(
+            store,
+            cast(GitHubApp, RemoteShapeGitHub()),
+            _settings(),
+            budget_usd="0.01",
+            max_completion_tokens=100,
+        )
+        result = worker.run_once(worker_id="test", now=time.time())
+        assert result is not None and result["status"] == "dry_run", remote
 
 
 def test_reactions_on_another_recent_pr_are_recorded(tmp_path, monkeypatch):

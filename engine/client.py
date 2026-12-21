@@ -637,9 +637,19 @@ def _costs_agree(inline_cost: Decimal, record_cost: Decimal) -> bool:
         return False
     if record_cost > inline_cost:
         return False
-    truncated = inline_cost.quantize(
-        _GENERATION_RECORD_COST_DECIMALS, rounding=ROUND_DOWN
-    )
+    try:
+        truncated = inline_cost.quantize(
+            _GENERATION_RECORD_COST_DECIMALS, rounding=ROUND_DOWN
+        )
+    except InvalidOperation:
+        # #719: a provider amount too large for the default 28-digit
+        # context to quantize to the record's 9dp resolution is outside
+        # the comparable range. It cannot be the record's truncated form
+        # of the response's figure, so it is a disagreement — settling
+        # at the conservative max cost with an invalid attestation
+        # instead of crashing the post-journal attestation path and
+        # wedging recovery forever.
+        return False
     return truncated == record_cost
 
 

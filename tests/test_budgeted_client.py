@@ -754,6 +754,59 @@ def test_generation_record_cost_is_the_response_cost_truncated():
     )
 
 
+def test_costs_agree_unquantizable_amounts_read_as_disagreement_719():
+    """Regression #719: _costs_agree raised decimal.InvalidOperation when
+    a provider reported an amount too large to quantize to the record's
+    9-decimal resolution under the default 28-digit context. Both
+    operands are finite and non-negative, so the guards let them through
+    and the quantize crashed the attestation path after journalling,
+    permanently wedging recovery. An amount outside the comparable range
+    is a disagreement (False), never a crash."""
+    huge = Decimal("1E+30")
+    assert client_mod._costs_agree(huge, huge) is False
+    assert client_mod._costs_agree(Decimal("1E+1000"), Decimal("1E+1000")) is False
+    # Controls: ordinary amounts still agree/disagree as before.
+    assert client_mod._costs_agree(Decimal("0.00033176545"), Decimal("0.000331765"))
+    assert not client_mod._costs_agree(Decimal("0.00033176545"), Decimal("0.000331766"))
+
+
+def test_spend_attestation_settles_unquantizable_costs_as_disagreement_719():
+    """Regression #719 at the attestation callsite: a response and
+    record both reporting an absurd finite cost settle at the larger
+    figure with the disagreement basis and invalid attestation, instead
+    of raising InvalidOperation and retaining the reservation forever."""
+    huge = Decimal("1E+30")
+    cost, details = client_mod._openrouter_spend_attestation(
+        inline_facts={
+            "total_cost": huge,
+            "provider_name": "ProviderX",
+            "served_models": ["model-x-20260826"],
+            "selected_model": "model-x-20260826",
+            "inline_prompt_tokens": 10,
+            "inline_completion_tokens": 20,
+        },
+        stats={
+            "model": "model-x-20260826",
+            "provider_name": "ProviderX",
+            "total_cost": huge,
+            "tokens_prompt": 10,
+            "tokens_completion": 20,
+        },
+        generation_id="gen-test",
+        content="[]",
+        model="model-x",
+        slug="ProviderX",
+        max_prompt_tokens=1000,
+        max_completion_tokens=100,
+        served_model_names=("model-x", "model-x-20260826"),
+        quantization="not-reported",
+        price_policy_id="test:price-policy",
+    )
+    assert cost == huge
+    assert details["cost_basis"] == "openrouter:cost-sources-disagree"
+    assert details["attestation_valid"] is False
+
+
 def test_a_record_cost_that_is_not_a_decimal_is_still_settled():
     """The provider layer reports a Decimal, but the cost must be settled
     as one whatever the record carries — a numeric amount is coerced, not

@@ -2357,6 +2357,34 @@ def test_dedupe_comments_tie_on_severity_keeps_more_confident():
     assert _dedupe_comments([high, low]) == [high]
 
 
+def test_dedupe_comments_collapses_cross_batch_near_duplicates_724():
+    """Regression #724: per-file mode union deduped only by exact
+    (path, line), so ±3-line near-duplicates and same-file identical-title
+    findings from different batches survived where gate.dedupe collapses
+    them. Identical titles in DIFFERENT files stay distinct (#154)."""
+    from engine.schema import Comment
+    from engine.reviewer import _dedupe_comments
+
+    near = [
+        Comment("src/a.py", 10, "major", "correctness", "null check", "b", 0.9),
+        Comment("src/a.py", 12, "minor", "correctness", "off by one", "b", 0.8),
+    ]
+    assert [c.line for c in _dedupe_comments(near)] == [10]
+    same_title = [
+        Comment("src/a.py", 10, "major", "correctness", "Null  check", "b", 0.9),
+        Comment("src/a.py", 50, "major", "correctness", "null check", "b", 0.8),
+    ]
+    assert [c.line for c in _dedupe_comments(same_title)] == [10]
+    across_files = [
+        Comment("src/a.py", 10, "major", "correctness", "Add tests", "b", 0.9),
+        Comment("src/b.py", 20, "major", "correctness", "Add tests", "b", 0.8),
+    ]
+    assert sorted(c.path for c in _dedupe_comments(across_files)) == [
+        "src/a.py",
+        "src/b.py",
+    ]
+
+
 def test_duplicate_json_keys_are_first_wins():
     """#1608: duplicate keys in model output must not silently erase the
     first (real) value — last-wins turned a blocker-bearing v15 envelope

@@ -1059,3 +1059,20 @@ def test_security_md_lists_redelivery_post():
     for endpoint in sorted(redeliver_posts):
         assert endpoint in flat
     assert "scripts/redeliver.py" in flat
+
+
+def test_ci_test_job_pins_node_for_index_html_probes_1559():
+    """Regression #1559: seven copy-script probes in test_index_html.py
+    shell out to `node` and skip wholesale when it is missing. The CI
+    test job set up only Python, relying on runner-image trivia for
+    node; it must pin actions/setup-node at a full SHA and a node
+    version so the probes run by contract, not by accident."""
+    import re
+
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    test_job = ci.split("\n  test:\n", 1)[1]
+    pins = re.findall(r"uses:\s*actions/setup-node@([0-9a-f]{40})\s*#\s*v\S+", test_job)
+    assert pins, "CI test job must pin actions/setup-node at a full commit SHA"
+    assert re.search(r"node-version:\s*['\"]?[\d.]+", test_job), (
+        "CI test job must pin a node-version for the index.html probes"
+    )

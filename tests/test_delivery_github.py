@@ -611,6 +611,55 @@ def test_installation_token_late_store_does_not_regress_cache(tmp_path, monkeypa
     assert app._tokens[1][0] == "NEW-token"  # ...but must not regress the cache
 
 
+def test_installation_token_rejects_naive_expiry_783(tmp_path, monkeypatch):
+    """Regression #783: an expires_at without a timezone must be refused
+    with ValueError instead of being interpreted in local time (wrong
+    cache expiry on non-UTC hosts). Mutation-verified: deleting the
+    tzinfo check accepts the token."""
+    path, _ = _key_file(tmp_path)
+    monkeypatch.setattr(github.time, "time", lambda: 1_800_000_000)
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            return _Response(
+                {"token": "tok-naive", "expires_at": "2030-01-01T00:00:00"}
+            )
+
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    app._opener = FakeOpener()
+    with pytest.raises(ValueError, match="invalid token expiry"):
+        app.installation_token(3)
+
+
+def test_installation_token_near_expiry_returned_uncached_783(tmp_path, monkeypatch):
+    """Regression #783/#1628: a token minted with only seconds of life
+    left is returned (GitHub is the expiry authority; #1628 replaced the
+    old raise) but never cached — the cacheability guard must keep a
+    token inside the skew window out of the cache, or later calls serve
+    it past expiry. Mutation-verified: forcing cacheable=True caches it."""
+    path, _ = _key_file(tmp_path)
+    now = 1_800_000_000
+    monkeypatch.setattr(github.time, "time", lambda: now)
+    expires = (
+        datetime.fromtimestamp(now + 5, tz=timezone.utc)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    calls = []
+
+    class FakeOpener:
+        def open(self, request, timeout):
+            calls.append(request.full_url)
+            return _Response({"token": "tok-short", "expires_at": expires})
+
+    app = GitHubApp(app_id="12345", private_key_path=path)
+    app._opener = FakeOpener()
+    assert app.installation_token(3) == "tok-short"
+    assert 3 not in app._tokens
+    assert app.installation_token(3) == "tok-short"
+    assert len(calls) == 2
+
+
 def test_installation_token_mint_after_forward_clock_step_returns_uncached(
     tmp_path, monkeypatch
 ):

@@ -1380,6 +1380,19 @@ def test_resolve_bind_address_localhost_prefers_ipv4_over_ipv6_first(monkeypatch
     assert addr[0] == "127.0.0.1"
 
 
+def test_delivery_http_server_listen_backlog_covers_request_slots():
+    """Regression #735: _DeliveryHTTPServer inherited socketserver.TCPServer's
+    request_queue_size of 5 while the handler semaphore admits 32 requests,
+    so a burst overflowed the kernel accept queue (RST, no log line) before
+    the semaphore was consulted. The listen backlog must be at least the
+    semaphore capacity."""
+    for cls in (
+        server_module._DeliveryHTTPServer,
+        server_module._DeliveryHTTPServerV6,
+    ):
+        assert cls.request_queue_size >= server_module._MAX_ACTIVE_REQUESTS
+
+
 def test_resolve_bind_address_ipv6_literal_stays_ipv6():
     """Guard for #1333/#1626: an explicit IPv6 literal still binds
     AF_INET6 — the IPv4 preference only applies to resolved names."""

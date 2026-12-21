@@ -55,6 +55,11 @@ _HANDLER_DRAIN_TIMEOUT_S = 2.0
 class _DeliveryHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # #735: TCPServer's default listen backlog is 5, far below the
+    # _MAX_ACTIVE_REQUESTS (32) handler semaphore; a burst overflowed the
+    # kernel accept queue and got RSTs with no log line before admission
+    # control ever ran. Let the semaphore, not the kernel queue, be the limit.
+    request_queue_size = 64
 
     def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
         self._request_slots = threading.BoundedSemaphore(_MAX_ACTIVE_REQUESTS)

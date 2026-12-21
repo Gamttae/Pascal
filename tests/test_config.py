@@ -566,6 +566,34 @@ def test_explicit_base_url_keyless_refuses_instead_of_empty_key(tmp_path, monkey
     assert s.routes[0].api_key == ""
 
 
+def test_explicit_base_url_never_borrows_another_routes_key_174(tmp_path, monkeypatch):
+    """Regression #174: an explicit REVIEW_BASE_URL with no REVIEW_API_KEY
+    must not present another provider's key to the operator-typed host.
+    Only an exact same-endpoint keyed route's key may be used; with none,
+    #728 refuses the keyless route instead (never NVIDIA/OpenRouter/first)."""
+    _clear_route_env(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv-secret-123")
+    monkeypatch.setenv("REVIEW_BASE_URL", "https://example.com/v1")
+    with pytest.raises(ValueError, match="REVIEW_API_KEY") as excinfo:
+        Settings.from_env()
+    assert "nv-secret-123" not in str(excinfo.value)
+
+    # The OpenRouter key is likewise never handed to an unrelated host...
+    _clear_route_env(monkeypatch)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-secret")
+    monkeypatch.setenv("REVIEW_BASE_URL", "https://example.com/v1")
+    with pytest.raises(ValueError, match="REVIEW_API_KEY") as excinfo:
+        Settings.from_env()
+    assert "or-secret" not in str(excinfo.value)
+
+    # ...while the same endpoint's own keyed route is still matched.
+    monkeypatch.setenv("REVIEW_BASE_URL", "https://openrouter.ai/api/v1")
+    s = Settings.from_env()
+    assert s.routes[0].api_key == "or-secret"
+
+
 def test_explicit_hatch_without_model_defaults_to_endpoint_routestable_model(
     tmp_path, monkeypatch
 ):

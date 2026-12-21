@@ -681,6 +681,103 @@ def test_latest_review_comments_skips_dry_run_and_blocked(tmp_path):
     assert store.latest_review_comments("owner/repo", 17) == [{"body": "posted"}]
 
 
+def test_claim_next_uses_ordered_index_without_backlog_sort_773(tmp_path):
+    """Regression #773: the single OR query in claim_next temp-sorted the
+    entire queued backlog on every claim under BEGIN IMMEDIATE. The queued
+    candidate query must be an ordered index seek with no TEMP B-TREE."""
+    from delivery import store as store_module
+
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    conn = store._connect()
+    try:
+        for ignore_ramp in (True, False):
+            sql = store_module._claim_queued_sql(ignore_ramp)
+            params = () if ignore_ramp else (2000.0, "[]")
+            plan = " | ".join(
+                str(row[-1])
+                for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)
+            )
+            assert "TEMP B-TREE" not in plan, plan
+            assert "idx_review_jobs_queued_order" in plan, plan
+            expired_sql = store_module._claim_expired_sql(ignore_ramp)
+            expired_params = (1000.0,) if ignore_ramp else (1000.0, 2000.0, "[]")
+            expired_plan = " | ".join(
+                str(row[-1])
+                for row in conn.execute(
+                    f"EXPLAIN QUERY PLAN {expired_sql}", expired_params
+                )
+            )
+            # Don't pin one index name: with the new ordered index the
+            # planner may legitimately scan it in created_at order and stop
+            # at the first expired row (no temp B-tree) — assert the
+            # planner-independent property instead (#773 review).
+            assert (
+                "idx_review_jobs_claim" in expired_plan
+                or "idx_review_jobs_queued_order" in expired_plan
+            ), expired_plan
+        indexes = {
+            row[1]
+            for row in conn.execute(
+                "SELECT type, name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        assert "idx_review_jobs_queued_order" in indexes
+    finally:
+        conn.close()
+
+
+def test_claim_next_picks_oldest_across_queued_and_expired_773(tmp_path):
+    """#773 guard: splitting the OR into two LIMIT 1 candidates must keep
+    exact oldest-by-(created_at, job_id) ordering across both branches."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    jobs = {}
+    for i, head in enumerate(("a" * 40, "b" * 40, "c" * 40), start=1):
+        job = store.enqueue_review(
+            delivery_id=f"order-{i}",
+            payload_sha256=f"{i}" * 64,
+            repo="owner/repo",
+            number=i,
+            head_sha=head,
+            installation_id=1,
+            prompt_version="v5",
+        )
+        jobs[head[0]] = job.job_id
+    conn = sqlite3.connect(store.path)
+    try:
+        # a=300 (newest), b=100 (oldest), c=200.
+        conn.execute(
+            "UPDATE review_jobs SET created_at = 300 WHERE job_id = ?",
+            (jobs["a"],),
+        )
+        conn.execute(
+            "UPDATE review_jobs SET created_at = 100 WHERE job_id = ?",
+            (jobs["b"],),
+        )
+        conn.execute(
+            "UPDATE review_jobs SET created_at = 200 WHERE job_id = ?",
+            (jobs["c"],),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    # All queued: oldest is b.
+    first = store.claim_next(worker_id="w1", now=1000.0, lease_seconds=10.0)
+    assert first is not None and first.job_id == jobs["b"]
+    # b's lease expired at 1010 (created 100) and is still older than
+    # queued c (200) and a (300): the expired branch must win.
+    second = store.claim_next(worker_id="w2", now=1020.0, lease_seconds=60.0)
+    assert second is not None and second.job_id == jobs["b"]
+    # b is now leased until 1080; next oldest is queued c.
+    third = store.claim_next(worker_id="w3", now=1030.0, lease_seconds=10.0)
+    assert third is not None and third.job_id == jobs["c"]
+    # c's lease expired at 1040 (created 200) but queued a (created 300)
+    # is newer, so expired c still wins.
+    fourth = store.claim_next(worker_id="w4", now=1040.0, lease_seconds=60.0)
+    assert fourth is not None and fourth.job_id == jobs["c"]
+    fifth = store.claim_next(worker_id="w5", now=1050.0, lease_seconds=60.0)
+    assert fifth is not None and fifth.job_id == jobs["a"]
+
+
 def test_pre_pass_mode_db_migrates_and_allows_two_pass_modes(tmp_path):
     """Regression #47: old 4-col TABLE unique must not survive migration."""
     path = tmp_path / "old.sqlite3"

@@ -734,6 +734,38 @@ def test_main_fix_respects_iteration_cap(monkeypatch, tmp_path, capsys):
     assert "applied 2 suggestion(s)" in capsys.readouterr().err
 
 
+def test_apply_suggestions_dedupes_same_path_line_by_confidence_646(tmp_path):
+    """Regression #646: two suggestions for the same (path, line) must
+    apply only the highest-confidence one, exactly once, regardless of
+    input order. Mutation-verified: deleting the seen-set dedupe or the
+    descending-confidence sort makes the lower-confidence edit win or
+    double-counts the line."""
+    (tmp_path / "a.py").write_text("x = 1\ny = 2\n")
+    low = _comment(
+        path="a.py",
+        line=1,
+        title="low",
+        body="low",
+        confidence=0.71,
+        suggestion="LOW",
+    )
+    high = _comment(
+        path="a.py",
+        line=1,
+        title="high",
+        body="high",
+        confidence=0.99,
+        suggestion="HIGH",
+    )
+
+    for order in ([low, high], [high, low]):
+        (tmp_path / "a.py").write_text("x = 1\ny = 2\n")
+        applied = cli.apply_suggestions(order, tmp_path, allowed_paths={"a.py"})
+        assert len(applied) == 1
+        assert (applied[0]["path"], applied[0]["line"]) == ("a.py", 1)
+        assert (tmp_path / "a.py").read_text() == "HIGH\ny = 2\n"
+
+
 def test_apply_suggestions_never_writes_outside_reviewed_diff():
     import tempfile
     from pathlib import Path as _P

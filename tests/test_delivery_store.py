@@ -3874,6 +3874,56 @@ def test_reserve_attempt_refused_under_closed_benchmark_experiment(tmp_path):
         store.reserve_attempt(job.job_id, "after-close", "0.10")
 
 
+def test_benchmark_experiment_cap_enforced_for_experiment_only_bindings_182(
+    tmp_path,
+):
+    """Regression #182: a job bound only through benchmark_experiment_id
+    (no direct review_spend_caps row) must still be governed by the
+    experiment's shared spend cap, and spend_cap_state/spend_job_identity
+    must see that binding."""
+    store = DeliveryStore(tmp_path / "delivery.sqlite3")
+    store.register_spend_cap("campaign", "0.15")
+    store.register_benchmark_experiment("exp-1", "a" * 64, spend_cap_id="campaign")
+    jobs = [
+        _enqueue(
+            store,
+            delivery_id=f"delivery-{n}",
+            digest=f"{n}" * 64,
+            number=n,
+            head_sha=f"{n}" * 40,
+        )
+        for n in (1, 2)
+    ]
+    for job in jobs:
+        assert (
+            store.set_review_budget(job.job_id, "1.00", benchmark_experiment_id="exp-1")
+            is True
+        )
+        assert store.spend_job_identity(job.job_id)["spend_cap_id"] == "campaign"
+
+    # First job reserves and settles its full $0.10.
+    assert store.reserve_attempt(jobs[0].job_id, "a1", "0.10") is True
+    assert (
+        store.settle_attempt(jobs[0].job_id, "a1", "0.10", details={"model": "m"})
+        is True
+    )
+    assert store.spend_cap_state("campaign")["charged_usd"] == "0.10"
+
+    # Only $0.05 remains under the $0.15 cap: the second job's $0.10
+    # reservation must be refused.
+    with pytest.raises(BudgetExceeded, match="shared spend cap"):
+        store.reserve_attempt(jobs[1].job_id, "a2", "0.10")
+    assert store.spend_cap_state("campaign")["charged_usd"] == "0.10"
+
+    # A reservation within the remaining cap succeeds and is reflected in
+    # the shared state alongside the first job's charge.
+    assert store.reserve_attempt(jobs[1].job_id, "a3", "0.05") is True
+    state = store.spend_cap_state("campaign")
+    assert state["charged_usd"] == "0.10"
+    assert state["reserved_usd"] == "0.05"
+    assert state["blocked"] is True
+
+
 def test_save_review_result_rejects_non_initial_state(tmp_path):
     """#913: save_review_result only accepts initial states
     (ready/dry_run/blocked) — state='posted' (or any other) cannot

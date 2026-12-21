@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from scripts._cli import quiet_broken_pipe
+
 import json
 import math
 import sys
@@ -75,6 +77,7 @@ def _serialize_comments(comments: list[Comment]) -> str:
     return json.dumps(rows, ensure_ascii=False, indent=2, allow_nan=False)
 
 
+@quiet_broken_pipe
 def main(argv: list[str] | None = None) -> int:
     # Explicit [] means "no args" (usage error), not "read sys.argv" (#62).
     argv = sys.argv[1:] if argv is None else argv
